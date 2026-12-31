@@ -211,7 +211,7 @@ dprintf:
 
 .bss
 .balign 4096
-.global cpu_page_table, cpu_next_free, cpu_free_blocks, cpu_heap_lock, cpu_console_lock, cpu_scheduler_lock
+.global cpu_page_table, cpu_next_free, cpu_free_blocks, cpu_heap_lock, cpu_console_lock, cpu_scheduler_lock, cpu_keys_lock, cpu_keys
 .global cpu_first_core, cpu_first_thread
 cpu_page_table: .skip 4096 * 130    // 1 first-level table, 1 second-level, 128 third-level
 cpu_next_free:  .skip 8             // where the next heap block goes; 0 before the first
@@ -224,6 +224,11 @@ cpu_free_blocks: .skip 8 * 64       // for each block size, the first free block
 cpu_heap_lock:      .skip 64
 cpu_console_lock:   .skip 64
 cpu_scheduler_lock: .skip 64
+cpu_keys_lock:      .skip 64
+
+// Keys typed but not read yet. kernel/hardware/keyboard.blood says how it works.
+cpu_keys:           .skip 16 + 1024
+.balign 64
 
 // For reporting a crash, when the thread's own stack may be the problem.
 .balign 16

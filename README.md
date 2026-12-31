@@ -5,16 +5,19 @@ A tiny kernel in Blood and assembly, with no C, that boots on an emulated 64-bit
     ./run.sh
     CORES=1 ./run.sh    # 1 to 8 CPU cores; the default is 4
 
-It prints a greeting, finds the 1000th prime, sorts a list on the heap, reads out of bounds on
-purpose to show Blood catching it, counts timer ticks, runs five threads at
-once, shows how much faster four cores are than one, then powers off.
+It starts a command prompt. Type `help` for the commands, `demo` for a tour, and `off` or Ctrl-C to
+quit. Backspace works, Ctrl-U clears the line, and the up arrow brings back the last command.
 
 | File | What it does |
 |---|---|
-| `kernel/main.blood` | The demos. Start here. |
-| `kernel/start.blood` | Finishes setup, runs the demos and reports crashes |
+| `kernel/main.blood` | The code behind `prime`, `sort`, `crash` and `demo`. Start here. |
+| `kernel/start.blood` | Finishes setup, starts the command prompt and reports crashes |
+| **`kernel/shell/`** | **The command prompt** |
+| `shell.blood` | Reads what you type and runs commands |
+| `demo.blood` | The `demo` command |
 | **`kernel/hardware/`** | **Devices and the CPU** |
 | `console.blood` | Prints over the serial port |
+| `keyboard.blood` | Receives what you type |
 | `timer.blood` | Interrupts, and a timer that ticks 100 times a second |
 | `cores.blood` | Starts the other CPU cores |
 | `cpu.blood` | Assembly helpers, fixed addresses, and the rules for sharing data between cores |
@@ -47,8 +50,8 @@ The Blood compiler isn't in Git because of its size. In a fresh copy, download
 ## Debug it in VS Code
 
 Open this folder in VS Code, click to the left of a line number in `kernel/main.blood` to set a
-breakpoint, and press F5. BloodOS builds with debug info, starts paused, and stops at your
-breakpoint. Its output is in the Terminal panel. This needs the CodeLLDB extension.
+breakpoint, and press F5. BloodOS builds with debug info and starts in the Terminal panel. Type a
+command there that reaches your breakpoint, such as `prime 1000`. This needs the CodeLLDB extension.
 
 Numbers show their values. Text (`str`) shows as `<not available>`, and lists show only their
 length and other internals: that is a current limit of Blood.
@@ -73,6 +76,6 @@ heap, the scheduler and the console) has a lock. The rules are in `kernel/hardwa
 
 - Wait for every thread you start, once. Until then its memory can't be used again.
 - The functions marked `signal_safe` have no crash recovery: a failed check in one stops the machine with a CPU fault.
-- No files or keyboard input.
+- No files, and no way to stop a command early.
 - Only tested in QEMU's `virt` machine. Real hardware would also need cache clean-up when a core starts.
 - Blood doesn't support bare metal, so a new Blood version may need new stand-ins in `kernel/runtime/system.blood`.

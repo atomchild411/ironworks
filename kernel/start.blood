@@ -1,17 +1,8 @@
-/// Finishes setup, then runs the demos in main.blood. boot/start.S calls `kmain`.
+/// Finishes setup, then starts the command prompt. boot/start.S calls `kmain`.
 namespace bloodos
 
-/// The demos, called from outside so that Blood's crash recovery is on: a function that fails a
-/// safety check returns 0 and records why.
-extern service Demo {
-    fn prime(n: u64) -> u64 = "blood_prime"
-    fn heap(n: u64) -> u64 = "blood_heap"
-    fn oops(i: u64) -> u64 = "blood_oops"
-    // The same kind of function, but to run as a thread
-    @c_symbol("blood_talker") fn talker() -> std.ffi.CFn<u64>
-    @c_symbol("blood_worker") fn worker() -> std.ffi.CFn<u64>
-    @c_symbol("blood_prime") fn prime_thread() -> std.ffi.CFn<u64>
-    @c_symbol("blood_oops") fn crasher() -> std.ffi.CFn<u64>
+extern service Shell {
+    @c_symbol("blood_shell") fn shell() -> std.ffi.CFn<u64>
 }
 
 /// Runs setup functions that must happen before anything else. Normally the C library does this.
@@ -23,87 +14,27 @@ fn run_initializers() needs { Cpu, Place, Runtime } {
     }
 }
 
-fn ms_since(start: u64) -> u64 needs { Cpu } { (Cpu.clock() - start) * 1000 / Cpu.clock_speed() }
-
 @c_fn("k_main", signal_safe: true)
-pub fn kmain() needs { Cpu, Place, Runtime, Demo } {
+pub fn kmain() needs { Cpu, Place, Runtime, Shell } {
     init_thread_locals(Place.tls_base().raw())
     run_initializers()
     start_scheduler()
     start_interrupts()
     start_timer()
+    start_keyboard()
 
     print("Welcome to BloodOS! This is Blood, running on bare metal.\n")
     print("CPU cores running: ")
     print_decimal(start_cores())
     print("\n")
 
-    print("1000th prime, computed by Blood: ")
-    print_decimal(Demo.prime(1000))
-    print("\n")
+    print("Type help for a list of commands, or press Ctrl-C to quit the emulator.\n")
 
-    print("heap: Blood sorted a growable list, checksum ")
-    print_decimal(Demo.heap(1000))
-    print("\n")
-
-    print("now reading past the end of a list on purpose...\n")
-    let _ = Demo.oops(12)
-    if Runtime.trap_code() != 0 {
-        let saved = begin_print()
-        put_text("Blood caught it: ")
-        put_text_at(Runtime.trap_message())
-        put_text("\n")
-        end_print(saved)
-    } else {
-        print("NOT caught\n")
+    // The prompt never ends by itself, so if it does, it crashed. Start it again.
+    while true {
+        wait_for_thread(start_thread(Shell.shell(), 0))
+        print("Restarting the command prompt.\n")
     }
-
-    print("timer: half a second apart...")
-    for i: u64 in 1..4 {
-        sleep_ms(500)
-        print(" ")
-        print_decimal(i)
-    }
-    print("\n")
-
-    let before = this_thread_interrupts()
-    print("20000th prime: ")
-    print_decimal(Demo.prime(20000))
-    print(", interrupted ")
-    print_decimal(this_thread_interrupts() - before)
-    print(" times along the way\n")
-
-    print("threads: two that talk, two that never pause, and one that crashes\n")
-    let talker_1 = start_thread(Demo.talker(), 100)
-    let talker_2 = start_thread(Demo.talker(), 170)
-    let worker_1 = start_thread(Demo.worker(), 20000)
-    let worker_2 = start_thread(Demo.worker(), 20001)
-    let crasher = start_thread(Demo.crasher(), 12)
-    wait_for_thread(talker_1)
-    wait_for_thread(talker_2)
-    wait_for_thread(worker_1)
-    wait_for_thread(worker_2)
-    wait_for_thread(crasher)
-    print("all five threads are done\n")
-
-    print("four big primes, one after another: ")
-    let start = Cpu.clock()
-    for i: u64 in 0..4 { let _ = Demo.prime(40000 + i) }
-    print_decimal(ms_since(start))
-    print(" ms\nfour big primes, a thread for each: ")
-    start = Cpu.clock()
-    let a = start_thread(Demo.prime_thread(), 40000)
-    let b = start_thread(Demo.prime_thread(), 40001)
-    let c = start_thread(Demo.prime_thread(), 40002)
-    let d = start_thread(Demo.prime_thread(), 40003)
-    wait_for_thread(a)
-    wait_for_thread(b)
-    wait_for_thread(c)
-    wait_for_thread(d)
-    print_decimal(ms_since(start))
-    print(" ms\n")
-
-    exit()
 }
 
 /// boot/start.S calls this when the CPU hits an error, such as a bad memory access, and it stops

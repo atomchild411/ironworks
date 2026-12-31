@@ -1,0 +1,240 @@
+/// The command prompt. It runs as a thread, and so does any command that does real work, so a
+/// command that crashes doesn't take the prompt with it.
+///
+/// To add a command, add it to `help` and to `run_command`.
+namespace bloodos
+
+const KEY_BACKSPACE: u64 = 8
+const KEY_NEW_LINE: u64 = 10
+const KEY_ENTER: u64 = 13
+const KEY_CTRL_U: u64 = 21
+const KEY_ESCAPE: u64 = 27
+const KEY_SPACE: u64 = 32
+const KEY_DELETE: u64 = 127 // what most keyboards send for backspace
+const LONGEST_LINE: u64 = 100
+
+/// Commands that run as threads.
+extern service Command {
+    @c_symbol("blood_demo") fn demo() -> std.ffi.CFn<u64>
+    @c_symbol("blood_show_prime") fn prime() -> std.ffi.CFn<u64>
+    @c_symbol("blood_show_sort") fn sort() -> std.ffi.CFn<u64>
+    @c_symbol("blood_oops") fn crash() -> std.ffi.CFn<u64>
+}
+
+@export("blood_shell")
+pub fn blood_shell(_unused: u64) needs { Cpu, Place, Command } {
+    let last: Vec<u64> = []
+    while true {
+        print("blood> ")
+        let line = read_line(last)
+        if line.len() > 0 {
+            run_command(line)
+            last = line.clone()
+        }
+    }
+}
+
+/// Reads a line, showing it as it's typed. The up arrow brings back `last`.
+fn read_line(last: Vec<u64>) -> Vec<u64> needs { Cpu, Place } {
+    let line: Vec<u64> = []
+    let arrow: u64 = 0 // an arrow key sends three: Escape, [, and a letter. This is how many so far.
+    while true {
+        let key = read_key()
+        if key == KEY_ESCAPE { arrow = 1; continue }
+        if arrow == 1 && key == 91 { arrow = 2; continue } // [
+        if arrow == 2 {
+            if key >= 64 { // the letter; before it, some keys also send digits
+                arrow = 0
+                if key == 65 { // A: up
+                    erase(line.len())
+                    line = last.clone()
+                    print_keys(line, 0, line.len())
+                }
+            }
+            continue
+        }
+        arrow = 0
+
+        if key == KEY_ENTER || key == KEY_NEW_LINE {
+            print("\n")
+            break
+        } else if key == KEY_BACKSPACE || key == KEY_DELETE {
+            if line.len() > 0 {
+                let _ = line.pop() ?? 0
+                erase(1)
+            }
+        } else if key == KEY_CTRL_U {
+            erase(line.len())
+            line = []
+        } else if key >= KEY_SPACE && key < KEY_DELETE && line.len() < LONGEST_LINE {
+            line.push(key)
+            print_keys(line, line.len() - 1, line.len())
+        }
+    }
+    line
+}
+
+fn erase(count: u64) needs { Cpu, Place } {
+    for i: u64 in 0..count { print("\x08 \x08") } // back, blank it out, back
+}
+
+fn print_keys(line: Vec<u64>, from: u64, to: u64) needs { Cpu, Place } {
+    let saved = begin_print()
+    for i: u64 in from..to { put_byte(line[i]) }
+    end_print(saved)
+}
+
+fn run_command(line: Vec<u64>) needs { Cpu, Place, Command } {
+    // Find the first word, then what comes after it.
+    let start: u64 = 0
+    while start < line.len() && line[start] == KEY_SPACE { start += 1 }
+    let end = start
+    while end < line.len() && line[end] != KEY_SPACE { end += 1 }
+    if start == end { return }
+
+    if is_word(line, start, end, "help") {
+        help()
+    } else if is_word(line, start, end, "demo") {
+        run_thread_and_wait(Command.demo(), 0)
+    } else if is_word(line, start, end, "prime") {
+        run_with_number(Command.prime(), line, end)
+    } else if is_word(line, start, end, "sort") {
+        run_with_number(Command.sort(), line, end)
+    } else if is_word(line, start, end, "threads") {
+        show_threads()
+    } else if is_word(line, start, end, "memory") {
+        show_memory()
+    } else if is_word(line, start, end, "uptime") {
+        show_uptime()
+    } else if is_word(line, start, end, "crash") {
+        run_thread_and_wait(Command.crash(), 12)
+    } else if is_word(line, start, end, "clear") {
+        print("\x1b[2J\x1b[H")
+    } else if is_word(line, start, end, "off") {
+        exit()
+    } else {
+        print("There's no command called ")
+        print_keys(line, start, end)
+        print(". Type help for a list.\n")
+    }
+}
+
+fn help() needs { Cpu, Place } {
+    print("  prime N   find the Nth prime number\n")
+    print("  sort N    sort a list of N numbers\n")
+    print("  demo      show off timers, threads and cores\n")
+    print("  threads   list the threads\n")
+    print("  memory    show how much memory is used\n")
+    print("  uptime    show how long BloodOS has been running\n")
+    print("  crash     crash a thread on purpose\n")
+    print("  clear     clear the screen\n")
+    print("  off       switch the machine off\n")
+}
+
+fn is_word(line: Vec<u64>, start: u64, end: u64, word: str) -> bool {
+    if end - start != word.len() { return false }
+    for i: u64 in 0..word.len() { if line[start + i] != word.byte(i).to_u64() { return false } }
+    true
+}
+
+fn run_thread_and_wait(function: std.ffi.CFn<u64>, argument: u64) needs { Cpu, Place } {
+    let thread = start_thread(function, argument)
+    if thread == 0 { print("Not enough memory for another thread.\n") }
+    wait_for_thread(thread)
+}
+
+/// Runs a command that needs a number from 1 to a million, written after its name.
+fn run_with_number(function: std.ffi.CFn<u64>, line: Vec<u64>, from: u64) needs { Cpu, Place } {
+    let n: u64 = 0
+    let good = true
+    let at = from
+    while at < line.len() && line[at] == KEY_SPACE { at += 1 }
+    while at < line.len() && line[at] != KEY_SPACE {
+        if line[at] < 48 || line[at] > 57 { good = false; break }
+        n = n * 10 + line[at] - 48
+        if n > 1000000 { good = false; break }
+        at += 1
+    }
+    while at < line.len() && line[at] == KEY_SPACE { at += 1 }
+    if !good || n == 0 || at != line.len() {
+        print("That needs a number from 1 to 1000000, like: prime 1000\n")
+        return
+    }
+    run_thread_and_wait(function, n)
+}
+
+@export("blood_show_prime")
+pub fn blood_show_prime(n: u64) needs { Cpu, Place } {
+    let start = Cpu.clock()
+    show_result(nth_prime(n), start)
+}
+
+@export("blood_show_sort")
+pub fn blood_show_sort(n: u64) needs { Cpu, Place } {
+    let start = Cpu.clock()
+    let sum = sort_and_sum(n)
+    print("sorted, checksum ")
+    show_result(sum, start)
+}
+
+fn show_result(result: u64, start: u64) needs { Cpu, Place } {
+    let took = ms_since(start)
+    let saved = begin_print()
+    put_decimal(result)
+    put_text("  (")
+    put_decimal(took)
+    put_text(" ms)\n")
+    end_print(saved)
+}
+
+fn show_threads() needs { Cpu, Place } {
+    let first = Place.first_thread().raw()
+    let thread = first
+    while true {
+        let state = thread_state(thread)
+        if state != UNUSED && state != FINISHED {
+            let saved = begin_print()
+            put_text("  thread ")
+            put_decimal(Cpu.load64(thread + THREAD_NUMBER))
+            put_text(if thread == first { " (start): " } else if thread == Cpu.this_thread() { " (this prompt): " } else { ": " })
+            put_text(state_name(state))
+            put_text(", interrupted ")
+            put_decimal(Cpu.load64(thread + THREAD_INTERRUPTS))
+            put_text(" times\n")
+            end_print(saved)
+        }
+        thread = next_in_ring(thread)
+        if thread == first { break }
+    }
+}
+
+fn state_name(state: u64) -> str {
+    if state == RUNNING { return "running" }
+    if state == READY { return "ready to run" }
+    if state == WAITING_FOR_CLOCK { return "sleeping" }
+    if state == WAITING_FOR_THREAD { return "waiting for a thread" }
+    if state == WAITING_FOR_KEY { return "waiting for a key" }
+    "finished"
+}
+
+fn show_memory() needs { Cpu, Place } {
+    let used = Cpu.load64(Place.next_free().raw()) - RAM_START
+    let saved = begin_print()
+    put_text("  ")
+    put_decimal(used / 1024)
+    put_text(" KiB in use or kept for reuse, ")
+    put_decimal((RAM_END - RAM_START - used) / 1024)
+    put_text(" KiB never touched\n")
+    end_print(saved)
+}
+
+fn show_uptime() needs { Cpu, Place } {
+    let ms = ms_since(0)
+    let saved = begin_print()
+    put_text("  ")
+    put_decimal(ms / 1000)
+    put_text(".")
+    put_decimal(ms / 100 % 10)
+    put_text(" seconds\n")
+    end_print(saved)
+}

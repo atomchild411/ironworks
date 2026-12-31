@@ -47,6 +47,8 @@ extern service Place {
     @c_symbol("cpu_page_table") fn page_table() -> std.ffi.CFn<u64>
     @c_symbol("cpu_next_free") fn next_free() -> std.ffi.CFn<u64>
     @c_symbol("cpu_free_blocks") fn free_blocks() -> std.ffi.CFn<u64>
+    @c_symbol("cpu_keys") fn keys() -> std.ffi.CFn<u64>
+    @c_symbol("cpu_keys_lock") fn keys_lock() -> std.ffi.CFn<u64>
     @c_symbol("cpu_heap_lock") fn heap_lock() -> std.ffi.CFn<u64>
     @c_symbol("cpu_scheduler_lock") fn scheduler_lock() -> std.ffi.CFn<u64>
     @c_symbol("cpu_first_core") fn first_core() -> std.ffi.CFn<u64>

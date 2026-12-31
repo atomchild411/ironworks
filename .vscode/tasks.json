@@ -5,6 +5,7 @@
       "label": "BloodOS: run",
       "type": "process",
       "command": "${workspaceFolder}/run.sh",
+      "presentation": { "focus": true },
       "group": { "kind": "build", "isDefault": true },
       "problemMatcher": []
     },
@@ -13,6 +14,7 @@
       "type": "process",
       "command": "${workspaceFolder}/run.sh",
       "args": ["debug"],
+      "presentation": { "focus": true },
       "isBackground": true,
       "problemMatcher": {
         "owner": "bloodos",

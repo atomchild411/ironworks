@@ -19,7 +19,9 @@ pub fn blood_prime(n: u64) -> u64 { nth_prime(n) }
 
 /// Exercises the heap: builds, sorts and sums an owned Vec.
 @export("blood_heap")
-pub fn blood_heap(n: u64) -> u64 {
+pub fn blood_heap(n: u64) -> u64 { sort_and_sum(n) }
+
+fn sort_and_sum(n: u64) -> u64 {
     let v: Vec<u64> = []
     for i in 0..n { v.push((i * 7919) % 1009) }
     v.sort_unstable()

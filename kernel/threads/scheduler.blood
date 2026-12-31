@@ -14,6 +14,7 @@ const REQUEST_TURN_OVER: u64 = 0
 const REQUEST_SLEEP_UNTIL: u64 = 1
 const REQUEST_WAIT_FOR_THREAD: u64 = 2
 const REQUEST_FINISH: u64 = 3
+const REQUEST_WAIT_FOR_KEY: u64 = 4
 
 /// Turns the code that is already running into the first thread, and gives this core an idle
 /// thread to run when no other can.
@@ -41,6 +42,21 @@ fn set_state(thread: u64, state: u64) needs { Cpu, Place } {
     let saved = Cpu.lock(Place.scheduler_lock().raw())
     Cpu.store64(thread + THREAD_STATE, state)
     Cpu.unlock(Place.scheduler_lock().raw(), saved)
+}
+
+fn thread_state(thread: u64) -> u64 needs { Cpu, Place } {
+    let saved = Cpu.lock(Place.scheduler_lock().raw())
+    let state = Cpu.load64(thread + THREAD_STATE)
+    Cpu.unlock(Place.scheduler_lock().raw(), saved)
+    state
+}
+
+/// The thread after this one. Going round until you're back at the first visits all of them.
+fn next_in_ring(thread: u64) -> u64 needs { Cpu, Place } {
+    let saved = Cpu.lock(Place.scheduler_lock().raw())
+    let next = Cpu.load64(thread + THREAD_NEXT)
+    Cpu.unlock(Place.scheduler_lock().raw(), saved)
+    next
 }
 
 /// Adds a new thread at the end of the ring, numbered after the last one, ready to run.
@@ -73,17 +89,18 @@ fn take_unused_thread() -> u64 needs { Cpu, Place } {
     found
 }
 
-fn can_run(thread: u64, now: u64) -> bool needs { Cpu } {
+fn can_run(thread: u64, now: u64) -> bool needs { Cpu, Place } {
     let state = Cpu.load64(thread + THREAD_STATE)
     let waiting_for = Cpu.load64(thread + THREAD_WAITING_FOR)
     if state == READY { return true }
     if state == WAITING_FOR_CLOCK { return now >= waiting_for }
     if state == WAITING_FOR_THREAD { return Cpu.load64(waiting_for + THREAD_STATE) == FINISHED }
+    if state == WAITING_FOR_KEY { return key_is_waiting() }
     false
 }
 
 /// The next thread in the ring that can run, starting after `current`, or else the idle thread.
-fn choose_next(current: u64) -> u64 needs { Cpu } {
+fn choose_next(current: u64) -> u64 needs { Cpu, Place } {
     let now = Cpu.clock()
     let start = Cpu.load64(current + THREAD_NEXT)
     let thread = start
@@ -108,6 +125,7 @@ pub fn on_interrupt(frame: u64, is_request: u64) -> u64 needs { Cpu, Place } {
         waiting_for = Cpu.load64(frame + 8)
         if request == REQUEST_SLEEP_UNTIL { state = WAITING_FOR_CLOCK }
         if request == REQUEST_WAIT_FOR_THREAD { state = WAITING_FOR_THREAD }
+        if request == REQUEST_WAIT_FOR_KEY { state = WAITING_FOR_KEY }
         if request == REQUEST_FINISH { state = FINISHED }
     } else {
         handle_device()

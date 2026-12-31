@@ -21,6 +21,7 @@ const WAITING_FOR_CLOCK: u64 = 2
 const WAITING_FOR_THREAD: u64 = 3
 const FINISHED: u64 = 4
 const UNUSED: u64 = 5 // finished and waited for, so its memory can be used again
+const WAITING_FOR_KEY: u64 = 6
 
 const STACK_SIZE: u64 = 0x20000 // 128 KiB, of which the first page is blocked to catch overflows
 

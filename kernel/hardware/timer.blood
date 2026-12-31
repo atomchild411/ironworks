@@ -7,8 +7,9 @@ const TICKS_PER_SECOND: u64 = 100
 // The interrupt controller (a GICv2) sits between devices and the CPU. It has two halves: one
 // collects interrupts from devices, the other hands them to the CPU.
 const COLLECTOR_ON: u64 = 0x08000000
-const COLLECTOR_ALLOW: u64 = 0x08000100 // one bit for each of interrupts 0 to 31
+const COLLECTOR_ALLOW: u64 = 0x08000100 // one bit for each interrupt
 const COLLECTOR_PRIORITY: u64 = 0x08000400 // one byte for each interrupt
+const COLLECTOR_TARGETS: u64 = 0x08000800 // one byte for each interrupt: which cores get it
 const COLLECTOR_SEND: u64 = 0x08000f00 // interrupts other cores
 const SEND_TO_ALL_OTHERS: u64 = 0x1000000
 const CPU_SIDE_ON: u64 = 0x08010000
@@ -18,10 +19,19 @@ const CPU_SIDE_DONE: u64 = 0x08010010 // writing it back here says we've handled
 
 const WAKE_INTERRUPT: u64 = 0 // from another core: nothing to handle, but the scheduler runs next
 const TIMER_INTERRUPT: u64 = 27
+const KEYBOARD_INTERRUPT: u64 = 33
 const NOTHING_WAITING: u64 = 1020 // this number and above aren't real interrupts
 
 /// Setup that the whole machine needs once.
 fn start_interrupts() needs { Cpu } { Cpu.store32(COLLECTOR_ON, 1) }
+
+/// Lets a device interrupt the first core. Numbers from 32 up belong to devices that all cores
+/// share, so this is needed once.
+fn allow_shared_interrupt(number: u64) needs { Cpu } {
+    Cpu.store8(COLLECTOR_PRIORITY + number, 0x80)
+    Cpu.store8(COLLECTOR_TARGETS + number, 1)
+    Cpu.store32(COLLECTOR_ALLOW + number / 32 * 4, 1 << (number % 32))
+}
 
 /// Setup that each core does for itself. Every core has its own timer, and sees its own copy of
 /// the settings for interrupts 0 to 31.
@@ -42,7 +52,7 @@ fn start_timer() needs { Cpu } {
 fn wake_other_cores() needs { Cpu } { Cpu.store32(COLLECTOR_SEND, SEND_TO_ALL_OTHERS | WAKE_INTERRUPT) }
 
 /// Handles one interrupt from a device. No other can arrive on this core until it's done.
-fn handle_device() needs { Cpu } {
+fn handle_device() needs { Cpu, Place } {
     let taken = Cpu.load32(CPU_SIDE_TAKE)
     let number = taken & 0x3ff
     if number >= NOTHING_WAITING { return }
@@ -54,6 +64,8 @@ fn handle_device() needs { Cpu } {
         Cpu.store64(core + CORE_NEXT_TICK, next)
         Cpu.set_alarm(next)
     }
+
+    if number == KEYBOARD_INTERRUPT { handle_keyboard() }
 
     Cpu.store32(CPU_SIDE_DONE, taken)
 }
