@@ -19,6 +19,7 @@ extern service Command {
     @c_symbol("blood_show_prime") fn prime() -> std.ffi.CFn<u64>
     @c_symbol("blood_show_sort") fn sort() -> std.ffi.CFn<u64>
     @c_symbol("blood_cube") fn cube() -> std.ffi.CFn<u64>
+    @c_symbol("blood_network_command") fn network() -> std.ffi.CFn<u64>
     @c_symbol("blood_oops") fn crash() -> std.ffi.CFn<u64>
 }
 
@@ -121,7 +122,11 @@ fn run_command(line: Vec<u64>) needs { Cpu, Place, Command, DiskCommand } {
     } else if is_word(line, start, end, "network") {
         show_network()
     } else if is_word(line, start, end, "ping") {
-        ping_command(line, end)
+        run_network_command(COMMAND_PING, line, end)
+    } else if is_word(line, start, end, "lookup") {
+        run_network_command(COMMAND_LOOKUP, line, end)
+    } else if is_word(line, start, end, "fetch") {
+        run_network_command(COMMAND_FETCH, line, end)
     } else if is_word(line, start, end, "memory") {
         show_memory()
     } else if is_word(line, start, end, "uptime") {
@@ -151,7 +156,9 @@ fn help() needs { Cpu, Place } {
     print("  write D S TEXT  replace sector S of disk D with some text\n")
     print("  testdisk D  test disk D. This wipes its first 4 MB\n")
     print("  network   show the network address\n")
-    print("  ping A    check that the computer at address A answers\n")
+    print("  ping A    check that the computer with address or name A answers\n")
+    print("  lookup N  find the address that belongs to name N\n")
+    print("  fetch W   get the page at web address W. Any key stops it\n")
     print("  memory    show how much memory is used\n")
     print("  uptime    show how long BloodOS has been running\n")
     print("  crash     crash a thread on purpose\n")

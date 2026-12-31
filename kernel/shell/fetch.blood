@@ -1,0 +1,212 @@
+/// The `fetch` command: gets a page from a web server, with HTTP.
+namespace bloodos
+
+const WEB_PORT: u64 = 80
+const MOST_SHOWN: u64 = 3000 // bytes of the page
+const LONGEST_HEADER: u64 = 16384
+
+struct WebAddress { host: Vec<u64>, port: u64, path: Vec<u64>, problem: str }
+
+/// Takes apart something like http://example.com:80/page. Only the name is required.
+fn read_web_address(line: Vec<u64>, from: u64) -> WebAddress {
+    let a = WebAddress { host: [], port: WEB_PORT, path: [], problem: "" }
+    let at = from
+    while at < line.len() && line[at] == KEY_SPACE { at += 1 }
+    let end = line.len()
+    while end > at && line[end - 1] == KEY_SPACE { end = end - 1 }
+    if starts_with(line, at, "https://") {
+        a.problem = "BloodOS can't do https yet, because it has no encryption. Try http:// instead.\n"
+        return a
+    }
+    if starts_with(line, at, "http://") { at += 7 }
+    while at < end && line[at] != 47 && line[at] != 58 { a.host.push(line[at]); at += 1 } // up to / or :
+    if at < end && line[at] == 58 {
+        a.port = 0
+        at += 1
+        while at < end && line[at] >= 48 && line[at] <= 57 && a.port < 65536 { a.port = a.port * 10 + line[at] - 48; at += 1 }
+    }
+    while at < end { a.path.push(line[at]); at += 1 }
+    let bad_path = a.path.len() > 0 && a.path[0] != 47
+    for c in a.path { if c <= KEY_SPACE || c >= KEY_DELETE { bad_path = true } }
+    if a.host.len() == 0 || a.port == 0 || a.port > 65535 || bad_path { a.problem = "Give a web address, such as: fetch example.com\n" }
+    if a.path.len() == 0 { a.path.push(47) }
+    a
+}
+
+fn starts_with(line: Vec<u64>, at: u64, word: str) -> bool {
+    if at + word.len() > line.len() { return false }
+    is_word(line, at, at + word.len(), word)
+}
+
+fn push_text(mut data: Vec<u8>, text: str) { for i: u64 in 0..text.len() { data.push(text.byte(i)) } }
+fn push_keys(mut data: Vec<u8>, keys: Vec<u64>) { for k in keys { data.push((k & 0x7f).to_u8()) } }
+
+fn fetch_command(card: u64, line: Vec<u64>, from: u64) needs { Cpu, Place } {
+    let web = read_web_address(line, from)
+    if web.problem.len() > 0 { print(web.problem); return }
+    let to = find_host(card, web.host)
+    if to == 0 { return }
+
+    let start = Cpu.clock()
+    let c = connect(card, to, web.port)
+    if c.trouble is Trouble.None {
+        let request: Vec<u8> = []
+        push_text(mut request, "GET ")
+        push_keys(mut request, web.path)
+        push_text(mut request, " HTTP/1.0\r\nHost: ") // 1.0, because 1.1 servers may send the page in pieces
+        push_keys(mut request, web.host)
+        if web.port != WEB_PORT {
+            push_text(mut request, ":")
+            push_digits(mut request, web.port)
+        }
+        push_text(mut request, "\r\nUser-Agent: BloodOS\r\nAccept: */*\r\nConnection: close\r\n\r\n")
+        if send_data(mut c, request) { show_page(mut c, start) }
+    }
+    let trouble = c.trouble
+    hang_up(mut c)
+    match trouble {
+        Trouble.None => {}
+        Trouble.NoAnswer => { print("The server doesn't answer.\n") }
+        Trouble.Refused => { print("Nothing at that address accepts connections on that port.\n") }
+        Trouble.CutOff => { print("The server cut the connection off.\n") }
+        Trouble.Stopped => { let _ = read_key(); print("Stopped.\n") }
+    }
+}
+
+fn push_digits(mut data: Vec<u8>, n: u64) {
+    if n >= 10 { push_digits(mut data, n / 10) }
+    data.push((48 + n % 10).to_u8())
+}
+
+/// Shows the start of the page as it arrives, and counts the rest.
+fn show_page(mut c: Connection, start: u64) needs { Cpu, Place } {
+    let header: Vec<u8> = []
+    let in_header = true
+    let expected: u64 = NOT_SAID
+    let size: u64 = 0
+    let crc: u64 = 0xffffffff
+    let last: u64 = 10
+    while wait_for_data(mut c) {
+        let data = c.data.clone()
+        c.data = []
+        c.owes_answer = true // there's room again
+        let at: u64 = 0
+        while in_header && at < data.len() {
+            header.push(data[at])
+            at += 1
+            if ends_header(header) {
+                in_header = false
+                expected = content_length(header)
+                show_header(header)
+            } else if header.len() > LONGEST_HEADER {
+                print("That isn't a web server, or it's a very talkative one.\n")
+                return
+            }
+        }
+        let shown = smaller(data.len() - at, MOST_SHOWN - smaller(size, MOST_SHOWN))
+        if shown > 0 {
+            let saved = begin_print()
+            for i: u64 in at..at + shown { last = put_page_byte(data[i].to_u64(), last) }
+            end_print(saved)
+        }
+        for i: u64 in at..data.len() { crc = add_to_crc(crc, data[i].to_u64()) }
+        size += data.len() - at
+        if size >= expected { break }
+    }
+
+    let saved = begin_print()
+    if last != 10 { put_text("\n") }
+    if in_header {
+        if c.trouble is Trouble.None { put_text("The server hung up without a proper answer.\n") }
+        end_print(saved)
+        return
+    }
+    if size > MOST_SHOWN {
+        put_text("... and ")
+        put_decimal(size - MOST_SHOWN)
+        put_text(" more bytes\n")
+    }
+    put_text("  received ")
+    put_decimal(size)
+    put_text(" bytes")
+    if expected != NOT_SAID && size < expected {
+        put_text(" of ")
+        put_decimal(expected)
+    }
+    put_text(" in ")
+    put_decimal(ms_since(start))
+    put_text(" ms, CRC-32 ")
+    for i: u64 in 0..8 { put_byte(hex_digit((crc ^ 0xffffffff) >> ((7 - i) * 4) & 15)) }
+    put_text("\n")
+    end_print(saved)
+}
+
+const NOT_SAID: u64 = 0xffffffffffffffff
+
+/// Pages come from strangers, and some bytes make a terminal do things. So only show plain letters.
+/// The caller holds the console.
+fn put_page_byte(byte: u64, last: u64) -> u64 needs { Cpu, Place } {
+    if byte == 13 { return last }
+    let safe: u64 = if byte == 10 || byte >= 32 && byte < 127 { byte } else if byte == 9 { 32 } else { 46 }
+    put_byte(safe)
+    safe
+}
+
+/// The header ends with an empty line.
+fn ends_header(h: Vec<u8>) -> bool {
+    let n = h.len()
+    if n < 2 || h[n - 1] != 10 { return false }
+    h[n - 2] == 10 || n >= 3 && h[n - 2] == 13 && h[n - 3] == 10
+}
+
+/// Finds a line in the header, by its name in lower case with a colon. Returns where its value starts, or 0.
+fn find_header_line(h: Vec<u8>, name: str) -> u64 {
+    for at: u64 in 1..h.len() {
+        if h[at - 1] != 10 || at + name.len() >= h.len() { continue }
+        let same = true
+        for i: u64 in 0..name.len() { if lower_case(h[at + i].to_u64()) != name.byte(i).to_u64() { same = false; break } }
+        if !same { continue }
+        let value = at + name.len()
+        while value < h.len() && h[value] == 32 { value += 1 }
+        return value
+    }
+    0
+}
+
+fn content_length(h: Vec<u8>) -> u64 {
+    let at = find_header_line(h, "content-length:")
+    if at == 0 { return NOT_SAID }
+    let n: u64 = 0
+    let first = at
+    while at < h.len() && h[at] >= 48 && h[at] <= 57 && at - first < 15 {
+        n = n * 10 + h[at].to_u64() - 48
+        at += 1
+    }
+    if at == first { NOT_SAID } else { n }
+}
+
+/// Shows the first line, which says how it went, and where to look if the page has moved.
+fn show_header(h: Vec<u8>) needs { Cpu, Place } {
+    let saved = begin_print()
+    put_header_line(h, 0)
+    let moved = find_header_line(h, "location:")
+    if moved != 0 {
+        put_text("  moved to: ")
+        put_header_line(h, moved)
+    }
+    end_print(saved)
+}
+
+fn put_header_line(h: Vec<u8>, from: u64) needs { Cpu, Place } {
+    let at = from
+    let last: u64 = 0
+    while at < h.len() && h[at] != 10 && at - from < 300 { last = put_page_byte(h[at].to_u64(), last); at += 1 }
+    put_text("\n")
+}
+
+/// The same checksum as the `crc32` command on a Mac, so you can compare.
+fn add_to_crc(crc: u64, byte: u64) -> u64 {
+    let n = crc ^ byte
+    for i: u64 in 0..8 { n = if n & 1 == 1 { n >> 1 ^ 0xedb88320 } else { n >> 1 } }
+    n
+}

@@ -1,0 +1,152 @@
+/// DNS: finding the internet address that belongs to a name such as example.com.
+///
+/// In messages, a name is a list of parts, each with its length before it, and a 0 at the end. To save
+/// space, the rest of a name can be a pointer to somewhere earlier in the message. A name can also be
+/// another way to say a second name, so the answer may take a few steps to follow.
+namespace bloodos
+
+const NAME_PORT: u64 = 53
+const NAME_START: u64 = UDP_HEADER // where the message starts in what we take from the inbox
+const NAME_HEADER: u64 = 12
+const RECORD_ADDRESS: u64 = 1
+const RECORD_OTHER_NAME: u64 = 5
+const LONGEST_NAME: u64 = 253
+
+enum Lookup { Address(u64), NoSuchName, NoAnswer, NotAName }
+
+struct Name { parts: Vec<u8>, next: u64 } // `next` is where the message goes on, or 0 if it's bad
+
+/// Turns example.com into the form for messages, without the 0. Returns an empty list if it isn't a name.
+fn name_parts(text: Vec<u64>) -> Vec<u8> {
+    let parts: Vec<u8> = []
+    if text.len() > LONGEST_NAME { return [] }
+    let at: u64 = 0
+    while at < text.len() {
+        let end = at
+        while end < text.len() && text[end] != 46 { end += 1 } // a dot
+        if end == at || end - at > 63 { return [] }
+        parts.push((end - at).to_u8())
+        for i: u64 in at..end {
+            let c = lower_case(text[i])
+            let good = c >= 97 && c <= 122 || c >= 48 && c <= 57 || c == 45 || c == 95 // letters, digits, - and _
+            if !good { return [] }
+            parts.push(c.to_u8())
+        }
+        at = end + 1
+    }
+    parts
+}
+
+fn lower_case(letter: u64) -> u64 { if letter >= 65 && letter <= 90 { letter + 32 } else { letter } }
+
+fn look_up(card: u64, text: Vec<u64>) -> Lookup needs { Cpu, Place } {
+    let parts = name_parts(text)
+    if parts.len() == 0 { return Lookup.NotAName }
+    let server = Cpu.load64(card + NET_NAME_SERVER)
+    if server == 0 { return Lookup.NoAnswer }
+    let to_card = find_card(card, server)
+    if to_card == 0 { return Lookup.NoAnswer }
+
+    for tries: u64 in 0..4 {
+        // A new number and port each time make it harder to slip us a false answer.
+        let port = unusual_port(card)
+        let id = unusual_number(card) & 0xffff
+        let inbox = open_inbox(card, PROTOCOL_UDP, port, server, NAME_PORT)
+        if inbox == 0 { return Lookup.NoAnswer }
+        let question: Vec<u8> = []
+        push_number(mut question, id, 2)
+        push_number(mut question, 0x0100, 2) // please ask other servers if you don't know
+        push_number(mut question, 1, 2) // one question, and none of the rest
+        push_number(mut question, 0, 6)
+        for b in parts { question.push(b) }
+        push_number(mut question, 0, 1)
+        push_number(mut question, RECORD_ADDRESS << 16 | 1, 4)
+        let _ = send_udp(card, to_card, Cpu.load64(card + NET_ADDRESS), server, port, NAME_PORT, question)
+
+        let start = Cpu.clock()
+        while ms_since(start) < 1000 + tries * 1000 {
+            let message = take_from_inbox(inbox)
+            if message.len() == 0 { sleep_ms(1); continue }
+            match read_answer(message, id, parts) {
+                Lookup.NotAName => {} // not an answer to this. Keep waiting.
+                Lookup.NoAnswer => { break } // the server has a problem. Ask again.
+                Lookup.Address(address) => { close_inbox(inbox); return Lookup.Address(address) }
+                Lookup.NoSuchName => { close_inbox(inbox); return Lookup.NoSuchName }
+            }
+        }
+        close_inbox(inbox)
+    }
+    Lookup.NoAnswer
+}
+
+/// Returns NotAName if it isn't an answer to our question at all.
+fn read_answer(m: Vec<u8>, id: u64, parts: Vec<u8>) -> Lookup {
+    let at = NAME_START + NAME_HEADER
+    if m.len() < at || number_at(m, NAME_START, 2) != id { return Lookup.NotAName }
+    let flags = number_at(m, NAME_START + 2, 2)
+    if flags & 0x8000 == 0 || number_at(m, NAME_START + 4, 2) != 1 { return Lookup.NotAName }
+    let asked = read_name(m, at)
+    if asked.next == 0 || asked.next + 4 > m.len() || !same_bytes(asked.parts, parts) { return Lookup.NotAName }
+    if number_at(m, asked.next, 4) != (RECORD_ADDRESS << 16 | 1) { return Lookup.NotAName }
+    let result = flags & 15
+    if result == 3 { return Lookup.NoSuchName }
+    if result != 0 { return Lookup.NoAnswer }
+
+    // Records can come in any order, so go through them again after each step to another name.
+    let count = number_at(m, NAME_START + 6, 2)
+    let wanted = parts.clone()
+    for step: u64 in 0..8 {
+        let moved = false
+        at = asked.next + 4
+        for i: u64 in 0..count {
+            let name = read_name(m, at)
+            if name.next == 0 || name.next + 10 > m.len() { break }
+            let kind = number_at(m, name.next, 4)
+            let size = number_at(m, name.next + 8, 2)
+            let data = name.next + 10
+            if data + size > m.len() { break }
+            at = data + size
+            if !same_bytes(name.parts, wanted) { continue }
+            if kind == (RECORD_ADDRESS << 16 | 1) && size == 4 { return Lookup.Address(number_at(m, data, 4)) }
+            if kind == (RECORD_OTHER_NAME << 16 | 1) {
+                let other = read_name(m, data)
+                if other.next == 0 { break }
+                wanted = other.parts
+                moved = true
+                break
+            }
+        }
+        if !moved { break }
+    }
+    Lookup.NoSuchName // the name exists, but has no address of the kind we can use
+}
+
+/// Reads a name in a message, following pointers. Only a few, or a loop would keep us here forever.
+fn read_name(m: Vec<u8>, from: u64) -> Name {
+    let parts: Vec<u8> = []
+    let at = from
+    let next: u64 = 0
+    let jumps: u64 = 0
+    while at < m.len() {
+        let size = m[at].to_u64()
+        if size == 0 { return Name { parts: parts, next: if next == 0 { at + 1 } else { next } } }
+        if size >= 192 {
+            if at + 1 >= m.len() || jumps == 10 { break }
+            if next == 0 { next = at + 2 }
+            at = NAME_START + ((size & 63) << 8 | m[at + 1].to_u64())
+            jumps += 1
+            continue
+        }
+        if size > 63 || at + 1 + size > m.len() || parts.len() + size > LONGEST_NAME + 1 { break }
+        parts.push(m[at])
+        for i: u64 in 1..size + 1 { parts.push(lower_case(m[at + i].to_u64()).to_u8()) }
+        at += 1 + size
+    }
+    Name { parts: [], next: 0 }
+}
+
+fn same_bytes(a: Vec<u8>, b: Vec<u8>) -> bool {
+    if a.len() != b.len() { return false }
+    for i: u64 in 0..a.len() { if a[i] != b[i] { return false } }
+    true
+}

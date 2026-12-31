@@ -1,0 +1,303 @@
+/// TCP: a connection to another computer, over which bytes arrive complete and in order.
+///
+/// Packets can get lost, arrive twice or in the wrong order. So every byte has a number, each side says
+/// which byte it wants next, and whatever isn't confirmed in time is sent again. Byte numbers start
+/// somewhere unusual and go back to 0 after 32 bits, so never compare them directly: see is_after.
+///
+/// Everything here runs in the thread that uses the connection. We can only start connections, not
+/// accept them, and send one packet at a time, which is plenty for asking questions.
+namespace bloodos
+
+const PROTOCOL_TCP: u64 = 6
+const TCP_HEADER: u64 = 20
+const LARGEST_SEGMENT: u64 = 1460 // what fits in a frame after the headers
+const RECEIVE_WINDOW: u64 = 12 * LARGEST_SEGMENT // how much may be on its way to us. The card has 16 buffers.
+const MOST_HELD: u64 = 16
+
+// Flags.
+const TCP_END: u64 = 1
+const TCP_START: u64 = 2
+const TCP_RESET: u64 = 4
+const TCP_PUSH: u64 = 8 // don't wait for more before passing this on
+const TCP_CONFIRM: u64 = 16
+
+enum Trouble { None, NoAnswer, Refused, CutOff, Stopped }
+
+/// Bytes that arrived too early.
+struct Held { first: u64, bytes: Vec<u8>, is_last: bool }
+
+struct Connection {
+    card: u64,
+    to_card: u64,
+    to: u64,
+    own: u64,
+    port: u64,
+    to_port: u64,
+    inbox: u64,
+    is_open: bool,
+    trouble: Trouble,
+    sent: u64, // the number of the next byte we'll send
+    confirmed: u64, // the next byte they want from us
+    room: u64, // how much they can take
+    segment: u64, // the most to send in one packet
+    wanted: u64, // the next byte we want from them
+    owes_answer: bool, // something came that we should respond to
+    has_ended: bool, // they've sent everything
+    data: Vec<u8>, // what arrived, for the program to take
+    held: Vec<Held>,
+}
+
+fn byte_after(number: u64, count: u64) -> u64 { (number + count) & 0xffffffff }
+
+/// How many bytes further `a` is than `b`, going around past 0.
+fn bytes_between(b: u64, a: u64) -> u64 { (a + 0x100000000 - b) & 0xffffffff }
+
+fn is_after(a: u64, b: u64) -> bool {
+    let ahead = bytes_between(b, a)
+    ahead != 0 && ahead < 0x80000000
+}
+
+/// Starts a connection. Look at `trouble` to see whether it worked, and call hang_up either way.
+fn connect(card: u64, to: u64, to_port: u64) -> Connection needs { Cpu, Place } {
+    let first = unusual_number(card)
+    let c = Connection {
+        card: card, to_card: find_card(card, to), to: to, own: Cpu.load64(card + NET_ADDRESS),
+        port: unusual_port(card), to_port: to_port, inbox: 0,
+        is_open: false, trouble: Trouble.None,
+        sent: first, confirmed: first, room: 0, segment: 536,
+        wanted: 0, owes_answer: false, has_ended: false, data: [], held: [],
+    }
+    if c.to_card != 0 { c.inbox = open_inbox(card, PROTOCOL_TCP, c.port, to, to_port) }
+    if c.inbox == 0 { c.trouble = Trouble.NoAnswer; return c }
+
+    c.sent = byte_after(first, 1) // the start itself counts as a byte
+    for tries: u64 in 0..4 {
+        send_segment(c, first, TCP_START, [])
+        let start = Cpu.clock()
+        while !c.is_open && c.trouble is Trouble.None && ms_since(start) < 1000 << tries { listen(mut c) }
+        if c.is_open || !(c.trouble is Trouble.None) { return c }
+    }
+    c.trouble = Trouble.NoAnswer
+    c
+}
+
+/// Sends all of `data` and waits until they've confirmed it.
+fn send_data(mut c: Connection, data: Vec<u8>) -> bool needs { Cpu, Place } {
+    let first = c.sent
+    let done: u64 = 0
+    let tries: u64 = 0
+    while done < data.len() {
+        // If they have no room, one byte makes them tell us when they do.
+        let size = smaller(smaller(c.segment, if c.room == 0 { 1 } else { c.room }), data.len() - done)
+        let part: Vec<u8> = []
+        for i: u64 in done..done + size { part.push(data[i]) }
+        let from = byte_after(first, done)
+        send_segment(c, from, TCP_CONFIRM | TCP_PUSH, part)
+        if is_after(byte_after(from, size), c.sent) { c.sent = byte_after(from, size) }
+
+        let start = Cpu.clock()
+        while c.confirmed == from && c.trouble is Trouble.None && ms_since(start) < 1000 << tries { listen(mut c) }
+        if !(c.trouble is Trouble.None) { return false }
+        if c.confirmed == from {
+            tries += 1
+            if tries == 5 { c.trouble = Trouble.NoAnswer; return false }
+        } else {
+            tries = 0
+            done = bytes_between(first, c.confirmed)
+        }
+    }
+    true
+}
+
+/// Waits for more to arrive in `data`. Returns false when there won't be any.
+fn wait_for_data(mut c: Connection) -> bool needs { Cpu, Place } {
+    let start = Cpu.clock()
+    while c.data.len() == 0 && !c.has_ended && c.trouble is Trouble.None {
+        listen(mut c)
+        if ms_since(start) > 30000 { c.trouble = Trouble.NoAnswer }
+    }
+    c.data.len() > 0
+}
+
+/// Ends the connection. If we stop before they're done, cut it off, or they'd keep sending.
+fn hang_up(mut c: Connection) needs { Cpu, Place } {
+    if c.inbox == 0 { return }
+    if c.is_open && c.trouble is Trouble.None {
+        let from = c.sent
+        c.sent = byte_after(from, 1)
+        for tries: u64 in 0..3 {
+            send_segment(c, from, TCP_CONFIRM | TCP_END, [])
+            let start = Cpu.clock()
+            while c.confirmed != c.sent && c.trouble is Trouble.None && ms_since(start) < 500 << tries { listen(mut c) }
+            if c.confirmed == c.sent || !(c.trouble is Trouble.None) { break }
+        }
+    } else if c.is_open && !(c.trouble is Trouble.CutOff) {
+        send_segment(c, c.sent, TCP_CONFIRM | TCP_RESET, [])
+    }
+    close_inbox(c.inbox)
+    c.inbox = 0
+    c.is_open = false
+}
+
+/// Handles everything that has arrived, or sleeps until the next tick if there's nothing. Any key
+/// stops the connection.
+fn listen(mut c: Connection) needs { Cpu, Place } {
+    let quiet = true
+    while c.data.len() < RECEIVE_WINDOW {
+        let segment = take_from_inbox(c.inbox)
+        if segment.len() == 0 { break }
+        quiet = false
+        handle_segment(mut c, segment)
+    }
+    if c.owes_answer {
+        c.owes_answer = false
+        send_segment(c, c.sent, TCP_CONFIRM, [])
+    }
+    if key_is_waiting() && c.trouble is Trouble.None { c.trouble = Trouble.Stopped }
+    if quiet { sleep_ms(1) }
+}
+
+fn send_segment(c: Connection, from: u64, flags: u64, data: Vec<u8>) needs { Cpu, Place } {
+    let options: u64 = if flags & TCP_START != 0 { 4 } else { 0 }
+    let room = RECEIVE_WINDOW - smaller(c.data.len(), RECEIVE_WINDOW)
+    let s: Vec<u8> = []
+    push_number(mut s, c.port, 2)
+    push_number(mut s, c.to_port, 2)
+    push_number(mut s, from, 4)
+    push_number(mut s, if flags & TCP_CONFIRM != 0 { c.wanted } else { 0 }, 4)
+    push_number(mut s, (TCP_HEADER + options) / 4 << 12 | flags, 2)
+    push_number(mut s, room, 2)
+    push_number(mut s, 0, 4)
+    if options != 0 { push_number(mut s, 0x02040000 | LARGEST_SEGMENT, 4) } // the most we can take in one packet
+    for b in data { s.push(b) }
+    send_tcp(c.card, c.to_card, c.own, c.to, mut s)
+}
+
+/// Fills in the checksum and sends it.
+fn send_tcp(card: u64, to_card: u64, from: u64, to: u64, mut s: Vec<u8>) needs { Cpu, Place } {
+    let sum = checksum(s, 0, s.len(), start_sum(from, to, PROTOCOL_TCP, s.len()))
+    set_number16(mut s, 16, sum)
+    let _ = send_ip(card, to_card, from, to, PROTOCOL_TCP, s)
+}
+
+/// Whether a packet holds a whole TCP header with a good checksum. The network thread checks this
+/// before anyone else sees it.
+fn is_good_tcp(frame: Vec<u8>, packet: Packet) -> bool {
+    let size = packet.end - packet.start
+    if size < TCP_HEADER { return false }
+    let header = (frame[packet.start + 12].to_u64() >> 4) * 4
+    header >= TCP_HEADER && header <= size && checksum(frame, packet.start, packet.end, start_sum(packet.from, packet.to, PROTOCOL_TCP, size)) == 0
+}
+
+/// Answers a packet for a connection we don't have, so the sender needn't wait and try again.
+fn refuse_tcp(card: u64, frame: Vec<u8>, packet: Packet) needs { Cpu, Place } {
+    let at = packet.start
+    let flags = frame[at + 13].to_u64()
+    if flags & TCP_RESET != 0 { return } // or two computers could do this forever
+    let size = packet.end - at - (frame[at + 12].to_u64() >> 4) * 4
+    let has_confirm = flags & TCP_CONFIRM != 0
+    let s: Vec<u8> = []
+    push_number(mut s, number_at(frame, at + 2, 2), 2)
+    push_number(mut s, number_at(frame, at, 2), 2)
+    push_number(mut s, if has_confirm { number_at(frame, at + 8, 4) } else { 0 }, 4)
+    push_number(mut s, if has_confirm { 0 } else { byte_after(number_at(frame, at + 4, 4), size + (flags & TCP_START) / TCP_START + (flags & TCP_END)) }, 4)
+    push_number(mut s, TCP_HEADER / 4 << 12 | TCP_RESET | if has_confirm { 0 } else { TCP_CONFIRM }, 2)
+    push_number(mut s, 0, 6)
+    send_tcp(card, packet.from_card, packet.to, packet.from, mut s)
+}
+
+fn handle_segment(mut c: Connection, s: Vec<u8>) needs { Cpu, Place } {
+    let first = number_at(s, 4, 4)
+    let confirms = number_at(s, 8, 4)
+    let header = (s[12].to_u64() >> 4) * 4
+    let flags = s[13].to_u64()
+    let room = number_at(s, 14, 2)
+
+    if !c.is_open {
+        // Only an answer to our start counts.
+        if flags & TCP_CONFIRM == 0 || confirms != c.sent { return }
+        if flags & TCP_RESET != 0 { c.trouble = Trouble.Refused; return }
+        if flags & TCP_START == 0 { return }
+        c.is_open = true
+        c.wanted = byte_after(first, 1)
+        c.confirmed = confirms
+        c.room = room
+        c.segment = smaller(segment_option(s, header), LARGEST_SEGMENT)
+        c.owes_answer = true
+        return
+    }
+
+    // A false reset or start would have to guess the exact byte we want. If it's close, answering lets
+    // the real sender repeat it properly.
+    if flags & TCP_RESET != 0 {
+        if first == c.wanted { c.trouble = Trouble.CutOff } else if bytes_between(c.wanted, first) < RECEIVE_WINDOW { c.owes_answer = true }
+        return
+    }
+    if flags & TCP_START != 0 || is_after(confirms, c.sent) { c.owes_answer = true; return }
+    if flags & TCP_CONFIRM == 0 { return }
+    if !is_after(c.confirmed, confirms) {
+        c.confirmed = confirms
+        c.room = room
+    }
+
+    let is_last = flags & TCP_END != 0
+    if s.len() == header && !is_last {
+        if first != c.wanted { c.owes_answer = true } // they may be checking whether we're still here
+        return
+    }
+    let bytes: Vec<u8> = []
+    for i: u64 in header..s.len() { bytes.push(s[i]) }
+    c.owes_answer = true
+    if is_after(first, c.wanted) && !c.has_ended {
+        // Something before this is missing. Saying so at once, each time, makes them send it sooner.
+        if bytes_between(c.wanted, first) < RECEIVE_WINDOW && c.held.len() < MOST_HELD {
+            c.held.push(Held { first: first, bytes: bytes, is_last: is_last })
+        }
+        c.owes_answer = false
+        send_segment(c, c.sent, TCP_CONFIRM, [])
+        return
+    }
+    take_bytes(mut c, first, bytes, is_last)
+
+    // That may have filled a gap.
+    let found = true
+    while found && c.held.len() > 0 {
+        found = false
+        let still: Vec<Held> = []
+        for h in c.held {
+            if is_after(h.first, c.wanted) { still.push(h.clone()) } else { take_bytes(mut c, h.first, h.bytes, h.is_last); found = true }
+        }
+        c.held = still
+    }
+}
+
+/// Adds bytes that start at or before the one we want, leaving out those we have already.
+fn take_bytes(mut c: Connection, first: u64, bytes: Vec<u8>, is_last: bool) {
+    let known = bytes_between(first, c.wanted)
+    if c.has_ended || known > bytes.len() { return }
+    for i: u64 in known..bytes.len() {
+        if c.data.len() == RECEIVE_WINDOW { return } // more than we said we could take
+        c.data.push(bytes[i])
+        c.wanted = byte_after(c.wanted, 1)
+    }
+    if is_last {
+        c.has_ended = true
+        c.wanted = byte_after(c.wanted, 1) // the end counts as a byte too
+    }
+}
+
+/// How much they can take in one packet. The options come between the fixed header and the data.
+fn segment_option(s: Vec<u8>, header: u64) -> u64 {
+    let at = TCP_HEADER
+    while at < header {
+        let kind = s[at].to_u64()
+        if kind == 0 { break }
+        if kind == 1 { at += 1; continue } // padding
+        if at + 1 >= header { break }
+        let size = s[at + 1].to_u64()
+        if size < 2 || at + size > header { break }
+        if kind == 2 && size == 4 { return if number_at(s, at + 2, 2) < 64 { 64 } else { number_at(s, at + 2, 2) } }
+        at += size
+    }
+    536
+}

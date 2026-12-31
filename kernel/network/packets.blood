@@ -42,9 +42,9 @@ fn checksum(data: Vec<u8>, start: u64, end: u64, sum: u64) -> u64 {
     total ^ 0xffff
 }
 
-/// UDP's checksum also covers the addresses, protocol and size.
-fn udp_start_sum(from: u64, to: u64, size: u64) -> u64 {
-    (from >> 16) + (from & 0xffff) + (to >> 16) + (to & 0xffff) + PROTOCOL_UDP + size
+/// The checksums of UDP and TCP also cover the addresses, protocol and size.
+fn start_sum(from: u64, to: u64, protocol: u64, size: u64) -> u64 {
+    (from >> 16) + (from & 0xffff) + (to >> 16) + (to & 0xffff) + protocol + size
 }
 
 fn new_frame(to_card: u64, from_card: u64, kind: u64) -> Vec<u8> {
@@ -79,7 +79,7 @@ fn send_udp(card: u64, to_card: u64, from: u64, to: u64, from_port: u64, to_port
     push_number(mut packet, size, 2)
     push_number(mut packet, 0, 2)
     for b in data { packet.push(b) }
-    let sum = checksum(packet, 0, size, udp_start_sum(from, to, size))
+    let sum = checksum(packet, 0, size, start_sum(from, to, PROTOCOL_UDP, size))
     set_number16(mut packet, 6, if sum == 0 { 0xffff } else { sum }) // 0 would mean "no checksum"
     send_ip(card, to_card, from, to, PROTOCOL_UDP, packet)
 }
@@ -110,6 +110,6 @@ fn udp_end(frame: Vec<u8>, packet: Packet) -> u64 {
     if size < UDP_HEADER || packet.start + size > packet.end { return 0 }
     let end = packet.start + size
     let has_sum = number_at(frame, packet.start + 6, 2) != 0
-    if has_sum && checksum(frame, packet.start, end, udp_start_sum(packet.from, packet.to, size)) != 0 { return 0 }
+    if has_sum && checksum(frame, packet.start, end, start_sum(packet.from, packet.to, PROTOCOL_UDP, size)) != 0 { return 0 }
     end
 }

@@ -1,0 +1,106 @@
+/// Inboxes: how the network thread hands packets to the threads that wait for them.
+///
+/// A thread opens an inbox for one port here and one port on another computer. The network thread puts
+/// each packet that fits into it, and the owner takes them out in order. Each inbox has a lock.
+namespace bloodos
+
+const INBOX_COUNT: u64 = 4
+const INBOX_SLOTS: u64 = 32
+const SLOT_SIZE: u64 = 1536 // the packet's size, then the packet
+
+const INBOX_LOCK: u64 = 0
+const INBOX_PROTOCOL: u64 = 8 // 0 while nobody uses it
+const INBOX_PORT: u64 = 16
+const INBOX_FROM: u64 = 24
+const INBOX_FROM_PORT: u64 = 32
+const INBOX_ADDED: u64 = 40
+const INBOX_TAKEN: u64 = 48
+const INBOX_FIRST: u64 = 128 // where the slots start
+const INBOX_SIZE: u64 = INBOX_FIRST + INBOX_SLOTS * SLOT_SIZE
+
+fn inbox_at(card: u64, number: u64) -> u64 needs { Cpu } { Cpu.load64(card + NET_INBOXES) + number * INBOX_SIZE }
+
+/// Returns 0 if they're all in use.
+fn open_inbox(card: u64, protocol: u64, port: u64, from: u64, from_port: u64) -> u64 needs { Cpu } {
+    for i: u64 in 0..INBOX_COUNT {
+        let inbox = inbox_at(card, i)
+        let saved = Cpu.lock(inbox)
+        let is_free = Cpu.load64(inbox + INBOX_PROTOCOL) == 0
+        if is_free {
+            Cpu.store64(inbox + INBOX_PORT, port)
+            Cpu.store64(inbox + INBOX_FROM, from)
+            Cpu.store64(inbox + INBOX_FROM_PORT, from_port)
+            Cpu.store64(inbox + INBOX_ADDED, 0)
+            Cpu.store64(inbox + INBOX_TAKEN, 0)
+            Cpu.store64(inbox + INBOX_PROTOCOL, protocol)
+        }
+        Cpu.unlock(inbox, saved)
+        if is_free { return inbox }
+    }
+    0
+}
+
+fn close_inbox(inbox: u64) needs { Cpu } {
+    let saved = Cpu.lock(inbox)
+    Cpu.store64(inbox + INBOX_PROTOCOL, 0)
+    Cpu.unlock(inbox, saved)
+}
+
+/// For after a network command, in case it crashed with one open.
+fn close_all_inboxes(card: u64) needs { Cpu } {
+    for i: u64 in 0..INBOX_COUNT { close_inbox(inbox_at(card, i)) }
+}
+
+/// Puts `start` to `end` of a frame in the inbox it's for. Returns false if there isn't one. If the
+/// inbox is full the packet is lost, as can happen anywhere on the way.
+fn deliver(card: u64, frame: Vec<u8>, packet: Packet, end: u64) -> bool needs { Cpu } {
+    let from_port = number_at(frame, packet.start, 2)
+    let port = number_at(frame, packet.start + 2, 2)
+    let size = end - packet.start
+    if size > SLOT_SIZE - 8 { return false }
+    for i: u64 in 0..INBOX_COUNT {
+        let inbox = inbox_at(card, i)
+        let saved = Cpu.lock(inbox)
+        let fits = Cpu.load64(inbox + INBOX_PROTOCOL) == packet.protocol && Cpu.load64(inbox + INBOX_PORT) == port &&
+            Cpu.load64(inbox + INBOX_FROM) == packet.from && Cpu.load64(inbox + INBOX_FROM_PORT) == from_port
+        let added = Cpu.load64(inbox + INBOX_ADDED)
+        if fits && added - Cpu.load64(inbox + INBOX_TAKEN) < INBOX_SLOTS {
+            let slot = inbox + INBOX_FIRST + added % INBOX_SLOTS * SLOT_SIZE
+            Cpu.store64(slot, size)
+            for k: u64 in 0..size { Cpu.store8(slot + 8 + k, frame[packet.start + k].to_u64()) }
+            Cpu.store64(inbox + INBOX_ADDED, added + 1)
+        }
+        Cpu.unlock(inbox, saved)
+        if fits { return true }
+    }
+    false
+}
+
+/// The oldest packet that hasn't been taken, from its UDP or TCP header on, or an empty list.
+fn take_from_inbox(inbox: u64) -> Vec<u8> needs { Cpu } {
+    let packet: Vec<u8> = []
+    let taken = Cpu.load64(inbox + INBOX_TAKEN)
+    let saved = Cpu.lock(inbox)
+    let is_empty = Cpu.load64(inbox + INBOX_ADDED) == taken
+    Cpu.unlock(inbox, saved)
+    if is_empty { return packet }
+
+    // Nobody writes to this slot until we say it's taken.
+    let slot = inbox + INBOX_FIRST + taken % INBOX_SLOTS * SLOT_SIZE
+    for i: u64 in 0..smaller(Cpu.load64(slot), SLOT_SIZE - 8) { packet.push(Cpu.load8(slot + 8 + i).to_u8()) }
+    let again = Cpu.lock(inbox)
+    Cpu.store64(inbox + INBOX_TAKEN, taken + 1)
+    Cpu.unlock(inbox, again)
+    packet
+}
+
+/// A number that's hard to foresee, though not a secret: BloodOS has no source of real randomness.
+fn unusual_number(card: u64) -> u64 needs { Cpu } {
+    let n = Cpu.clock() ^ Cpu.load64(card + NET_CARD_ADDRESS) ^ Cpu.load64(card + NET_LEASE_END) >> 7
+    n = n & 0xffffffff ^ n >> 32
+    for i: u64 in 0..3 { n = (n ^ n >> 15) * 0x2c1b3c6d & 0xffffffff }
+    n ^ n >> 16
+}
+
+/// Ports from here up are for whoever asks first.
+fn unusual_port(card: u64) -> u64 needs { Cpu } { 49152 + unusual_number(card) % 16384 }

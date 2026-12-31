@@ -1,6 +1,7 @@
-/// The network thread: gets an address, and answers when other computers ask about it.
+/// The network thread: gets an address, answers when other computers ask about it, and passes on what
+/// arrives for others.
 ///
-/// Only this thread receives. Others may send, and read the fields below. Each field is one number,
+/// Only this thread receives. Threads that wait for something get it through an inbox: see inbox.blood. Others may send, and read the fields below. Each field is one number,
 /// so nobody can see half of a change.
 namespace bloodos
 
@@ -11,6 +12,7 @@ const NET_ROUTER: u64 = 1080
 const NET_NAME_SERVER: u64 = 1088
 const NET_DHCP_SERVER: u64 = 1096
 const NET_LEASE_END: u64 = 1104 // when the address stops being ours, by the clock
+const NET_INBOXES: u64 = 1144
 // For `ping`:
 const NET_LOOKING_FOR: u64 = 1112 // the internet address whose card we want to find
 const NET_FOUND_CARD: u64 = 1120
@@ -26,7 +28,9 @@ extern service NetworkThread {
 @export("blood_network")
 pub fn blood_network(_unused: u64) needs { Cpu, Place } {
     let card = start_network_card()
-    if card == 0 { return }
+    let inboxes = shared_memory(INBOX_COUNT * INBOX_SIZE)
+    if card == 0 || inboxes == 0 { return }
+    Cpu.store64(card + NET_INBOXES, inboxes)
     set_machine(NETWORK, card)
     let lease = new_lease()
     while true {
@@ -52,6 +56,7 @@ fn handle_frame(card: u64, frame: Vec<u8>, mut lease: Lease) needs { Cpu, Place 
         Option.Some(packet) => {
             if packet.protocol == PROTOCOL_ICMP { handle_ping(card, frame, packet) }
             if packet.protocol == PROTOCOL_UDP { handle_udp(card, frame, packet, mut lease) }
+            if packet.protocol == PROTOCOL_TCP { handle_tcp(card, frame, packet) }
         }
     }
 }
@@ -61,7 +66,20 @@ fn handle_udp(card: u64, frame: Vec<u8>, packet: Packet, mut lease: Lease) needs
     if end == 0 { return }
     if number_at(frame, packet.start, 2) == DHCP_SERVER_PORT && number_at(frame, packet.start + 2, 2) == DHCP_PORT {
         handle_dhcp(card, frame, packet.start + UDP_HEADER, end, packet.from_card, mut lease)
+    } else if is_for_us(card, frame, packet) {
+        let _ = deliver(card, frame, packet, end)
     }
+}
+
+fn handle_tcp(card: u64, frame: Vec<u8>, packet: Packet) needs { Cpu, Place } {
+    if !is_for_us(card, frame, packet) || !is_usable(packet.from) || !is_good_tcp(frame, packet) { return }
+    if !deliver(card, frame, packet, packet.end) { refuse_tcp(card, frame, packet) }
+}
+
+/// Whether it was sent to this computer in particular, not to everyone.
+fn is_for_us(card: u64, frame: Vec<u8>, packet: Packet) -> bool needs { Cpu } {
+    let address = Cpu.load64(card + NET_ADDRESS)
+    address != 0 && packet.to == address && number_at(frame, 0, 6) != TO_EVERYONE
 }
 
 /// ARP finds the card that has an internet address: "who has it?", then "I do".
@@ -119,16 +137,19 @@ fn handle_ping(card: u64, frame: Vec<u8>, packet: Packet) needs { Cpu, Place } {
 fn ping_number(number: u64) -> u64 { (PING_ID & 0xffff) << 16 | number & 0xffff }
 
 /// Finds which card to send to for an address: its own, or the router's if it's on another network.
-/// Returns 0 if nobody answers within a second.
+/// Asks three times, a second apart. Returns 0 if nobody answers.
 fn find_card(card: u64, to: u64) -> u64 needs { Cpu, Place } {
     let mask = Cpu.load64(card + NET_MASK)
     let next = if to & mask == Cpu.load64(card + NET_ADDRESS) & mask { to } else { Cpu.load64(card + NET_ROUTER) }
     if next == 0 { return 0 }
     Cpu.store64(card + NET_FOUND_CARD, 0)
     Cpu.store64(card + NET_LOOKING_FOR, next)
-    let _ = send_arp(card, ARP_ASK, TO_EVERYONE, next)
-    let start = Cpu.clock()
-    while Cpu.load64(card + NET_FOUND_CARD) == 0 && ms_since(start) < 1000 { sleep_ms(1) }
+    for tries: u64 in 0..3 {
+        if Cpu.load64(card + NET_FOUND_CARD) != 0 { break }
+        let _ = send_arp(card, ARP_ASK, TO_EVERYONE, next)
+        let start = Cpu.clock()
+        while Cpu.load64(card + NET_FOUND_CARD) == 0 && ms_since(start) < 1000 { sleep_ms(1) }
+    }
     Cpu.store64(card + NET_LOOKING_FOR, 0)
     Cpu.load64(card + NET_FOUND_CARD)
 }

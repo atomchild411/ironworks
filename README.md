@@ -18,6 +18,7 @@ quit. Backspace works, Ctrl-U clears the line, and the up arrow brings back the 
 | `shell.blood` | Reads what you type and runs commands |
 | `demo.blood` | The `demo` command |
 | `disk_commands.blood` | The commands for disks |
+| `fetch.blood` | The `fetch` command: gets web pages |
 | `network_commands.blood` | The commands for the network |
 | `cube.blood` | The `cube` command, which draws in 3D |
 | **`kernel/hardware/`** | **Devices and the CPU** |
@@ -45,6 +46,9 @@ quit. Backspace works, Ctrl-U clears the line, and the up arrow brings back the 
 | `network.blood` | The network thread, finding other computers, and ping |
 | `dhcp.blood` | Gets an address from the network and keeps it |
 | `packets.blood` | Puts packets together and takes them apart |
+| `inbox.blood` | Hands packets to the thread that waits for them |
+| `names.blood` | Finds the address that belongs to a name (DNS) |
+| `tcp.blood` | Connections that lose nothing and keep things in order |
 | **`kernel/threads/`** | **Threads** |
 | `thread.blood` | Starts threads and waits for them |
 | `scheduler.blood` | Decides which thread runs next |
@@ -111,7 +115,15 @@ because without UEFI firmware nothing gives PCI devices their addresses.
 
 BloodOS asks for an address with DHCP when it starts, and extends it before it runs out. `network`
 shows it. `ping 1.1.1.1` checks that another computer answers, and BloodOS answers pings too, so in
-Parallels you can ping it from the Mac. It has no TCP, no names such as example.com, and no IPv6 yet.
+Parallels you can ping it from the Mac.
+
+`lookup example.com` finds the address that belongs to a name, and `fetch example.com` gets a web page.
+It shows the start of the page as plain text, then its size and CRC-32, which you can compare with the
+`crc32` command on a Mac. Any key stops it. BloodOS can start TCP connections but not accept them, and
+has no encryption, so no https. There's no IPv6 yet either.
+
+`fetch.blood` is the example to copy: `connect`, `send_data`, `wait_for_data`, then `hang_up`.
+
 Like disks, the network needs UEFI, so not plain `./run.sh`.
 
 ## 3D graphics
@@ -144,6 +156,7 @@ heap, the scheduler and the console) has a lock. The rules are in `kernel/hardwa
 - Wait for every thread you start, once. Until then its memory can't be used again.
 - The functions marked `signal_safe` have no crash recovery: a failed check in one stops the machine with a CPU fault.
 - A thread that crashes loses about 2 MB of memory until BloodOS restarts, because Blood's runtime doesn't give it back.
+- BloodOS has no source of real randomness, so someone on the same network could forge answers to it.
 - The network is checked 100 times a second, so answers can take up to 10 ms longer than they should.
 - Only one program can draw in 3D at a time.
 - No files, only disk sectors, and no way to stop a command early.
