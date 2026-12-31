@@ -89,13 +89,14 @@ fn let_go(controller: u64) needs { Cpu, Place } {
 }
 
 /// Waits up to 5 seconds for bits of the 16-bit number at `address` to have a value. Disks usually
-/// answer in much less time than a thread switch takes, so try for a while before sleeping.
-fn wait_for_answer(address: u64, bits: u64, value: u64) -> bool needs { Cpu } {
+/// answer in much less time than a thread switch takes, so try for `busy_ms` before sleeping, which
+/// lasts until the next tick.
+fn wait_for_answer(address: u64, bits: u64, value: u64, busy_ms: u64) -> bool needs { Cpu } {
     let start = Cpu.clock()
     let speed = Cpu.clock_speed()
     while Cpu.load16(address) & bits != value {
         if Cpu.clock() - start > speed * 5 { return false }
-        if Cpu.clock() - start > speed / 1000 { sleep_ms(1) }
+        if Cpu.clock() - start > speed * busy_ms / 1000 { sleep_ms(1) }
     }
     Cpu.finish_writes() // don't read the answer itself early
     true

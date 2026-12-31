@@ -21,6 +21,7 @@ const POINTER_X: u64 = 24 // the mouse pointer's tip, in pixels
 const POINTER_Y: u64 = 32
 const POINTER_SHOWN: u64 = 40
 const POINTER_PRESSED: u64 = 48
+const SCREEN_CHANGED: u64 = 56 // 1 if the graphics card needs to know
 const SCREEN_TEXT: u64 = 64 // MOST_COLUMNS bytes for each row
 
 fn columns() -> u64 needs { Cpu, Place } { smaller(machine(SCREEN_WIDTH) / CELL_WIDTH, MOST_COLUMNS) }
@@ -35,6 +36,27 @@ fn start_screen() needs { Cpu, Place } {
     }
     let _ = Cpu.fill(Place.screen().raw() + SCREEN_TEXT, 32, MOST_COLUMNS * MOST_ROWS)
     move_cursor(0, 0)
+}
+
+/// Moves the console to memory that the graphics card shows. Nothing has been printed yet.
+fn use_screen_memory(memory: u64, width: u64, height: u64) needs { Cpu, Place } {
+    let saved = begin_print()
+    set_machine(SCREEN, memory)
+    set_machine(SCREEN_WIDTH, width)
+    set_machine(SCREEN_HEIGHT, height)
+    set_machine(SCREEN_LINE, width * 4)
+    start_screen()
+    Cpu.store64(Place.screen().raw() + SCREEN_CHANGED, 1)
+    end_print(saved)
+}
+
+/// Whether the screen has changed since this was last asked.
+fn take_screen_changed() -> bool needs { Cpu, Place } {
+    let saved = begin_print()
+    let changed = Cpu.load64(Place.screen().raw() + SCREEN_CHANGED) == 1
+    Cpu.store64(Place.screen().raw() + SCREEN_CHANGED, 0)
+    end_print(saved)
+    changed
 }
 
 /// Whether a pixel of a letter's cell is part of the letter.
@@ -92,6 +114,7 @@ fn show_on_screen(byte: u64) needs { Cpu, Place } {
     if machine(SCREEN) == 0 { return }
     show_byte(byte)
     if Cpu.load64(Place.screen().raw() + POINTER_SHOWN) == 1 { draw_pointer(true) } // it may have been drawn over
+    Cpu.store64(Place.screen().raw() + SCREEN_CHANGED, 1)
 }
 
 fn show_byte(byte: u64) needs { Cpu, Place } {
@@ -167,6 +190,7 @@ fn move_pointer(x: u64, y: u64, pressed: bool) needs { Cpu, Place } {
     Cpu.store64(state + POINTER_PRESSED, if pressed { 1 } else { 0 })
     Cpu.store64(state + POINTER_SHOWN, 1)
     draw_pointer(true)
+    Cpu.store64(state + SCREEN_CHANGED, 1)
     end_print(saved)
 }
 

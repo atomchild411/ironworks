@@ -52,6 +52,7 @@ calloc = k_calloc;
 realloc = k_realloc;
 posix_memalign = k_posix_memalign;
 mmap = k_mmap;
+munmap = k_munmap;
 memchr = k_memchr;
 write = k_write;
 _exit = k_exit;
@@ -74,7 +75,6 @@ nanosleep = k_nanosleep;
 getpid = k_one;
 
 /* Nothing to do */
-munmap = k_zero;
 mprotect = k_zero;
 madvise = k_zero;
 read = k_zero;

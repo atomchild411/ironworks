@@ -1,0 +1,134 @@
+/// The graphics card, a virtio-gpu.
+///
+/// Pictures are "resources" that live in the card, each with a number. To show one, we connect it to
+/// the screen. The text console draws in ordinary memory, and a thread here copies that to the card
+/// whenever it has changed.
+///
+/// Without a card like this, the console draws straight into the memory that the UEFI firmware set
+/// up for the screen.
+namespace bloodos
+
+const GRAPHICS_ID: u64 = 0x10501af4
+const CARD_HAS_3D: u64 = 1 // a virtio feature: it understands VirGL. See virgl.blood.
+
+// In the card's record, after what every controller has.
+const CARD_QUEUE: u64 = CONTROLLER_REST
+const CARD_ANSWER: u64 = 1024
+const COMMAND_ROOM: u64 = 0x10000
+const ANSWER_ROOM: u64 = 1024
+
+// Commands. A list of 32-bit numbers follows, which depends on the command.
+const GET_SCREENS: u64 = 0x100
+const CREATE_PICTURE: u64 = 0x101
+const REMOVE_RESOURCE: u64 = 0x102
+const CONNECT_TO_SCREEN: u64 = 0x103
+const SHOW_CHANGES: u64 = 0x104
+const COPY_TO_CARD: u64 = 0x105
+const GIVE_MEMORY: u64 = 0x106
+
+const COMMAND_HEADER: u64 = 24
+const FIRST_ERROR: u64 = 0x1200
+const WAIT_UNTIL_DRAWN: u64 = 1
+
+const FORMAT_BLUE_GREEN_RED: u64 = 2 // a byte for each, and one unused
+const CONSOLE_PICTURE: u64 = 1
+const CARD_BUSY_MS: u64 = 20 // sleeping between frames would make movement uneven
+const LARGEST_WIDTH: u64 = 2560
+const LARGEST_HEIGHT: u64 = 1600
+
+extern service GraphicsThread {
+    @c_symbol("blood_start_graphics") fn start() -> std.ffi.CFn<u64>
+    @c_symbol("blood_show_console") fn show_console() -> std.ffi.CFn<u64>
+}
+
+/// Runs once, as a thread, before anything is printed.
+@export("blood_start_graphics")
+pub fn blood_start_graphics(_unused: u64) needs { Cpu, Place, GraphicsThread } {
+    for i: u64 in 0..PCI_MOST_DEVICES {
+        let device = pci_device(i)
+        if device == 0 || Cpu.load32(device + PCI_ID) != GRAPHICS_ID { continue }
+        if start_card(device) { let _ = start_thread(GraphicsThread.show_console(), 0) }
+        return
+    }
+}
+
+fn start_card(device: u64) -> bool needs { Cpu, Place } {
+    let setup = start_virtio(device, CARD_HAS_3D)
+    let card = new_controller()
+    if setup == 0 || card == 0 { return false }
+    Cpu.store64(card + CONTROLLER_BUFFER, shared_memory(COMMAND_ROOM))
+    if !start_virtio_queue(device, setup, 0, card + CARD_QUEUE) { return false }
+    Cpu.store8(setup + VIRTIO_STATUS, WORKING)
+
+    // How big does the machine's owner want the screen?
+    if !card_command(card, GET_SCREENS, 0, 0, []) { return false }
+    let answer = card + CARD_ANSWER + COMMAND_HEADER
+    let width = smaller(Cpu.load32(answer + 8), LARGEST_WIDTH)
+    let height = smaller(Cpu.load32(answer + 12), LARGEST_HEIGHT)
+    if width < 320 || height < 200 { width = 1024; height = 768 }
+
+    let size = width * height * 4
+    let memory = shared_memory(size)
+    if memory == 0 { return false }
+    let good = card_command(card, CREATE_PICTURE, 0, 0, [CONSOLE_PICTURE, FORMAT_BLUE_GREEN_RED, width, height]) &&
+        long_card_command(card, GIVE_MEMORY, 0, 0, [CONSOLE_PICTURE, 1], [memory & 0xffffffff, memory >> 32, size, 0]) &&
+        card_command(card, CONNECT_TO_SCREEN, 0, 0, [0, 0, width, height, 0, CONSOLE_PICTURE])
+    if !good { release(memory); return false }
+
+    set_machine(CARD, card)
+    set_machine(CARD_3D, if accepted_features(setup) & CARD_HAS_3D != 0 { 1 } else { 0 })
+    use_screen_memory(memory, width, height)
+    true
+}
+
+/// Sends the card a command, and waits for the answer. Returns whether it worked.
+fn card_command(card: u64, kind: u64, flags: u64, context: u64, details: Vec<u64>) -> bool needs { Cpu, Place } {
+    long_card_command(card, kind, flags, context, details, [])
+}
+
+/// The same, for the commands that end with a list of any length. Some cards want that list in a
+/// piece of memory of its own.
+fn long_card_command(card: u64, kind: u64, flags: u64, context: u64, details: Vec<u64>, rest: Vec<u64>) -> bool needs { Cpu, Place } {
+    let size = COMMAND_HEADER + details.len() * 4
+    if size + rest.len() * 4 > COMMAND_ROOM { return false }
+    claim(card)
+    let command = Cpu.load64(card + CONTROLLER_BUFFER)
+    let _ = Cpu.fill(command, 0, COMMAND_HEADER)
+    Cpu.store32(command, kind)
+    Cpu.store32(command + 4, flags)
+    Cpu.store32(command + 16, context)
+    for i: u64 in 0..details.len() { Cpu.store32(command + COMMAND_HEADER + i * 4, details[i]) }
+    for i: u64 in 0..rest.len() { Cpu.store32(command + size + i * 4, rest[i]) }
+
+    let answer = card + CARD_ANSWER
+    Cpu.store32(answer, FIRST_ERROR)
+    add_piece(card + CARD_QUEUE, command, size, false)
+    if rest.len() > 0 { add_piece(card + CARD_QUEUE, command + size, rest.len() * 4, false) }
+    add_piece(card + CARD_QUEUE, answer, ANSWER_ROOM, true)
+    let good = send_request_busily(card + CARD_QUEUE, CARD_BUSY_MS) && Cpu.load32(answer) < FIRST_ERROR
+    let_go(card)
+    good
+}
+
+/// The thread that keeps the screen up to date with the console.
+@export("blood_show_console")
+pub fn blood_show_console(_unused: u64) needs { Cpu, Place } {
+    while true {
+        if take_screen_changed() { show_console() }
+        sleep_ms(1) // until the next tick
+    }
+}
+
+fn show_console() needs { Cpu, Place } {
+    let card = machine(CARD)
+    let width = machine(SCREEN_WIDTH)
+    let height = machine(SCREEN_HEIGHT)
+    let _ = card_command(card, COPY_TO_CARD, 0, 0, [0, 0, width, height, 0, 0, CONSOLE_PICTURE, 0])
+    let _ = card_command(card, SHOW_CHANGES, 0, 0, [0, 0, width, height, CONSOLE_PICTURE, 0])
+}
+
+/// Puts the console back on the screen, after something else used it.
+fn reconnect_console() needs { Cpu, Place } {
+    let _ = card_command(machine(CARD), CONNECT_TO_SCREEN, 0, 0, [0, 0, machine(SCREEN_WIDTH), machine(SCREEN_HEIGHT), 0, CONSOLE_PICTURE])
+    show_console()
+}

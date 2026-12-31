@@ -1,0 +1,92 @@
+/// VirGL: 3D drawing by the graphics card of the computer that the virtual machine runs on.
+///
+/// We send lists of drawing commands. Most create an object that describes one part of how to draw,
+/// give it a number, then bind it, which means "use this from now on". What to draw is a list of
+/// points, each three of which make a triangle. Two small programs, called shaders, run on the card:
+/// one for each point, to say where it lands on the screen, and one for each pixel, to colour it.
+///
+/// Names and numbers come from virglrenderer's virgl_protocol.h.
+namespace bloodos
+
+// Commands to the card. A "context" is a separate set of 3D objects.
+const CREATE_CONTEXT: u64 = 0x200
+const REMOVE_CONTEXT: u64 = 0x201
+const LET_CONTEXT_USE: u64 = 0x202
+const CREATE_3D_RESOURCE: u64 = 0x204
+const RUN_3D_COMMANDS: u64 = 0x207
+
+// 3D commands.
+const CREATE_OBJECT: u64 = 1
+const BIND_OBJECT: u64 = 2
+const SET_VIEWPORT: u64 = 4
+const SET_TARGET: u64 = 5
+const SET_POINTS: u64 = 6
+const CLEAR: u64 = 7
+const DRAW: u64 = 8
+const FILL_RESOURCE: u64 = 9
+const SET_CONSTANTS: u64 = 12
+const BIND_SHADER: u64 = 31
+
+// Kinds of object.
+const BLEND: u64 = 1
+const RASTERIZER: u64 = 2
+const DEPTH_TEST: u64 = 3
+const SHADER: u64 = 4
+const POINT_LAYOUT: u64 = 5
+const SURFACE: u64 = 8
+
+const POINT_SHADER: u64 = 0
+const PIXEL_SHADER: u64 = 1
+
+const KIND_BUFFER: u64 = 0
+const KIND_PICTURE: u64 = 2
+const FORMAT_DEPTH: u64 = 16 // 16 bits for each pixel
+const FORMAT_FOUR_FLOATS: u64 = 31
+const FOR_DEPTH: u64 = 1
+const FOR_DRAWING_ON: u64 = 2
+const FOR_POINTS: u64 = 0x10
+const FOR_SHOWING: u64 = 0x40000
+const TRIANGLES: u64 = 4
+
+/// Adds one command to a list: what to do, to which kind of object, then the details.
+fn add_3d(mut list: Vec<u64>, kind: u64, object: u64, details: Vec<u64>) {
+    list.push(kind | object << 8 | details.len() << 16)
+    for n in details { list.push(n) }
+}
+
+/// Creates an object from its details, and starts using it.
+fn add_object(mut list: Vec<u64>, object: u64, number: u64, details: Vec<u64>) {
+    let all: Vec<u64> = [number]
+    for n in details { all.push(n) }
+    add_3d(mut list, CREATE_OBJECT, object, all)
+    add_3d(mut list, BIND_OBJECT, object, [number])
+}
+
+/// Creates a shader. Its program is text, in a language called TGSI.
+fn add_shader(mut list: Vec<u64>, number: u64, kind: u64, program: str) {
+    let details: Vec<u64> = [number, kind, program.len() + 1, 300, 0] // 300: room for this many symbols
+    let word: u64 = 0
+    for i: u64 in 0..program.len() / 4 * 4 + 4 { // with at least one 0 at the end
+        if i < program.len() { word = word | program.byte(i).to_u64() << (i % 4 * 8) }
+        if i % 4 == 3 { details.push(word); word = 0 }
+    }
+    add_3d(mut list, CREATE_OBJECT, SHADER, details)
+    add_3d(mut list, BIND_SHADER, 0, [number, kind])
+}
+
+fn run_3d(context: u64, list: Vec<u64>) -> bool needs { Cpu, Place } {
+    long_card_command(machine(CARD), RUN_3D_COMMANDS, WAIT_UNTIL_DRAWN, context, [list.len() * 4, 0], list)
+}
+
+fn create_context(context: u64) -> bool needs { Cpu, Place } {
+    let details: Vec<u64> = [7, 0, 0x6f6f6c42, 0x00534f64] // a name with 7 letters: BloodOS
+    for i: u64 in 0..14 { details.push(0) }
+    card_command(machine(CARD), CREATE_CONTEXT, 0, context, details)
+}
+
+/// Creates something in the card's memory and lets the context use it.
+fn create_3d_resource(context: u64, number: u64, kind: u64, format: u64, purpose: u64, width: u64, height: u64) -> bool needs { Cpu, Place } {
+    let card = machine(CARD)
+    card_command(card, CREATE_3D_RESOURCE, 0, context, [number, kind, format, purpose, width, height, 1, 1, 0, 0, 0, 0]) &&
+        card_command(card, LET_CONTEXT_USE, 0, context, [number, 0])
+}

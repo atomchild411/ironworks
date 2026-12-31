@@ -15,7 +15,7 @@ fn run_initializers() needs { Cpu, Place, Runtime } {
 }
 
 @c_fn("k_main", signal_safe: true)
-pub fn kmain() needs { Cpu, Place, Runtime, Shell, UsbThread, DiskThread } {
+pub fn kmain() needs { Cpu, Place, Runtime, Shell, UsbThread, DiskThread, GraphicsThread } {
     init_thread_locals(Place.tls_base().raw())
     run_initializers()
     start_console()
@@ -24,6 +24,7 @@ pub fn kmain() needs { Cpu, Place, Runtime, Shell, UsbThread, DiskThread } {
     start_timer()
     start_keyboard()
 
+    wait_for_thread(start_thread(GraphicsThread.start(), 0))
     print("Welcome to BloodOS! This is Blood, running on bare metal.\n")
     print("CPU cores running: ")
     print_decimal(start_cores())

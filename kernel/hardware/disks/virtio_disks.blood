@@ -10,7 +10,7 @@ const ANSWER_AFTER: u64 = 128
 const BLK_FLUSH: u64 = 4
 
 fn start_virtio_blk(device: u64) needs { Cpu, Place } {
-    let setup = start_virtio(device)
+    let setup = start_virtio(device, 0)
     let controller = new_controller()
     if setup == 0 || controller == 0 { return }
     if !start_virtio_queue(device, setup, 0, controller + VIRTIO_DISK_QUEUE) { return }
@@ -52,7 +52,7 @@ const SCSI_WRITE: u64 = 0x8a
 const SCSI_FLUSH: u64 = 0x35
 
 fn start_virtio_scsi(device: u64) needs { Cpu, Place } {
-    let setup = start_virtio(device)
+    let setup = start_virtio(device, 0)
     let controller = new_controller()
     if setup == 0 || controller == 0 { return }
     if !start_virtio_queue(device, setup, SCSI_REQUESTS, controller + VIRTIO_DISK_QUEUE) { return }

@@ -108,9 +108,77 @@ pub fn posix_memalign(result: u64, alignment: u64, size: u64) -> i32 needs { Cpu
     0
 }
 
-/// Memory from here is never given back: `munmap` does nothing.
+/// Blood's runtime asks for big areas here when a thread first uses memory. It gives back the parts
+/// it doesn't need straight away, and the rest when the thread ends. The areas that came back are in
+/// a list, in order of address, and ones that touch are joined. Each starts with the address of the
+/// next one, then its size.
+const AREA_SIZE: u64 = 8
+
+/// The memory must be all zeros, even if it was used before.
 @c_fn("k_mmap", signal_safe: true)
-pub fn mmap(_address: u64, size: u64) -> u64 needs { Cpu, Place } {
-    let start = take(size, MMAP_ALIGNMENT)
-    if start == 0 { BIGGEST } else { start } // C's mmap reports failure as -1
+pub fn mmap(_address: u64, wanted: u64) -> u64 needs { Cpu, Place } {
+    if wanted > RAM_END { return BIGGEST } // C's mmap reports failure as -1
+    let size = (wanted + PAGE_SIZE - 1) / PAGE_SIZE * PAGE_SIZE
+    let saved = Cpu.lock(Place.heap_lock().raw())
+    let start = take_area(size)
+    let used_before = start != 0
+    if !used_before { start = take_locked(size, MMAP_ALIGNMENT) }
+    Cpu.unlock(Place.heap_lock().raw(), saved)
+    if start == 0 { return BIGGEST }
+    if used_before { let _ = Cpu.fill(start, 0, size) }
+    start
+}
+
+@c_fn("k_munmap", signal_safe: true)
+pub fn munmap(start: u64, size: u64) -> i32 needs { Cpu, Place } {
+    if size < PAGE_SIZE { return 0 }
+    let saved = Cpu.lock(Place.heap_lock().raw())
+    add_area(start, size / PAGE_SIZE * PAGE_SIZE)
+    Cpu.unlock(Place.heap_lock().raw(), saved)
+    0
+}
+
+/// Takes the first area that's big enough, and puts what's left of it back. Returns 0 if there's
+/// none. The heap's lock must be held, here and in `add_area`.
+fn take_area(size: u64) -> u64 needs { Cpu, Place } {
+    let link = Place.free_areas().raw() // where the address of the area we're looking at is written
+    let area = Cpu.load64(link)
+    while area != 0 {
+        let end = area + Cpu.load64(area + AREA_SIZE)
+        let next = Cpu.load64(area)
+        let start = (area + MMAP_ALIGNMENT - 1) / MMAP_ALIGNMENT * MMAP_ALIGNMENT
+        if start + size <= end {
+            Cpu.store64(link, next)
+            if start > area { add_area(area, start - area) }
+            if start + size < end { add_area(start + size, end - start - size) }
+            return start
+        }
+        link = area
+        area = next
+    }
+    0
+}
+
+fn add_area(new_start: u64, new_size: u64) needs { Cpu, Place } {
+    let start = new_start
+    let size = new_size
+    let before: u64 = 0
+    let after = Cpu.load64(Place.free_areas().raw())
+    while after != 0 && after < start {
+        before = after
+        after = Cpu.load64(after)
+    }
+
+    if after != 0 && start + size == after {
+        size += Cpu.load64(after + AREA_SIZE)
+        after = Cpu.load64(after)
+    }
+    if before != 0 && before + Cpu.load64(before + AREA_SIZE) == start {
+        size += Cpu.load64(before + AREA_SIZE)
+        start = before
+    } else {
+        Cpu.store64(if before == 0 { Place.free_areas().raw() } else { before }, start)
+    }
+    Cpu.store64(start, after)
+    Cpu.store64(start + AREA_SIZE, size)
 }

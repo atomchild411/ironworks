@@ -18,6 +18,7 @@ quit. Backspace works, Ctrl-U clears the line, and the up arrow brings back the 
 | `shell.blood` | Reads what you type and runs commands |
 | `demo.blood` | The `demo` command |
 | `disk_commands.blood` | The commands for disks |
+| `cube.blood` | The `cube` command, which draws in 3D |
 | **`kernel/hardware/`** | **Devices and the CPU** |
 | `machine.blood` | Finds out what hardware there is |
 | `console.blood` | Prints to the serial port and the screen |
@@ -28,6 +29,8 @@ quit. Backspace works, Ctrl-U clears the line, and the up arrow brings back the 
 | `disks/disks.blood` | Finds disks, and reads and writes them |
 | `disks/nvme.blood` | NVMe disks |
 | `disks/virtio_disks.blood` | virtio-blk and virtio-scsi disks |
+| `graphics/card.blood` | The virtio graphics card, and showing the console on it |
+| `graphics/virgl.blood` | Drawing in 3D, by sending the card VirGL commands |
 | `pci.blood` | Finds devices that are plugged into the machine |
 | `usb/controller.blood` | The USB controller: queues of commands and events |
 | `usb/devices.blood` | Notices USB devices being plugged in and out, and sets them up |
@@ -97,6 +100,15 @@ In Parallels the disk is an NVMe one, in `parallels/data.hdd`. In a QEMU window 
 and a virtio-scsi one, in `disks/`. They keep what's on them. `./run.sh` on its own has no disks,
 because without UEFI firmware nothing gives PCI devices their addresses.
 
+## 3D graphics
+
+`cube` draws a spinning cube until you press a key. The Mac's own graphics hardware does the drawing:
+BloodOS sends VirGL commands to the virtual graphics card, and the virtual machine passes them on.
+This works in Parallels. Homebrew's QEMU has no VirGL, so there the card only shows the console.
+
+`kernel/shell/cube.blood` is the example to copy: it makes a list of points, two small shader
+programs, and a list of commands for each frame.
+
 ## Threads
 
 `start_thread` runs any `@export` function that takes one number, and `wait_for_thread` waits for it
@@ -114,6 +126,8 @@ heap, the scheduler and the console) has a lock. The rules are in `kernel/hardwa
 
 - Wait for every thread you start, once. Until then its memory can't be used again.
 - The functions marked `signal_safe` have no crash recovery: a failed check in one stops the machine with a CPU fault.
+- A thread that crashes loses about 2 MB of memory until BloodOS restarts, because Blood's runtime doesn't give it back.
+- 3D has no textures yet, and only one program can use the screen at a time.
 - No files, only disk sectors, and no way to stop a command early.
 - Only tested in QEMU's `virt` machine and in Parallels Desktop 27 on Apple Silicon, not on a real board.
 - USB works only when started through UEFI, so not with plain `./run.sh`, and not for devices behind a hub. Keyboards are treated as US ones.

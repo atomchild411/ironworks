@@ -1,0 +1,178 @@
+/// The `cube` command: a spinning cube, drawn by the graphics card.
+namespace bloodos
+
+const CUBE_CONTEXT: u64 = 1
+const CUBE_PICTURES: u64 = 10 // two of them, 10 and 11
+const CUBE_DEPTH: u64 = 12 // how far away each pixel is, so that near things hide far ones
+const CUBE_POINTS: u64 = 13
+
+const POINT_COUNT: u64 = 36 // 6 sides of 2 triangles
+const POINT_FLOATS: u64 = 12 // its position, which way its side faces, and its colour, 4 each
+
+/// For each point: turn it and place it in view, turn the way its side faces, and light it by how
+/// far that is towards the light. CONST[0] to [3] do the first, [4] to [6] the second, and [7] is
+/// the light's direction. DP3 and DP4 multiply two lists of numbers in pairs and add those up.
+const CUBE_POINT_SHADER: str = "VERT\nDCL IN[0]\nDCL IN[1]\nDCL IN[2]\nDCL OUT[0], POSITION\nDCL OUT[1], GENERIC[0]\nDCL CONST[0..7]\nDCL TEMP[0..1]\nIMM[0] FLT32 { 0.2, 1.0, 0.0, 0.0 }\nDP4 OUT[0].x, IN[0], CONST[0]\nDP4 OUT[0].y, IN[0], CONST[1]\nDP4 OUT[0].z, IN[0], CONST[2]\nDP4 OUT[0].w, IN[0], CONST[3]\nDP3 TEMP[0].x, IN[1], CONST[4]\nDP3 TEMP[0].y, IN[1], CONST[5]\nDP3 TEMP[0].z, IN[1], CONST[6]\nDP3 TEMP[1].x, TEMP[0], CONST[7]\nMAX TEMP[1].x, TEMP[1].xxxx, IMM[0].xxxx\nMUL OUT[1], IN[2], TEMP[1].xxxx\nEND\n"
+
+const CUBE_PIXEL_SHADER: str = "FRAG\nDCL IN[0], GENERIC[0], PERSPECTIVE\nDCL OUT[0], COLOR\nMOV OUT[0], IN[0]\nEND\n"
+
+fn bits(x: f32) -> u64 { x.to_bits().to_u64() }
+
+@export("blood_cube")
+pub fn blood_cube(_unused: u64) needs { Cpu, Place } {
+    let width = machine(SCREEN_WIDTH)
+    let height = machine(SCREEN_HEIGHT)
+    let good = create_context(CUBE_CONTEXT) &&
+        create_3d_resource(CUBE_CONTEXT, CUBE_PICTURES, KIND_PICTURE, FORMAT_BLUE_GREEN_RED, FOR_DRAWING_ON | FOR_SHOWING, width, height) &&
+        create_3d_resource(CUBE_CONTEXT, CUBE_PICTURES + 1, KIND_PICTURE, FORMAT_BLUE_GREEN_RED, FOR_DRAWING_ON | FOR_SHOWING, width, height) &&
+        create_3d_resource(CUBE_CONTEXT, CUBE_DEPTH, KIND_PICTURE, FORMAT_DEPTH, FOR_DEPTH, width, height) &&
+        create_3d_resource(CUBE_CONTEXT, CUBE_POINTS, KIND_BUFFER, 0x40, FOR_POINTS, POINT_COUNT * POINT_FLOATS * 4, 1) &&
+        run_3d(CUBE_CONTEXT, set_up_cube(width, height))
+    if good { spin_cube(width, height) } else { print("The graphics card refused.\n") }
+
+    let card = machine(CARD)
+    for number: u64 in CUBE_PICTURES..CUBE_POINTS + 1 { let _ = card_command(card, REMOVE_RESOURCE, 0, 0, [number, 0]) }
+    let _ = card_command(card, REMOVE_CONTEXT, 0, CUBE_CONTEXT, [])
+}
+
+/// Everything that stays the same from one frame to the next.
+fn set_up_cube(width: u64, height: u64) -> Vec<u64> {
+    let list: Vec<u64> = []
+    add_3d(mut list, CREATE_OBJECT, SURFACE, [1, CUBE_PICTURES, FORMAT_BLUE_GREEN_RED, 0, 0])
+    add_3d(mut list, CREATE_OBJECT, SURFACE, [2, CUBE_PICTURES + 1, FORMAT_BLUE_GREEN_RED, 0, 0])
+    add_3d(mut list, CREATE_OBJECT, SURFACE, [9, CUBE_DEPTH, FORMAT_DEPTH, 0, 0])
+
+    // Positions run from -1 to 1 across the screen, and up it. This turns them into pixels.
+    let w = width.to_f32() / 2.0
+    let h = height.to_f32() / 2.0
+    add_3d(mut list, SET_VIEWPORT, 0, [0, bits(w), bits(0.0 - h), bits(0.5), bits(w), bits(h), bits(0.5)])
+
+    add_object(mut list, BLEND, 3, [0, 0, 0xf << 27, 0, 0, 0, 0, 0, 0, 0]) // just replace what was there
+    add_object(mut list, RASTERIZER, 4, [1 << 1 | 1 << 29, bits(1.0), 0, 0, bits(1.0), 0, 0, 0])
+    add_object(mut list, DEPTH_TEST, 5, [1 | 1 << 1 | 1 << 2, 0, 0, 0]) // draw what is nearer, and remember that
+    add_object(mut list, POINT_LAYOUT, 6, [
+        0, 0, 0, FORMAT_FOUR_FLOATS,
+        16, 0, 0, FORMAT_FOUR_FLOATS,
+        32, 0, 0, FORMAT_FOUR_FLOATS,
+    ])
+    add_shader(mut list, 7, POINT_SHADER, CUBE_POINT_SHADER)
+    add_shader(mut list, 8, PIXEL_SHADER, CUBE_PIXEL_SHADER)
+
+    let points = cube_points()
+    let fill: Vec<u64> = [CUBE_POINTS, 0, 0, 0, 0, 0, 0, 0, points.len() * 4, 1, 1]
+    for n in points { fill.push(n) }
+    add_3d(mut list, FILL_RESOURCE, 0, fill)
+    add_3d(mut list, SET_POINTS, 0, [POINT_FLOATS * 4, 0, CUBE_POINTS])
+    list
+}
+
+/// The corners of each side, as two triangles. A side faces along one of three directions, forwards
+/// or backwards, and stretches along the other two.
+fn cube_points() -> Vec<u64> {
+    let colours: [f32; 18] = [0.9, 0.1, 0.15, 0.95, 0.5, 0.1, 0.95, 0.85, 0.2, 0.2, 0.75, 0.3, 0.2, 0.5, 0.95, 0.65, 0.3, 0.85]
+    let across: [f32; 6] = [-1.0, 1.0, 1.0, -1.0, 1.0, -1.0]
+    let up: [f32; 6] = [-1.0, -1.0, 1.0, -1.0, 1.0, 1.0]
+    let points: Vec<u64> = []
+    for side: u64 in 0..6 {
+        let direction = side / 2
+        let way: f32 = if side % 2 == 0 { 1.0 } else { -1.0 }
+        for corner: u64 in 0..6 {
+            for i: u64 in 0..3 {
+                points.push(bits(if i == direction { way } else if i == (direction + 1) % 3 { across[corner] } else { up[corner] }))
+            }
+            points.push(bits(1.0))
+            for i: u64 in 0..3 { points.push(bits(if i == direction { way } else { 0.0 })) }
+            points.push(0)
+            for i: u64 in 0..3 { points.push(bits(colours[side * 3 + i])) }
+            points.push(bits(1.0))
+        }
+    }
+    points
+}
+
+/// Turns a direction, given as its cosine and sine, by a small angle. The last line keeps rounding
+/// errors from adding up.
+fn turn_by(c: f32, s: f32, angle: f32) -> (f32, f32) {
+    let x = c - s * angle
+    let y = s + c * angle
+    let fix = 1.5 - (x * x + y * y) / 2.0
+    (x * fix, y * fix)
+}
+
+/// Draws frames until a key is pressed. One picture is on the screen while we draw the next frame in
+/// the other, so nobody sees a frame half drawn. The card answers when the screen is ready for the
+/// next frame, so that sets the pace.
+fn spin_cube(width: u64, height: u64) needs { Cpu, Place } {
+    let card = machine(CARD)
+    let speed = Cpu.clock_speed()
+    let around: (f32, f32) = (1.0, 0.0)
+    let over: (f32, f32) = (0.9, 0.43589)
+    let frames: u64 = 0
+    let slowest: u64 = 0
+    let start = Cpu.clock()
+    let last = start
+    let good = true
+    while good && !key_is_waiting() {
+        // Turn by how much time has passed, so an uneven frame doesn't change the speed.
+        let now = Cpu.clock()
+        let seconds = smaller(now - last, speed / 10).to_f32() / speed.to_f32()
+        if frames > 1 && now - last > slowest { slowest = now - last }
+        last = now
+        around = turn_by(around.0, around.1, seconds * 1.2)
+        over = turn_by(over.0, over.1, seconds * 0.75)
+
+        let picture = CUBE_PICTURES + frames % 2
+        good = run_3d(CUBE_CONTEXT, draw_cube(1 + frames % 2, around.0, around.1, over.0, over.1, width.to_f32() / height.to_f32())) &&
+            card_command(card, CONNECT_TO_SCREEN, 0, 0, [0, 0, width, height, 0, picture]) &&
+            card_command(card, SHOW_CHANGES, 0, 0, [0, 0, width, height, picture, 0])
+        frames += 1
+    }
+    let took = ms_since(start)
+    reconnect_console()
+    if !good { print("The graphics card stopped.\n"); return }
+    let _ = read_key()
+    let saved = begin_print()
+    put_decimal(frames)
+    put_text(" frames in ")
+    put_decimal(took)
+    put_text(" ms, the slowest in ")
+    put_decimal(slowest * 1000 / speed)
+    put_text(" ms\n")
+    end_print(saved)
+}
+
+/// One frame, drawn on surface 1 or 2. `shape` is how much wider the screen is than it's tall.
+fn draw_cube(surface: u64, c1: f32, s1: f32, c2: f32, s2: f32, shape: f32) -> Vec<u64> {
+    // Turn around the vertical direction, then the horizontal one. Each row makes one of x, y and z.
+    let turn: [f32; 9] = [c1, 0.0, s1, s1 * s2, c2, 0.0 - c1 * s2, 0.0 - s1 * c2, s2, c1 * c2]
+    let constants: Vec<u64> = [POINT_SHADER, 0]
+
+    // Then move it 5 away, and make far things smaller by dividing by the distance, which the card
+    // does with the fourth row. The third says how near each point is, between 2 and 10 away.
+    let zoom: f32 = 2.2
+    for i: u64 in 0..3 { constants.push(bits(turn[i] * zoom / shape)) }
+    constants.push(0)
+    for i: u64 in 3..6 { constants.push(bits(turn[i] * zoom)) }
+    constants.push(0)
+    for i: u64 in 6..9 { constants.push(bits(turn[i] * -1.5)) }
+    constants.push(bits(1.5 * 5.0 - 5.0))
+    for i: u64 in 6..9 { constants.push(bits(0.0 - turn[i])) }
+    constants.push(bits(5.0))
+
+    for row: u64 in 0..3 {
+        for i: u64 in 0..3 { constants.push(bits(turn[row * 3 + i])) }
+        constants.push(0)
+    }
+    constants.push(bits(0.4)) // the light: from the right, above and in front
+    constants.push(bits(0.6))
+    constants.push(bits(0.7))
+    constants.push(0)
+
+    let list: Vec<u64> = []
+    let far = 1.0f64.to_bits()
+    add_3d(mut list, SET_TARGET, 0, [1, 9, surface]) // one picture, the depth, then that picture
+    add_3d(mut list, CLEAR, 0, [1 | 4, bits(0.05), bits(0.04), bits(0.08), bits(1.0), far & 0xffffffff, far >> 32, 0])
+    add_3d(mut list, SET_CONSTANTS, 0, constants)
+    add_3d(mut list, DRAW, 0, [0, POINT_COUNT, TRIANGLES, 0, 1, 0, 0, 0, 0, 0, POINT_COUNT - 1, 0])
+    list
+}

@@ -100,7 +100,7 @@ fn nvme_command(queue: u64, kind: u64, unit: u64, memory: u64, a: u64, b: u64, c
     if after == 0 { Cpu.store64(queue + QUEUE_NEW, 1 - new) }
     Cpu.finish_writes()
     Cpu.store32(Cpu.load64(queue + QUEUE_COMMAND_BELL), after)
-    if !wait_for_answer(answer + 14, 1, new) { return false }
+    if !wait_for_answer(answer + 14, 1, new, 1) { return false }
     let result = Cpu.load16(answer + 14) >> 1
     Cpu.store32(Cpu.load64(queue + QUEUE_ANSWER_BELL), after)
     result == 0

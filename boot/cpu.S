@@ -278,12 +278,13 @@ dprintf:
 
 .bss
 .balign 4096
-.global cpu_page_table, cpu_next_free, cpu_free_blocks, cpu_heap_lock, cpu_console_lock, cpu_scheduler_lock, cpu_keys_lock, cpu_keys
+.global cpu_page_table, cpu_next_free, cpu_free_blocks, cpu_free_areas, cpu_heap_lock, cpu_console_lock, cpu_scheduler_lock, cpu_keys_lock, cpu_keys
 .global cpu_first_core, cpu_first_thread
 cpu_page_table: .skip 4096 * 130    // 1 first-level table, 1 second-level, 128 third-level
 cpu_next_free:  .skip 8             // where the next heap block goes; 0 before the first
 
 cpu_free_blocks: .skip 8 * 64       // for each block size, the first free block; 0 if none
+cpu_free_areas:  .skip 8            // the first area that munmap gave back; 0 if none
 
 // Locks: 1 while held. Each has 64 bytes to itself, the unit that cores pass between them, so
 // using one doesn't slow down the other.
@@ -330,6 +331,7 @@ cpu_machine:
     .quad 0                         // call the firmware with hvc
     .quad 0, 0, 0, 0                // no screen
     .quad 0, 0, 0                   // no PCI, keyboards or mice
+    .quad 0, 0                      // no graphics card
 
 // The list of environment variables: empty.
 .balign 8

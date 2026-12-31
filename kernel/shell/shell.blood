@@ -18,6 +18,7 @@ extern service Command {
     @c_symbol("blood_demo") fn demo() -> std.ffi.CFn<u64>
     @c_symbol("blood_show_prime") fn prime() -> std.ffi.CFn<u64>
     @c_symbol("blood_show_sort") fn sort() -> std.ffi.CFn<u64>
+    @c_symbol("blood_cube") fn cube() -> std.ffi.CFn<u64>
     @c_symbol("blood_oops") fn crash() -> std.ffi.CFn<u64>
 }
 
@@ -104,6 +105,8 @@ fn run_command(line: Vec<u64>) needs { Cpu, Place, Command, DiskCommand } {
         show_threads()
     } else if is_word(line, start, end, "devices") {
         show_devices()
+    } else if is_word(line, start, end, "cube") {
+        if machine(CARD_3D) == 1 { run_thread_and_wait(Command.cube(), 0) } else { print("This machine has no 3D graphics card that BloodOS can use.\n") }
     } else if is_word(line, start, end, "disks") {
         show_disks()
     } else if is_word(line, start, end, "read") {
@@ -133,6 +136,7 @@ fn help() needs { Cpu, Place } {
     print("  prime N   find the Nth prime number\n")
     print("  sort N    sort a list of N numbers\n")
     print("  demo      show off timers, threads and cores\n")
+    print("  cube      draw a cube in 3D until you press a key\n")
     print("  threads   list the threads\n")
     print("  devices   show what is plugged in\n")
     print("  disks     list the disks\n")
@@ -244,6 +248,7 @@ fn show_devices() needs { Cpu, Place } {
         put_text(" by ")
         put_decimal(machine(SCREEN_HEIGHT))
     }
+    put_text(if machine(CARD) == 0 { "" } else if machine(CARD_3D) == 1 { ", on a graphics card with 3D" } else { ", on a graphics card" })
     put_text("\n  USB keyboards: ")
     put_decimal(machine(KEYBOARDS))
     put_text("\n  USB mice: ")

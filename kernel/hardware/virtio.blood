@@ -33,7 +33,8 @@ const WORKING: u64 = 15
 
 const MODERN: u64 = 1 // in the second group of features: it follows version 1 of the standard
 
-const VIRTIO_QUEUE_SIZE: u64 = 16
+const VIRTIO_QUEUE_SIZE: u64 = 16 // what we ask for. Some devices insist on their own size.
+const LARGEST_QUEUE: u64 = 1024
 
 // A queue's record.
 const VQ_PIECES: u64 = 0
@@ -43,7 +44,7 @@ const VQ_BELL: u64 = 24
 const VQ_NUMBER: u64 = 32
 const VQ_COUNT: u64 = 40 // requests so far
 const VQ_ADDED: u64 = 48 // pieces in the request we're putting together
-const VQ_RECORD_SIZE: u64 = 56
+const VQ_SIZE: u64 = 56
 
 const PIECE_SIZE: u64 = 16
 const PIECE_HAS_NEXT: u64 = 1
@@ -70,8 +71,9 @@ fn find_virtio_place(device: u64, kind: u64) -> u64 needs { Cpu } {
     0
 }
 
-/// Gets a device ready for its queues. Returns the address of its setup registers, or 0.
-fn start_virtio(device: u64) -> u64 needs { Cpu } {
+/// Gets a device ready for its queues, using whichever of the `wanted` features it has. Returns the
+/// address of its setup registers, or 0.
+fn start_virtio(device: u64, wanted: u64) -> u64 needs { Cpu } {
     let setup = virtio_place(device, VIRTIO_SETUP)
     if setup == 0 || virtio_place(device, VIRTIO_NOTIFY) == 0 { return 0 }
     Cpu.store32(device + PCI_COMMAND, PCI_USE_MEMORY)
@@ -85,11 +87,13 @@ fn start_virtio(device: u64) -> u64 needs { Cpu } {
     }
     Cpu.store8(setup + VIRTIO_STATUS, NOTICED)
 
-    // Say which extras we'll use: none, beyond following the standard.
+    // Say which features we'll use: those, and following the standard.
+    Cpu.store32(setup + OFFERS_WHICH, 0)
+    let features = Cpu.load32(setup + OFFERS) & wanted
     Cpu.store32(setup + OFFERS_WHICH, 1)
     if Cpu.load32(setup + OFFERS) & MODERN == 0 { return 0 }
     Cpu.store32(setup + ACCEPTS_WHICH, 0)
-    Cpu.store32(setup + ACCEPTS, 0)
+    Cpu.store32(setup + ACCEPTS, features)
     Cpu.store32(setup + ACCEPTS_WHICH, 1)
     Cpu.store32(setup + ACCEPTS, MODERN)
     Cpu.store8(setup + VIRTIO_STATUS, AGREED)
@@ -97,25 +101,37 @@ fn start_virtio(device: u64) -> u64 needs { Cpu } {
     setup
 }
 
+/// Which of the features we asked for it has.
+fn accepted_features(setup: u64) -> u64 needs { Cpu } {
+    Cpu.store32(setup + ACCEPTS_WHICH, 0)
+    Cpu.load32(setup + ACCEPTS)
+}
+
 /// Sets up one of a device's queues, with its record at `queue`.
 fn start_virtio_queue(device: u64, setup: u64, number: u64, queue: u64) -> bool needs { Cpu, Place } {
     Cpu.store16(setup + QUEUE_WHICH, number)
     if Cpu.load16(setup + QUEUE_LENGTH) < VIRTIO_QUEUE_SIZE { return false }
     Cpu.store16(setup + QUEUE_LENGTH, VIRTIO_QUEUE_SIZE)
+    let size = Cpu.load16(setup + QUEUE_LENGTH)
+    if size > LARGEST_QUEUE { return false }
 
-    let memory = shared_memory(PAGE_SIZE)
+    // The table takes 16 bytes for each entry, and the lists 2 and 8, with a little more for counts.
+    let asked = size * PIECE_SIZE
+    let done = asked + size * 4
+    let memory = shared_memory(done + size * 16)
     if memory == 0 { return false }
+    Cpu.store64(queue + VQ_SIZE, size)
     Cpu.store64(queue + VQ_PIECES, memory)
-    Cpu.store64(queue + VQ_ASKED, memory + 1024)
-    Cpu.store64(queue + VQ_DONE, memory + 2048)
+    Cpu.store64(queue + VQ_ASKED, memory + asked)
+    Cpu.store64(queue + VQ_DONE, memory + done)
     Cpu.store64(queue + VQ_NUMBER, number)
     let bell_size = Cpu.load32(find_virtio_place(device, VIRTIO_NOTIFY) + 16)
     Cpu.store64(queue + VQ_BELL, virtio_place(device, VIRTIO_NOTIFY) + Cpu.load16(setup + QUEUE_BELL) * bell_size)
-    Cpu.store16(memory + 1024, 1) // we'll look for answers ourselves, so don't interrupt
+    Cpu.store16(memory + asked, 1) // we'll look for answers ourselves, so don't interrupt
 
     write_address(setup + QUEUE_PIECES, memory)
-    write_address(setup + QUEUE_ASKED, memory + 1024)
-    write_address(setup + QUEUE_DONE, memory + 2048)
+    write_address(setup + QUEUE_ASKED, memory + asked)
+    write_address(setup + QUEUE_DONE, memory + done)
     Cpu.store16(setup + QUEUE_ON, 1)
     true
 }
@@ -134,16 +150,19 @@ fn add_piece(queue: u64, address: u64, size: u64, is_answer: bool) needs { Cpu }
 }
 
 /// Sends the request, and waits until it's done.
-fn send_request(queue: u64) -> bool needs { Cpu } {
+fn send_request(queue: u64) -> bool needs { Cpu } { send_request_busily(queue, 1) }
+
+/// The same, but keeps checking for the answer for this long before it sleeps.
+fn send_request_busily(queue: u64, busy_ms: u64) -> bool needs { Cpu } {
     let count = Cpu.load64(queue + VQ_COUNT)
     let asked = Cpu.load64(queue + VQ_ASKED)
     let after = (count + 1) & 0xffff // the counts are 16 bits, and start again from 0
     Cpu.store64(queue + VQ_COUNT, count + 1)
     Cpu.store64(queue + VQ_ADDED, 0)
-    Cpu.store16(asked + 4 + count % VIRTIO_QUEUE_SIZE * 2, 0) // it starts at the first piece
+    Cpu.store16(asked + 4 + count % Cpu.load64(queue + VQ_SIZE) * 2, 0) // it starts at the first piece
     Cpu.finish_writes()
     Cpu.store16(asked + 2, after)
     Cpu.finish_writes()
     Cpu.store16(Cpu.load64(queue + VQ_BELL), Cpu.load64(queue + VQ_NUMBER))
-    wait_for_answer(Cpu.load64(queue + VQ_DONE) + 2, 0xffff, after)
+    wait_for_answer(Cpu.load64(queue + VQ_DONE) + 2, 0xffff, after, busy_ms)
 }

@@ -11,6 +11,7 @@ extern service Keep {
     @c_symbol("k_realloc") fn realloc() -> std.ffi.CFn<u64>
     @c_symbol("k_posix_memalign") fn posix_memalign() -> std.ffi.CFn<u64>
     @c_symbol("k_mmap") fn mmap() -> std.ffi.CFn<u64>
+    @c_symbol("k_munmap") fn munmap() -> std.ffi.CFn<u64>
     @c_symbol("k_snprintf") fn snprintf() -> std.ffi.CFn<u64>
     @c_symbol("k_dprintf") fn dprintf() -> std.ffi.CFn<u64>
     @c_symbol("k_errno_location") fn errno_location() -> std.ffi.CFn<u64>
@@ -46,6 +47,7 @@ pub fn keep() -> bool {
         Keep.realloc().is_null() ||
         Keep.posix_memalign().is_null() ||
         Keep.mmap().is_null() ||
+        Keep.munmap().is_null() ||
         Keep.snprintf().is_null() ||
         Keep.dprintf().is_null() ||
         Keep.errno_location().is_null() ||
