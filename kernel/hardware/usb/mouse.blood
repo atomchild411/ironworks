@@ -1,0 +1,104 @@
+/// USB mice. Each kind lays out its reports differently, and sends a description of them. This reads
+/// the description to find where the position and buttons are.
+///
+/// Some mice say how far they moved. Virtual machines, tablets and touch screens say where the
+/// pointer is. Both work.
+namespace bloodos
+
+// What the parts of a report are for.
+const GENERAL: u64 = 1
+const BUTTONS: u64 = 9
+const X: u64 = 0x30 // these two are in GENERAL
+const Y: u64 = 0x31
+
+/// One number in a report.
+struct Field {
+    report: u64, // which report it's in, if there are several kinds; otherwise 0
+    page: u64,
+    usage: u64,
+    at: u64, // in bits
+    size: u64, // in bits
+    relative: bool,
+    most: u64, // its highest value
+}
+
+/// The description is a list of items: a byte with the kind of item and its size, then a number.
+/// Items build up what we know until an "input" item says to create fields from that.
+fn read_fields(description: u64, size: u64) -> Vec<Field> needs { Cpu } {
+    let fields: Vec<Field> = []
+    let usages: Vec<u64> = []
+    let first_usage: u64 = 0
+    let page: u64 = 0
+    let most: u64 = 0
+    let bits: u64 = 0
+    let count: u64 = 0
+    let report: u64 = 0
+    let place: u64 = 0
+
+    let at = description
+    while at < description + size {
+        let item = Cpu.load8(at)
+        let item_size = if item & 3 == 3 { 4 } else { item & 3 }
+        let value = load_parts(at + 1, item_size)
+        at += 1 + item_size
+        let kind = item & 0xfc
+
+        if kind == 0x04 { page = value }
+        else if kind == 0x24 { most = value }
+        else if kind == 0x74 { bits = value }
+        else if kind == 0x94 { count = value }
+        else if kind == 0x84 { report = value; place = 8 } // its number comes first in the report
+        else if kind == 0x08 { usages.push(value) }
+        else if kind == 0x18 { first_usage = value }
+        else if kind == 0x80 { // input
+            for i: u64 in 0..count {
+                let usage = if usages.len() == 0 { first_usage + i } else { usages[smaller(i, usages.len() - 1)] }
+                let is_padding = value & 1 != 0
+                if !is_padding && bits > 0 && bits <= 32 && fields.len() < 100 {
+                    fields.push(Field { report: report, page: page, usage: usage, at: place, size: bits, relative: value & 4 != 0, most: most })
+                }
+                place += bits
+            }
+        }
+        // These end a group: input, output, feature, and the start and end of a collection.
+        if kind & 0x0c == 0 {
+            usages = []
+            first_usage = 0
+        }
+    }
+    fields
+}
+
+fn is_mouse(fields: Vec<Field>) -> bool {
+    for field in fields { if field.page == GENERAL && field.usage == X { return true } }
+    false
+}
+
+fn field_value(field: Field, report: u64) -> u64 needs { Cpu } {
+    let first = field.at / 8
+    let last = (field.at + field.size - 1) / 8
+    load_parts(report + first, last - first + 1) >> (field.at % 8) & ((1 << field.size) - 1)
+}
+
+fn handle_mouse(fields: Vec<Field>, report: u64) needs { Cpu, Place } {
+    let x = pointer_x()
+    let y = pointer_y()
+    let pressed = false
+    for field in fields {
+        if field.report != 0 && field.report != Cpu.load8(report) { continue }
+        let value = field_value(field, report)
+        if field.page == BUTTONS && value != 0 { pressed = true }
+        if field.page == GENERAL && field.usage == X { x = new_position(field, value, x, machine(SCREEN_WIDTH)) }
+        if field.page == GENERAL && field.usage == Y { y = new_position(field, value, y, machine(SCREEN_HEIGHT)) }
+    }
+    move_pointer(x, y, pressed)
+}
+
+fn new_position(field: Field, value: u64, old: u64, screen_size: u64) -> u64 {
+    if screen_size == 0 { return 0 }
+    if !field.relative { return if field.most == 0 { 0 } else { smaller(value * screen_size / (field.most + 1), screen_size - 1) } }
+    // The top half of the values are negative.
+    if value >> (field.size - 1) == 0 { return smaller(old + value, screen_size - 1) }
+    let back = (1 << field.size) - value
+    if back > old { 0 } else { old - back }
+}

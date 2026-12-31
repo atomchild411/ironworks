@@ -17,6 +17,10 @@ const SPACE: u64 = 32
 const AT_COLUMN: u64 = 0
 const AT_ROW: u64 = 8
 const IN_ESCAPE: u64 = 16 // 1 while receiving a command like "clear the screen"
+const POINTER_X: u64 = 24 // the mouse pointer's tip, in pixels
+const POINTER_Y: u64 = 32
+const POINTER_SHOWN: u64 = 40
+const POINTER_PRESSED: u64 = 48
 const SCREEN_TEXT: u64 = 64 // MOST_COLUMNS bytes for each row
 
 fn columns() -> u64 needs { Cpu, Place } { smaller(machine(SCREEN_WIDTH) / CELL_WIDTH, MOST_COLUMNS) }
@@ -33,18 +37,22 @@ fn start_screen() needs { Cpu, Place } {
     move_cursor(0, 0)
 }
 
+/// Whether a pixel of a letter's cell is part of the letter.
+fn is_lit(letter: u64, x: u64, y: u64) -> bool {
+    if letter <= 32 || letter >= 127 { return false }
+    let dot_x = x / PIXELS_PER_DOT
+    let dot_y = y / PIXELS_PER_DOT
+    // The first dot of space is above the letter, the rest below it.
+    dot_x < 5 && dot_y >= 1 && dot_y < 9 && FONT[letter - 32] >> ((4 - dot_x) * 8 + dot_y - 1) & 1 == 1
+}
+
 /// Draws a letter, or its reverse, which marks where the next one will go.
 fn draw(column: u64, row: u64, letter: u64, reverse: bool) needs { Cpu, Place } {
-    let glyph = if letter > 32 && letter < 127 { FONT[letter - 32] } else { 0 }
     let start = machine(SCREEN) + row * CELL_HEIGHT * machine(SCREEN_LINE) + column * CELL_WIDTH * 4
     for y: u64 in 0..CELL_HEIGHT {
-        let dot_y = y / PIXELS_PER_DOT
         let line = start + y * machine(SCREEN_LINE)
         for x: u64 in 0..CELL_WIDTH {
-            let dot_x = x / PIXELS_PER_DOT
-            // The first dot of space is above the letter, the rest below it.
-            let lit = dot_x < 5 && dot_y >= 1 && dot_y < 9 && glyph >> ((4 - dot_x) * 8 + dot_y - 1) & 1 == 1
-            Cpu.store32(line + x * 4, if lit != reverse { TEXT_COLOUR } else { BACKGROUND })
+            Cpu.store32(line + x * 4, if is_lit(letter, x, y) != reverse { TEXT_COLOUR } else { BACKGROUND })
         }
     }
 }
@@ -82,6 +90,11 @@ fn clear_screen() needs { Cpu, Place } {
 
 fn show_on_screen(byte: u64) needs { Cpu, Place } {
     if machine(SCREEN) == 0 { return }
+    show_byte(byte)
+    if Cpu.load64(Place.screen().raw() + POINTER_SHOWN) == 1 { draw_pointer(true) } // it may have been drawn over
+}
+
+fn show_byte(byte: u64) needs { Cpu, Place } {
     let state = Place.screen().raw()
     let column = Cpu.load64(state + AT_COLUMN)
     let row = Cpu.load64(state + AT_ROW)
@@ -109,4 +122,75 @@ fn show_on_screen(byte: u64) needs { Cpu, Place } {
     move_cursor(0, row)
     scroll()
     move_cursor(0, row)
+}
+
+
+// ---- The mouse pointer ----
+
+/// X is its outline and . its inside.
+const POINTER: [str; 19] = [
+    "X           ",
+    "XX          ",
+    "X.X         ",
+    "X..X        ",
+    "X...X       ",
+    "X....X      ",
+    "X.....X     ",
+    "X......X    ",
+    "X.......X   ",
+    "X........X  ",
+    "X.........X ",
+    "X......XXXXX",
+    "X...X..X    ",
+    "X..XX..X    ",
+    "X.X  X..X   ",
+    "XX   X..X   ",
+    "X     X..X  ",
+    "      X..X  ",
+    "       XX   ",
+]
+const POINTER_COLOUR: u64 = 0xffffff
+const POINTER_PRESSED_COLOUR: u64 = 0xff3030
+const POINTER_OUTLINE: u64 = 0x404040
+
+fn pointer_x() -> u64 needs { Cpu, Place } { Cpu.load64(Place.screen().raw() + POINTER_X) }
+fn pointer_y() -> u64 needs { Cpu, Place } { Cpu.load64(Place.screen().raw() + POINTER_Y) }
+
+/// Shows the pointer at a new place. It turns red while a mouse button is down.
+fn move_pointer(x: u64, y: u64, pressed: bool) needs { Cpu, Place } {
+    if machine(SCREEN) == 0 { return }
+    let state = Place.screen().raw()
+    let saved = begin_print()
+    if Cpu.load64(state + POINTER_SHOWN) == 1 { draw_pointer(false) }
+    Cpu.store64(state + POINTER_X, x)
+    Cpu.store64(state + POINTER_Y, y)
+    Cpu.store64(state + POINTER_PRESSED, if pressed { 1 } else { 0 })
+    Cpu.store64(state + POINTER_SHOWN, 1)
+    draw_pointer(true)
+    end_print(saved)
+}
+
+/// Draws the pointer or, if not `visible`, what is behind it.
+fn draw_pointer(visible: bool) needs { Cpu, Place } {
+    let left = pointer_x()
+    let top = pointer_y()
+    let inside = if Cpu.load64(Place.screen().raw() + POINTER_PRESSED) == 1 { POINTER_PRESSED_COLOUR } else { POINTER_COLOUR }
+    for y: u64 in top..smaller(top + POINTER.len(), machine(SCREEN_HEIGHT)) {
+        let line = machine(SCREEN) + y * machine(SCREEN_LINE)
+        for x: u64 in left..smaller(left + 12, machine(SCREEN_WIDTH)) {
+            let part = POINTER[y - top].byte(x - left).to_u64()
+            if part == SPACE { continue }
+            Cpu.store32(line + x * 4, if !visible { text_colour_at(x, y) } else if part == 46 { inside } else { POINTER_OUTLINE })
+        }
+    }
+}
+
+/// What colour the text makes a pixel.
+fn text_colour_at(x: u64, y: u64) -> u64 needs { Cpu, Place } {
+    let column = x / CELL_WIDTH
+    let row = y / CELL_HEIGHT
+    if column >= columns() || row >= rows() { return BACKGROUND }
+    let state = Place.screen().raw()
+    let is_cursor = column == Cpu.load64(state + AT_COLUMN) && row == Cpu.load64(state + AT_ROW)
+    if is_lit(Cpu.load8(text_at(column, row)), x % CELL_WIDTH, y % CELL_HEIGHT) != is_cursor { TEXT_COLOUR } else { BACKGROUND }
 }

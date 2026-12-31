@@ -25,6 +25,13 @@ cpu_store64:
     str     x1, [x0]
     ret
 
+// Makes sure other cores and devices see everything written so far before anything after this, and
+// that nothing after it is read early.
+.global cpu_finish_writes
+cpu_finish_writes:
+    dsb     sy
+    ret
+
 
 // ---- CPU control ----
 
@@ -310,6 +317,7 @@ cpu_machine:
     .quad 2, 0x08000000, 0x08010000, 0  // interrupt controller
     .quad 0                         // call the firmware with hvc
     .quad 0, 0, 0, 0                // no screen
+    .quad 0, 0, 0                   // no PCI, keyboards or mice
 
 // The list of environment variables: empty.
 .balign 8

@@ -15,7 +15,7 @@ fn run_initializers() needs { Cpu, Place, Runtime } {
 }
 
 @c_fn("k_main", signal_safe: true)
-pub fn kmain() needs { Cpu, Place, Runtime, Shell } {
+pub fn kmain() needs { Cpu, Place, Runtime, Shell, UsbThread } {
     init_thread_locals(Place.tls_base().raw())
     run_initializers()
     start_console()
@@ -28,6 +28,8 @@ pub fn kmain() needs { Cpu, Place, Runtime, Shell } {
     print("CPU cores running: ")
     print_decimal(start_cores())
     print("\n")
+
+    start_usb()
 
     print("Type help for a list of commands, or off to switch off.\n")
 

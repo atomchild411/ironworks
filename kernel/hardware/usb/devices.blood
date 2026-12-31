@@ -1,0 +1,337 @@
+/// USB devices: noticing when they're plugged in or out, and finding keyboards and mice.
+///
+/// A device describes itself with a list of blocks, each starting with its length and kind. It has
+/// one or more interfaces, such as "keyboard", and each of those has endpoints, which data comes
+/// from or goes to. Endpoint 0 is for questions and settings, and every device has it.
+///
+/// Only devices plugged straight into the machine work so far, not ones behind a USB hub.
+namespace bloodos
+
+// In a port's register.
+const PORT_CONNECTED: u64 = 1
+const PORT_ON: u64 = 2 // ready for use, after a reset
+const PORT_RESET: u64 = 0x10
+const PORT_POWER: u64 = 0x200
+const PORT_KEEP: u64 = 0xe00c200 // what to write back as it was. Writing 1 to other bits does things.
+const PORT_CHANGES: u64 = 0xfe0000 // writing 1 to these clears them
+
+const LOW_SPEED: u64 = 2
+const FULL_SPEED: u64 = 1
+const HIGH_SPEED: u64 = 3
+
+// Questions for endpoint 0: the kind of question, then what it's about.
+const ASK_DEVICE: u64 = 0x0680
+const ASK_INTERFACE: u64 = 0x0681
+const USE_CONFIGURATION: u64 = 0x0900
+const USE_SIMPLE_REPORTS: u64 = 0x0b21
+const ONLY_REPORT_CHANGES: u64 = 0x0a21
+
+// Kinds of description.
+const ABOUT_DEVICE: u64 = 1
+const ABOUT_CONFIGURATION: u64 = 2
+const ABOUT_INTERFACE: u64 = 4
+const ABOUT_ENDPOINT: u64 = 5
+const ABOUT_INPUT: u64 = 0x21
+const ABOUT_REPORTS: u64 = 0x22
+
+const INPUT_DEVICE: u64 = 3
+const DESCRIPTION_ROOM: u64 = 2048
+
+struct UsbDevice {
+    port: u64,
+    slot: u64,
+    speed: u64,
+    questions: Queue,
+    settings: u64, // memory for telling the controller about it
+    memory: Vec<u64>, // everything to give back when it's unplugged
+}
+
+/// An endpoint that sends key presses or mouse movements.
+struct UsbInput {
+    slot: u64,
+    endpoint: u64,
+    interface: u64,
+    interval: u64,
+    size: u64, // of the most it sends at once
+    is_keyboard: bool,
+    description_size: u64,
+    fields: Vec<Field>, // what's in a mouse's reports
+    queue: Queue,
+    buffer: u64,
+}
+
+extern service UsbThread { @c_symbol("blood_usb") fn usb() -> std.ffi.CFn<u64> }
+
+const USB_CONTROLLER: u64 = 0x0c0330 // as PCI calls it
+
+fn start_usb() needs { Cpu, Place, UsbThread } {
+    let device = find_pci_device(USB_CONTROLLER)
+    if device == 0 { return }
+    let host = start_pci_device(device)
+    if host != 0 { let _ = start_thread(UsbThread.usb(), host) }
+}
+
+/// The thread that looks after USB. It never ends, unless there's a problem.
+@export("blood_usb")
+pub fn blood_usb(host: u64) needs { Cpu, Place } {
+    match start_controller(host) {
+        .None => print("The USB controller didn't start.\n"),
+        .Some(started) => {
+            let usb = move started
+            sleep_ms(100) // devices take a moment to show up
+            while true {
+                while next_event(mut usb).kind != NO_EVENT {}
+                if usb.ports_changed { check_ports(mut usb) }
+                repeat_key(mut usb.keyboard)
+                sleep_ms(1) // until the next tick
+            }
+        }
+    }
+}
+
+fn port_register(usb: Usb, port: u64) -> u64 { usb.registers + USB_PORTS + (port - 1) * 16 }
+
+/// Looks for devices that were plugged in or out.
+fn check_ports(mut usb: Usb) needs { Cpu, Place } {
+    usb.ports_changed = false
+    for port: u64 in 1..usb.port_count + 1 {
+        let register = port_register(usb, port)
+        let state = Cpu.load32(register)
+        Cpu.store32(register, state & PORT_KEEP | PORT_POWER | state & PORT_CHANGES)
+
+        let connected = state & PORT_CONNECTED != 0
+        let known = false
+        for device in usb.devices { if device.port == port { known = true } }
+        // A device that was swapped for another is off until it's reset.
+        if known && (!connected || state & PORT_ON == 0) {
+            remove_device(mut usb, port)
+            known = false
+        }
+        if connected && !known { add_device(mut usb, port) }
+    }
+    count_inputs(usb)
+}
+
+fn count_inputs(usb: Usb) needs { Cpu, Place } {
+    let keyboards: u64 = 0
+    let mice: u64 = 0
+    for device in usb.devices {
+        let has_keyboard = false
+        let has_mouse = false // maybe more than one kind, but it's still one mouse
+        for input in usb.inputs {
+            if input.slot == device.slot { if input.is_keyboard { has_keyboard = true } else { has_mouse = true } }
+        }
+        if has_keyboard { keyboards += 1 }
+        if has_mouse { mice += 1 }
+    }
+    set_machine(KEYBOARDS, keyboards)
+    set_machine(MICE, mice)
+}
+
+fn remove_device(mut usb: Usb, port: u64) needs { Cpu, Place } {
+    let i: u64 = 0
+    while i < usb.devices.len() {
+        if usb.devices[i].port != port { i += 1; continue }
+        let device = try { usb.devices.remove(i)? } catch { std.NotFound { .. } => return }
+        let slot = device.slot
+        let _ = command(mut usb, REMOVE_DEVICE, 0, mut slot)
+        Cpu.store64(usb.device_table + device.slot * 8, 0)
+        for memory in device.memory { release(memory) }
+        let k: u64 = 0
+        while k < usb.inputs.len() {
+            if usb.inputs[k].slot == device.slot { drop_input(mut usb, k) } else { k += 1 }
+        }
+    }
+    release_keys(mut usb.keyboard)
+}
+
+fn drop_input(mut usb: Usb, i: u64) {
+    try { let _ = usb.inputs.remove(i)? } catch { std.NotFound { .. } => {} }
+}
+
+/// Gets a new device going. If anything fails, it is left alone until it's plugged in again.
+fn add_device(mut usb: Usb, port: u64) needs { Cpu, Place } {
+    let register = port_register(usb, port)
+    if Cpu.load32(register) & PORT_ON == 0 {
+        Cpu.store32(register, Cpu.load32(register) & PORT_KEEP | PORT_POWER | PORT_RESET)
+        if !wait_for_bits(register, PORT_ON | PORT_RESET, PORT_ON) { return }
+        sleep_ms(10)
+    }
+
+    let slot: u64 = 0
+    if !command(mut usb, ADD_DEVICE, 0, mut slot) { return }
+    let device = UsbDevice {
+        port: port,
+        slot: slot,
+        speed: Cpu.load32(register) >> 10 & 15,
+        questions: new_queue(),
+        settings: shared_memory(PAGE),
+        memory: [],
+    }
+    let description = shared_memory(DESCRIPTION_ROOM)
+    let status = shared_memory(PAGE) // the controller keeps its own notes on the device here
+    device.memory.push(device.questions.start)
+    device.memory.push(device.settings)
+    device.memory.push(description)
+    device.memory.push(status)
+    Cpu.store64(usb.device_table + slot * 8, status)
+
+    if set_up_device(mut usb, mut device, description) { find_inputs(mut usb, mut device, description) }
+    usb.devices.push(move device) // even if it's no use, so that we don't try again
+}
+
+/// How much a device's endpoint 0 can send at once. For full speed it varies, so start low.
+fn question_size(speed: u64) -> u64 {
+    if speed == LOW_SPEED || speed == FULL_SPEED { 8 } else if speed == HIGH_SPEED { 64 } else { 512 }
+}
+
+/// Where to describe an endpoint, or the device itself with number 0. Before those comes a block
+/// that says which of them we're setting.
+fn settings_for(usb: Usb, device: UsbDevice, endpoint: u64) -> u64 { device.settings + (endpoint + 1) * usb.context_size }
+
+fn describe_endpoint(usb: Usb, device: UsbDevice, endpoint: u64, kind: u64, size: u64, queue: u64, interval: u64) needs { Cpu } {
+    let at = settings_for(usb, device, endpoint)
+    Cpu.store32(at, interval << 16)
+    Cpu.store32(at + 4, size << 16 | kind << 3 | 3 << 1) // 3: how often to try again after an error
+    Cpu.store64(at + 8, queue | 1)
+    Cpu.store32(at + 16, if endpoint == 1 { 8 } else { size << 16 | size })
+}
+
+/// Gives the device an address, and reads its description. Returns whether that worked.
+fn set_up_device(mut usb: Usb, mut device: UsbDevice, description: u64) -> bool needs { Cpu, Place } {
+    let slot = device.slot
+    Cpu.store32(device.settings + 4, 3) // we're setting the device and endpoint 0
+    let about = settings_for(usb, device, 0)
+    Cpu.store32(about, 1 << 27 | device.speed << 20)
+    Cpu.store32(about + 4, device.port << 16)
+    describe_endpoint(usb, device, 1, 4, question_size(device.speed), device.questions.start, 0)
+    if !command(mut usb, SET_ADDRESS, device.settings, mut slot) { return false }
+
+    if device.speed == FULL_SPEED {
+        if !ask(mut usb, mut device, ASK_DEVICE, ABOUT_DEVICE << 8, 0, description, 8) { return false }
+        let size = Cpu.load8(description + 7)
+        if size != question_size(device.speed) {
+            Cpu.store32(device.settings + 4, 2)
+            describe_endpoint(usb, device, 1, 4, size, device.questions.start, 0)
+            if !command(mut usb, CHANGE_DEVICE, device.settings, mut slot) { return false }
+        }
+    }
+
+    // The start of the description says how long it is.
+    if !ask(mut usb, mut device, ASK_DEVICE, ABOUT_CONFIGURATION << 8, 0, description, 9) { return false }
+    let size = smaller(load_parts(description + 2, 2), DESCRIPTION_ROOM)
+    ask(mut usb, mut device, ASK_DEVICE, ABOUT_CONFIGURATION << 8, 0, description, size)
+}
+
+/// Asks a device a question, with the answer going to `answer`, or tells it something if `size` is 0.
+fn ask(mut usb: Usb, mut device: UsbDevice, question: u64, value: u64, about: u64, answer: u64, size: u64) -> bool needs { Cpu, Place } {
+    let has_answer = size > 0
+    add_entry(mut device.questions, question | value << 16 | about << 32 | size << 48, 8, SETUP | 1 << 6 | (if has_answer { 3 << 16 } else { 0 }))
+    if has_answer { add_entry(mut device.questions, answer, size, DATA | 1 << 16) }
+    add_entry(mut device.questions, 0, 0, STATUS | 1 << 5 | (if has_answer { 0 } else { 1 << 16 }))
+    ring_doorbell(usb.doorbells, device.slot, 1)
+    let slot = device.slot
+    let result = wait_for_event(mut usb, TRANSFER_DONE, mut slot)
+    if result == SUCCESS || result == SHORT { return true }
+
+    // The device may refuse. Then the queue has stopped, and we carry on after this question.
+    if result == REFUSED {
+        let _ = command(mut usb, RESET_ENDPOINT | 1 << 16, 0, mut slot)
+        let at = device.questions.start + device.questions.next * 16
+        let _ = command(mut usb, MOVE_QUEUE | 1 << 16, at | device.questions.new, mut slot)
+    }
+    false
+}
+
+/// Reads through the description for keyboards and mice, and starts them.
+fn find_inputs(mut usb: Usb, mut device: UsbDevice, description: u64) needs { Cpu, Place } {
+    let found: Vec<UsbInput> = []
+    let end = description + smaller(load_parts(description + 2, 2), DESCRIPTION_ROOM)
+    let interface: u64 = 0
+    let is_input = false
+    let is_keyboard = false
+    let description_size: u64 = 0
+    let at = description
+    while at + 2 <= end && Cpu.load8(at) >= 2 && at + Cpu.load8(at) <= end {
+        let kind = Cpu.load8(at + 1)
+        if kind == ABOUT_INTERFACE {
+            interface = Cpu.load8(at + 2)
+            is_input = Cpu.load8(at + 5) == INPUT_DEVICE && Cpu.load8(at + 3) == 0
+            is_keyboard = Cpu.load8(at + 6) == 1 && Cpu.load8(at + 7) == 1
+        } else if kind == ABOUT_INPUT {
+            description_size = load_parts(at + 7, 2)
+        } else if kind == ABOUT_ENDPOINT && is_input && Cpu.load8(at + 2) & 0x80 != 0 { // it sends
+            found.push(UsbInput {
+                slot: device.slot,
+                endpoint: (Cpu.load8(at + 2) & 15) * 2 + 1,
+                interface: interface,
+                interval: interval_for(device.speed, Cpu.load8(at + 6)),
+                size: load_parts(at + 4, 2) & 0x7ff,
+                is_keyboard: is_keyboard,
+                description_size: smaller(description_size, DESCRIPTION_ROOM),
+                fields: [],
+                queue: new_queue(),
+                buffer: shared_memory(PAGE),
+            })
+        }
+        at += Cpu.load8(at)
+    }
+    let configuration = Cpu.load8(description + 5)
+    if found.len() == 0 || !ask(mut usb, mut device, USE_CONFIGURATION, configuration, 0, 0, 0) { return }
+
+    // Tell the controller about all of the endpoints at once.
+    let which: u64 = 1
+    let last: u64 = 1
+    for input in found {
+        device.memory.push(input.queue.start)
+        device.memory.push(input.buffer)
+        which = which | 1 << input.endpoint
+        if input.endpoint > last { last = input.endpoint }
+        describe_endpoint(usb, device, input.endpoint, 7, input.size, input.queue.start, input.interval)
+    }
+    Cpu.store32(device.settings + 4, which)
+    let about = settings_for(usb, device, 0)
+    Cpu.store32(about, last << 27 | device.speed << 20)
+    let slot = device.slot
+    if !command(mut usb, SET_ENDPOINTS, device.settings, mut slot) { return }
+
+    for input in move found {
+        let started = move input
+        if started.is_keyboard {
+            // Every keyboard also has a simple mode, so we needn't work out what its reports mean.
+            let _ = ask(mut usb, mut device, USE_SIMPLE_REPORTS, 0, started.interface, 0, 0)
+            let _ = ask(mut usb, mut device, ONLY_REPORT_CHANGES, 0, started.interface, 0, 0)
+        } else {
+            if !ask(mut usb, mut device, ASK_INTERFACE, ABOUT_REPORTS << 8, started.interface, description, started.description_size) { continue }
+            started.fields = read_fields(description, started.description_size)
+            if !is_mouse(started.fields) { continue }
+        }
+        expect_input(usb.doorbells, mut started)
+        usb.inputs.push(move started)
+    }
+}
+
+/// How often to ask an endpoint for input, as a power of two in units of 125 microseconds. Slower
+/// devices give it in milliseconds instead.
+fn interval_for(speed: u64, interval: u64) -> u64 {
+    if speed != LOW_SPEED && speed != FULL_SPEED { return if interval == 0 { 0 } else { smaller(interval - 1, 15) } }
+    let power: u64 = 3
+    while power < 10 && 1 << (power - 2) <= interval { power += 1 }
+    power
+}
+
+fn expect_input(doorbells: u64, mut input: UsbInput) needs { Cpu } {
+    add_entry(mut input.queue, input.buffer, input.size, TRANSFER | 1 << 5 | 1 << 2) // tell us, even if it's short
+    ring_doorbell(doorbells, input.slot, input.endpoint)
+}
+
+fn handle_input(mut usb: Usb, event: Event) needs { Cpu, Place } {
+    for i: u64 in 0..usb.inputs.len() {
+        if usb.inputs[i].slot != event.slot || usb.inputs[i].endpoint != event.endpoint { continue }
+        if event.status != SUCCESS && event.status != SHORT { return } // it was unplugged, or it broke
+        let report = usb.inputs[i].buffer
+        if usb.inputs[i].is_keyboard { handle_keys(mut usb.keyboard, report) } else { handle_mouse(usb.inputs[i].fields, report) }
+        expect_input(usb.doorbells, mut usb.inputs[i])
+        return
+    }
+}

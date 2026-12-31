@@ -102,6 +102,8 @@ fn run_command(line: Vec<u64>) needs { Cpu, Place, Command } {
         run_with_number(Command.sort(), line, end)
     } else if is_word(line, start, end, "threads") {
         show_threads()
+    } else if is_word(line, start, end, "devices") {
+        show_devices()
     } else if is_word(line, start, end, "memory") {
         show_memory()
     } else if is_word(line, start, end, "uptime") {
@@ -124,6 +126,7 @@ fn help() needs { Cpu, Place } {
     print("  sort N    sort a list of N numbers\n")
     print("  demo      show off timers, threads and cores\n")
     print("  threads   list the threads\n")
+    print("  devices   show what is plugged in\n")
     print("  memory    show how much memory is used\n")
     print("  uptime    show how long BloodOS has been running\n")
     print("  crash     crash a thread on purpose\n")
@@ -215,6 +218,32 @@ fn state_name(state: u64) -> str {
     if state == WAITING_FOR_THREAD { return "waiting for a thread" }
     if state == WAITING_FOR_KEY { return "waiting for a key" }
     "finished"
+}
+
+fn show_devices() needs { Cpu, Place } {
+    let saved = begin_print()
+    put_text("  serial port: ")
+    put_text(if machine(UART) != 0 { "yes" } else { "no" })
+    put_text("\n  screen: ")
+    if machine(SCREEN) == 0 {
+        put_text("no")
+    } else {
+        put_decimal(machine(SCREEN_WIDTH))
+        put_text(" by ")
+        put_decimal(machine(SCREEN_HEIGHT))
+    }
+    put_text("\n  USB keyboards: ")
+    put_decimal(machine(KEYBOARDS))
+    put_text("\n  USB mice: ")
+    put_decimal(machine(MICE))
+    if machine(MICE) > 0 {
+        put_text(", pointer at ")
+        put_decimal(pointer_x())
+        put_text(", ")
+        put_decimal(pointer_y())
+    }
+    put_text("\n")
+    end_print(saved)
 }
 
 fn show_memory() needs { Cpu, Place } {

@@ -1,5 +1,5 @@
-/// Typing. Keys arrive over the serial port, each causing an interrupt, and wait in a buffer until
-/// a thread reads them.
+/// Typing. Keys arrive over the serial port, each causing an interrupt, or from a USB keyboard. They
+/// wait in a buffer until a thread reads them.
 namespace bloodos
 
 const UART_ALLOW_INTERRUPTS: u64 = 0x38
@@ -36,6 +36,18 @@ fn handle_keyboard() needs { Cpu, Place } {
     Cpu.unlock(Place.keys_lock().raw(), saved)
 }
 
+/// Adds a key from a keyboard. If the buffer is full, it's lost: nobody types that far ahead.
+fn add_key(key: u64) needs { Cpu, Place } {
+    let keys = Place.keys().raw()
+    let saved = Cpu.lock(Place.keys_lock().raw())
+    let added = Cpu.load64(keys + KEYS_ADDED)
+    if added - Cpu.load64(keys + KEYS_TAKEN) < KEYS_SIZE {
+        Cpu.store8(keys + KEYS_START + added % KEYS_SIZE, key)
+        Cpu.store64(keys + KEYS_ADDED, added + 1)
+    }
+    Cpu.unlock(Place.keys_lock().raw(), saved)
+}
+
 /// The scheduler uses this to decide whether to run a thread that is waiting for a key. It doesn't
 /// take the lock, because the scheduler already holds one. A wrong answer does no harm: `read_key`
 /// looks again, and so does the scheduler.
@@ -54,7 +66,7 @@ fn read_key() -> u64 needs { Cpu, Place } {
         let key = Cpu.load8(keys + KEYS_START + taken % KEYS_SIZE)
         if found {
             Cpu.store64(keys + KEYS_TAKEN, taken + 1)
-            Cpu.store32(machine(UART) + UART_ALLOW_INTERRUPTS, UART_RECEIVED)
+            if machine(UART) != 0 { Cpu.store32(machine(UART) + UART_ALLOW_INTERRUPTS, UART_RECEIVED) }
         }
         Cpu.unlock(Place.keys_lock().raw(), saved)
         if found { return key }

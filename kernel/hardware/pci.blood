@@ -1,0 +1,34 @@
+/// PCI: finding devices that are plugged into the machine rather than built in at a fixed place.
+///
+/// Each possible device has 4 KiB of settings, in one row in memory, saying what it is and where its
+/// registers are. The UEFI firmware has already given every device an address.
+namespace bloodos
+
+const PCI_ID: u64 = 0
+const PCI_COMMAND: u64 = 4
+const PCI_CLASS: u64 = 8 // what kind of device it is, above the lowest byte
+const PCI_ADDRESS: u64 = 0x10
+const PCI_NOTHING_HERE: u64 = 0xffffffff
+const PCI_USE_MEMORY: u64 = 0x406 // answer at its address, use memory itself, no old-style interrupts
+const DEVICES_END: u64 = 0x40000000 // device addresses are below this: see kernel/memory/mmu.blood
+
+/// Finds the first device of a kind. Returns the address of its settings, or 0.
+fn find_pci_device(class: u64) -> u64 needs { Cpu, Place } {
+    let settings = machine(PCI)
+    if settings == 0 || settings >= DEVICES_END { return 0 }
+    for i: u64 in 0..256 { // 32 devices with up to 8 functions each
+        let device = settings + i * 4096
+        if Cpu.load32(device + PCI_ID) != PCI_NOTHING_HERE && Cpu.load32(device + PCI_CLASS) >> 8 == class { return device }
+    }
+    0
+}
+
+/// Switches a device on. Returns the address of its registers, or 0 if that's out of reach.
+fn start_pci_device(device: u64) -> u64 needs { Cpu } {
+    let low = Cpu.load32(device + PCI_ADDRESS)
+    let address = low & 0xfffffff0
+    if low & 6 == 4 { address = address | Cpu.load32(device + PCI_ADDRESS + 4) << 32 }
+    if address == 0 || address >= DEVICES_END { return 0 }
+    Cpu.store32(device + PCI_COMMAND, PCI_USE_MEMORY)
+    address
+}

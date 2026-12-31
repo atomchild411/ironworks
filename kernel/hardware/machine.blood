@@ -17,6 +17,9 @@ const SCREEN: u64 = 56 // the address of its pixels; 0 if there isn't one
 const SCREEN_WIDTH: u64 = 64
 const SCREEN_HEIGHT: u64 = 72
 const SCREEN_LINE: u64 = 80 // bytes from one line to the next
+const PCI: u64 = 88 // the settings of PCI devices; 0 if there are none
+const KEYBOARDS: u64 = 96 // how many USB ones are plugged in
+const MICE: u64 = 104
 
 fn machine(what: u64) -> u64 needs { Cpu, Place } { Cpu.load64(Place.machine().raw() + what) }
 fn set_machine(what: u64, value: u64) needs { Cpu, Place } { Cpu.store64(Place.machine().raw() + what, value) }
@@ -53,6 +56,8 @@ fn read_table(table: u64) needs { Cpu, Place } {
     if name == 0x52435053 { // SPCR: the serial port
         set_machine(UART, load_parts(table + 44, 8))
         set_machine(UART_INTERRUPT, load_parts(table + 54, 4))
+    } else if name == 0x4746434d { // MCFG: PCI
+        set_machine(PCI, load_parts(table + 44, 8))
     } else if name == 0x50434146 { // FACP: among much else, how to call the firmware
         set_machine(FIRMWARE_CALL, if load_parts(table + 129, 2) & 2 != 0 { 0 } else { 1 })
     } else if name == 0x43495041 { // APIC: the interrupt controller

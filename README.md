@@ -21,7 +21,11 @@ quit. Backspace works, Ctrl-U clears the line, and the up arrow brings back the 
 | `console.blood` | Prints to the serial port and the screen |
 | `screen.blood`, `font.blood` | Draws text on the screen |
 | `interrupts.blood` | The interrupt controller, versions 2 and 3 |
-| `keyboard.blood` | Receives what you type |
+| `keyboard.blood` | Receives what you type, from the serial port or a USB keyboard |
+| `pci.blood` | Finds devices that are plugged into the machine |
+| `usb/controller.blood` | The USB controller: queues of commands and events |
+| `usb/devices.blood` | Notices USB devices being plugged in and out, and sets them up |
+| `usb/keys.blood`, `usb/mouse.blood` | USB keyboards and mice |
 | `timer.blood` | A timer that ticks 100 times a second |
 | `cores.blood` | Starts the other CPU cores |
 | `cpu.blood` | Assembly helpers, fixed addresses, and the rules for sharing data between cores |
@@ -68,7 +72,8 @@ other's functions without imports.
 
 `./parallels.sh` makes a virtual machine called BloodOS the first time, puts the latest build on its
 disk, starts it, and connects this terminal to its serial port. What you type here also shows up on
-its screen. Typing in the Parallels window doesn't work yet: that needs a USB keyboard driver.
+its screen, and you can type in the Parallels window and use the mouse there. The pointer turns red
+while a button is down. Nothing can be clicked yet.
 
 Ctrl-C disconnects the terminal and leaves BloodOS running. `./parallels.sh connect` reconnects.
 The virtual machine's files are in `parallels/`. To remove it: `prlctl delete BloodOS`.
@@ -95,5 +100,6 @@ heap, the scheduler and the console) has a lock. The rules are in `kernel/hardwa
 - The functions marked `signal_safe` have no crash recovery: a failed check in one stops the machine with a CPU fault.
 - No files, and no way to stop a command early.
 - Only tested in QEMU's `virt` machine and in Parallels Desktop 27 on Apple Silicon, not on a real board.
+- USB works only when started through UEFI, so not with `./run.sh`, and not for devices behind a hub. Keyboards are treated as US ones.
 - It uses at most 256 MB of memory, however much the machine has.
 - Blood doesn't support bare metal, so a new Blood version may need new stand-ins in `kernel/runtime/system.blood`.

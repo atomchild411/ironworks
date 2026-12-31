@@ -1,0 +1,91 @@
+/// USB keyboards. A report lists the keys that are down, by their position on a US keyboard, so it's
+/// up to us to notice new ones, turn them into letters, and repeat a key that's held.
+namespace bloodos
+
+const KEYS_AT_ONCE: u64 = 6
+const FIRST_KEY: u64 = 4
+const CAPS_LOCK: u64 = 57
+const DELETE_FORWARD: u64 = 76
+const ARROW_RIGHT: u64 = 79 // then left, down and up
+const ARROW_UP: u64 = 82
+const ARROW_LETTERS: str = "CDBA" // what each one ends with
+
+// Keys 4 to 56, then the number pad, which is 84 to 99.
+const PLAIN: str = "abcdefghijklmnopqrstuvwxyz1234567890\r\x1b\x08\t -=[]\\#;'`,./"
+const SHIFTED: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ!@#$%^&*()\r\x1b\x08\t _+{}|~:\"~<>?"
+const NUMBER_PAD: str = "/*-+\r1234567890."
+const FIRST_PAD_KEY: u64 = 84
+
+const CTRL: u64 = 0x11 // left or right
+const SHIFT: u64 = 0x22
+
+const REPEAT_AFTER_MS: u64 = 400
+const REPEAT_EVERY_MS: u64 = 30
+
+struct Keyboard {
+    down: Vec<u64>,
+    modifiers: u64,
+    caps_lock: bool,
+    repeating: u64, // 0 for none
+    repeat_at: u64,
+}
+
+fn new_keyboard() -> Keyboard { Keyboard { down: [], modifiers: 0, caps_lock: false, repeating: 0, repeat_at: 0 } }
+
+fn release_keys(mut keyboard: Keyboard) {
+    keyboard.down = []
+    keyboard.repeating = 0
+}
+
+/// A report is a byte for Shift, Ctrl and so on, an unused byte, then up to six keys.
+fn handle_keys(mut keyboard: Keyboard, report: u64) needs { Cpu, Place } {
+    keyboard.modifiers = Cpu.load8(report)
+    let down: Vec<u64> = []
+    for i: u64 in 0..KEYS_AT_ONCE {
+        let key = Cpu.load8(report + 2 + i)
+        if key == 1 { return } // too many keys for it to tell
+        if key >= FIRST_KEY { down.push(key) }
+    }
+    for key in down {
+        if contains_key(keyboard.down, key) { continue }
+        if key == CAPS_LOCK { keyboard.caps_lock = !keyboard.caps_lock; continue }
+        send_key(keyboard, key)
+        keyboard.repeating = key
+        keyboard.repeat_at = Cpu.clock() + Cpu.clock_speed() * REPEAT_AFTER_MS / 1000
+    }
+    if !contains_key(down, keyboard.repeating) { keyboard.repeating = 0 }
+    keyboard.down = move down
+}
+
+fn contains_key(keys: Vec<u64>, key: u64) -> bool {
+    for k in keys { if k == key { return true } }
+    false
+}
+
+fn repeat_key(mut keyboard: Keyboard) needs { Cpu, Place } {
+    if keyboard.repeating == 0 || Cpu.clock() < keyboard.repeat_at { return }
+    send_key(keyboard, keyboard.repeating)
+    keyboard.repeat_at = Cpu.clock() + Cpu.clock_speed() * REPEAT_EVERY_MS / 1000
+}
+
+/// Passes on what a key means, in the form a terminal would send over the serial port.
+fn send_key(keyboard: Keyboard, key: u64) needs { Cpu, Place } {
+    if key >= ARROW_RIGHT && key <= ARROW_UP {
+        add_key(27)
+        add_key(91) // [
+        add_key(ARROW_LETTERS.byte(key - ARROW_RIGHT).to_u64())
+        return
+    }
+    if key == DELETE_FORWARD { return }
+    let byte: u64 = 0
+    if key - FIRST_KEY < PLAIN.len() {
+        let shift = keyboard.modifiers & SHIFT != 0
+        byte = PLAIN.byte(key - FIRST_KEY).to_u64()
+        let is_letter = byte >= 97 && byte <= 122
+        if shift != (is_letter && keyboard.caps_lock) { byte = SHIFTED.byte(key - FIRST_KEY).to_u64() }
+        if is_letter && keyboard.modifiers & CTRL != 0 { byte = byte & 31 }
+    } else if key >= FIRST_PAD_KEY && key - FIRST_PAD_KEY < NUMBER_PAD.len() {
+        byte = NUMBER_PAD.byte(key - FIRST_PAD_KEY).to_u64()
+    }
+    if byte != 0 { add_key(byte) }
+}

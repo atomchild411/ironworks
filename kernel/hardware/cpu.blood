@@ -12,6 +12,7 @@ extern service Cpu {
     fn store8(address: u64, value: u64) = "cpu_store8"
     fn store32(address: u64, value: u64) = "cpu_store32"
     fn store64(address: u64, value: u64) = "cpu_store64"
+    fn finish_writes() = "cpu_finish_writes"
     fn start_mmu(table: u64, memory_types: u64, settings: u64) = "cpu_start_mmu"
     fn this_core() -> u64 = "cpu_this_core"
     fn this_thread() -> u64 = "cpu_this_thread"
