@@ -353,13 +353,13 @@ fn show_devices() needs { Cpu, Place } {
 }
 
 fn show_memory() needs { Cpu, Place } {
-    let touched = memory_touched()
+    let left = memory_left()
     let saved = begin_print()
     put_text("  ")
-    put_decimal(touched / 1024)
+    put_decimal((memory_size() - left) / 1024)
     put_text(" KiB in use or kept for reuse, ")
-    put_decimal((memory_size() - touched) / 1024)
-    put_text(" KiB never touched\n")
+    put_decimal(left / 1024)
+    put_text(" KiB free\n")
     end_print(saved)
 }
 

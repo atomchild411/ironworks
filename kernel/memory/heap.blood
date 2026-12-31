@@ -35,10 +35,23 @@ fn take_locked(size: u64, alignment: u64) -> u64 needs { Cpu, Place } {
         let start = (next + alignment - 1) / alignment * alignment
         if start + size <= end {
             Cpu.store64(area + A_NEXT, start + size)
+            let skipped = (next + PAGE_SIZE - 1) / PAGE_SIZE * PAGE_SIZE // don't lose what's before it
+            if skipped + PAGE_SIZE <= start {
+                add_area(skipped, (start - skipped) / PAGE_SIZE * PAGE_SIZE)
+                count_free_areas((start - skipped) / PAGE_SIZE * PAGE_SIZE, 0)
+            }
             return start
         }
     }
     0
+}
+
+/// Memory at a multiple of its size, which came back or was never used. The heap's lock must be held.
+fn take_anywhere(size: u64) -> u64 needs { Cpu, Place } {
+    let start = take_area(size, size)
+    if start == 0 { return take_locked(size, size) }
+    count_free_areas(0, size)
+    start
 }
 
 /// Memory for a stack, where `block_page` works. This can't be given back either.
@@ -47,8 +60,13 @@ fn take_for_stack(size: u64) -> u64 needs { Cpu, Place } {
     let saved = Cpu.lock(Place.heap_lock().raw())
     let start = Cpu.load64(room)
     if start + size > Cpu.load64(room + 8) {
-        let table = take_locked(TABLE_SIZE, TABLE_SIZE)
-        start = if table == 0 { 0 } else { take_locked(BLOCK_SIZE, BLOCK_SIZE) }
+        start = take_anywhere(BLOCK_SIZE)
+        let table = if start == 0 { 0 } else { take_anywhere(TABLE_SIZE) }
+        if start != 0 && table == 0 {
+            add_area(start, BLOCK_SIZE)
+            count_free_areas(BLOCK_SIZE, 0)
+            start = 0
+        }
         if start != 0 {
             split_block(start, table)
             Cpu.store64(room + 8, start + BLOCK_SIZE)
@@ -79,6 +97,7 @@ fn allocate(size: u64, alignment: u64) -> u64 needs { Cpu, Place } {
         Cpu.store64(list, Cpu.load64(block)) // a free block starts with the address of the next one
     } else {
         block = take_locked(block_size(number), SMALLEST_BLOCK)
+        if block == 0 { block = take_from_areas(block_size(number), list) }
     }
     Cpu.unlock(Place.heap_lock().raw(), saved)
     if block == 0 { return 0 }
@@ -87,6 +106,22 @@ fn allocate(size: u64, alignment: u64) -> u64 needs { Cpu, Place } {
     Cpu.store64(memory - 16, size | (number << SIZE_BITS))
     Cpu.store64(memory - 8, block)
     memory
+}
+
+/// Makes blocks out of an area that came back, now that all memory has been used at least once. Returns one of them, or
+/// 0, and puts the others on the list. The heap's lock must be held.
+fn take_from_areas(size: u64, list: u64) -> u64 needs { Cpu, Place } {
+    let total = if size > MMAP_ALIGNMENT { (size + PAGE_SIZE - 1) / PAGE_SIZE * PAGE_SIZE } else { MMAP_ALIGNMENT }
+    let start = take_area(total, PAGE_SIZE)
+    if start == 0 { return 0 }
+    count_free_areas(0, total)
+    let at = start + size
+    while at + size <= start + total {
+        Cpu.store64(at, Cpu.load64(list))
+        Cpu.store64(list, at)
+        at += size
+    }
+    start
 }
 
 fn release(memory: u64) needs { Cpu, Place } {
@@ -139,13 +174,17 @@ pub fn posix_memalign(result: u64, alignment: u64, size: u64) -> i32 needs { Cpu
 /// next one, then its size.
 const AREA_SIZE: u64 = 8
 
+// At Place.free_areas(): the first area, then these.
+const FREE_TOTAL: u64 = 8
+const FIRST_POOL: u64 = 16
+
 /// The memory must be all zeros, even if it was used before, by us or by the firmware.
 @c_fn("k_mmap", signal_safe: true)
 pub fn mmap(_address: u64, wanted: u64) -> u64 needs { Cpu, Place } {
     if wanted > RAM_LIMIT { return BIGGEST } // C's mmap reports failure as -1
     let size = (wanted + PAGE_SIZE - 1) / PAGE_SIZE * PAGE_SIZE
     let saved = Cpu.lock(Place.heap_lock().raw())
-    let start = take_area(size)
+    let start = take_area(size, MMAP_ALIGNMENT)
     if start != 0 { count_free_areas(0, size) } else { start = take_locked(size, MMAP_ALIGNMENT) }
     Cpu.unlock(Place.heap_lock().raw(), saved)
     if start == 0 { return BIGGEST }
@@ -163,24 +202,24 @@ pub fn munmap(start: u64, size: u64) -> i32 needs { Cpu, Place } {
     0
 }
 
-/// Keeps count of how much is in the list of areas. The heap's lock must be held.
+/// Keeps count of how much is in the list of areas, and in free pieces. The heap's lock must be held.
 fn count_free_areas(more: u64, less: u64) needs { Cpu, Place } {
-    let total = Place.free_areas().raw() + 8
+    let total = Place.free_areas().raw() + FREE_TOTAL
     Cpu.store64(total, Cpu.load64(total) + more - less)
 }
 
-/// How much memory is left for big areas. It may be out of date by the time you use it.
-fn memory_left() -> u64 needs { Cpu, Place } { memory_size() - memory_touched() + Cpu.load64(Place.free_areas().raw() + 8) }
+/// How much memory is free. It may be out of date by the time you use it.
+fn memory_left() -> u64 needs { Cpu, Place } { memory_size() - memory_touched() + Cpu.load64(Place.free_areas().raw() + FREE_TOTAL) }
 
 /// Takes the first area that's big enough, and puts what's left of it back. Returns 0 if there's
 /// none. The heap's lock must be held, here and in `add_area`.
-fn take_area(size: u64) -> u64 needs { Cpu, Place } {
+fn take_area(size: u64, alignment: u64) -> u64 needs { Cpu, Place } {
     let link = Place.free_areas().raw() // where the address of the area we're looking at is written
     let area = Cpu.load64(link)
     while area != 0 {
         let end = area + Cpu.load64(area + AREA_SIZE)
         let next = Cpu.load64(area)
-        let start = (area + MMAP_ALIGNMENT - 1) / MMAP_ALIGNMENT * MMAP_ALIGNMENT
+        let start = (area + alignment - 1) / alignment * alignment
         if start + size <= end {
             Cpu.store64(link, next)
             if start > area { add_area(area, start - area) }

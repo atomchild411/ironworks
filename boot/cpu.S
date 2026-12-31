@@ -340,7 +340,8 @@ cpu_memory_areas: .skip 64 * 24     // the machine's free memory: see kernel/mem
 cpu_stack_room: .skip 16            // where the next stack goes: see take_for_stack in kernel/memory/heap.blood
 
 cpu_free_blocks: .skip 8 * 64       // for each block size, the first free block; 0 if none
-cpu_free_areas:  .skip 16           // the first area that munmap gave back, or 0 if none, then how much there is in all of them
+cpu_free_areas:  .skip 24           // the first area that munmap gave back, or 0 if none, then how much memory is free, then the
+                                    // first pool with a free piece: see kernel/memory/pieces.blood
 
 // Locks: 1 while held. Each has 64 bytes to itself, the unit that cores pass between them, so
 // using one doesn't slow down the other.

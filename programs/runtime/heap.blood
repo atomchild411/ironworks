@@ -1,27 +1,46 @@
-/// A program's heap: hands out memory and takes it back. It works like the kernel's, in kernel/memory/heap.blood.
+/// A program's heap: hands out memory and takes it back.
 ///
-/// Blocks come in fixed sizes: 32 bytes, 48, 64, 96, 128 and so on. A freed block goes on a list for its size. Big ones
-/// come straight from BloodOS, and go straight back.
+/// Small blocks come in fixed sizes: 32 bytes, 48, 64, 96, 128 and so on. They're cut from chunks of 1 MiB, each for one
+/// size. When nothing in a chunk is in use any more, it goes back to BloodOS. A few are kept, so that a program that
+/// goes back and forth doesn't have to ask every time.
+///
+/// Bigger blocks come straight from BloodOS and go straight back, except for a few that are kept in the same way.
 ///
 /// The 16 bytes before the memory a caller gets are its header: the size asked for with the block's size number, and
-/// where the block starts.
+/// where the block starts. A big block starts with its whole size.
 namespace programs
 
 const HEADER: u64 = 16
 const SIZE_BITS: u64 = 48
 const SMALLEST_BLOCK: u64 = 32
-const LARGEST_BLOCK: u64 = 0x40000 // 256 KiB
+const LARGEST_BLOCK: u64 = 0x10000 // 64 KiB
 const IS_BIG: u64 = 0xff // in place of a size number
-const PIECE: u64 = 0x10000 // BloodOS hands out memory in these
-const HEAP_STEP: u64 = 0x400000 // how much to ask for at a time. It only counts once it's used
+const PIECE: u64 = 0x4000 // BloodOS hands out memory in these
 const BIGGEST: u64 = 0xffffffffffffffff
 const OUT_OF_MEMORY: i32 = 12
 
 // The heap's own numbers, at System.heap().
 const HEAP_LOCK: u64 = 0
-const HEAP_NEXT: u64 = 8 // the part of the last step that nobody has had yet
-const HEAP_END: u64 = 16
-const HEAP_FREE: u64 = 64 // for each size number, the first free block, or 0
+const HEAP_EMPTY: u64 = 8 // the first chunk with nothing in use that we kept, and how many there are
+const HEAP_EMPTY_COUNT: u64 = 16
+const HEAP_KEPT_SIZE: u64 = 24 // of all big blocks that we kept
+const HEAP_CHUNK_COUNT: u64 = 32 // how many chunks there are
+const HEAP_CHUNKS: u64 = 64 // for each size number, the first chunk with a free block, or 0
+const HEAP_KEPT: u64 = 320 // the big blocks we kept: where each starts, or 0
+const MOST_KEPT: u64 = 32
+const MOST_KEPT_SIZE: u64 = 0x800000 // 8 MiB
+const FEW_EMPTY: u64 = 4 // keeping this many is always fine, or a quarter of all chunks, up to
+const MOST_EMPTY: u64 = 32
+
+const CHUNK_SIZE: u64 = 0x100000
+// At the start of each chunk.
+const CHUNK_NEXT: u64 = 0 // chunks of a size with a free block are in a list, linked both ways
+const CHUNK_BEFORE: u64 = 8
+const CHUNK_NUMBER: u64 = 16 // which size
+const CHUNK_FREE: u64 = 24 // the first block that was freed
+const CHUNK_UNUSED: u64 = 32 // where the part starts that was never handed out
+const CHUNK_IN_USE: u64 = 40 // how many blocks
+const CHUNK_HEADER: u64 = 64
 
 fn round_up(n: u64, step: u64) -> u64 { (n + step - 1) / step * step }
 
@@ -30,66 +49,183 @@ fn block_size(number: u64) -> u64 {
     if number % 2 == 0 { size } else { size + size / 2 }
 }
 
-fn get_memory(size: u64) -> u64 needs { System } { if System.call(CALL_GET_MEMORY, size, 0, 0, 0) == 0 { System.result() } else { 0 } }
+fn get_memory(size: u64, alignment: u64) -> u64 needs { System } { if System.call(CALL_GET_MEMORY, size, 0, alignment, 0) == 0 { System.result() } else { 0 } }
 
-fn allocate(size: u64, alignment: u64) -> u64 needs { System } {
+/// `zeros` asks for memory that's all zeros, if the block is big. Small ones can have anything in them.
+fn allocate(size: u64, alignment: u64, zeros: bool) -> u64 needs { System } {
     if size > BIGGEST >> 20 || alignment > BIGGEST >> 20 { return 0 }
     let align = if alignment < HEADER { HEADER } else { alignment }
     let needed = if align == HEADER { size + HEADER } else { size + HEADER + align }
     let number: u64 = 0
     let block: u64 = 0
+    let start: u64 = 0
     if needed > LARGEST_BLOCK {
-        block = get_memory(needed)
+        block = take_big_block(round_up(needed + HEADER, PIECE), zeros)
+        start = block + HEADER
         number = IS_BIG
     } else {
         while block_size(number) < needed { number += 1 }
         block = take_block(number)
+        start = block
     }
     if block == 0 { return 0 }
-    let memory = round_up(block + HEADER, align)
+    let memory = round_up(start + HEADER, align)
     System.store64(memory - 16, size | number << SIZE_BITS)
     System.store64(memory - 8, block)
     memory
-}
-
-fn take_block(number: u64) -> u64 needs { System } {
-    let heap = System.heap()
-    let list = heap + HEAP_FREE + number * 8
-    let size = block_size(number)
-    System.lock(heap + HEAP_LOCK)
-    let block = System.load64(list)
-    if block != 0 { System.store64(list, System.load64(block)) } else {
-        block = System.load64(heap + HEAP_NEXT)
-        if block + size > System.load64(heap + HEAP_END) {
-            block = get_memory(HEAP_STEP)
-            if block != 0 { System.store64(heap + HEAP_END, block + HEAP_STEP) }
-        }
-        if block != 0 { System.store64(heap + HEAP_NEXT, block + size) }
-    }
-    System.unlock(heap + HEAP_LOCK)
-    block
 }
 
 fn release(memory: u64) needs { System } {
     if memory == 0 { return }
     let number = System.load64(memory - 16) >> SIZE_BITS
     let block = System.load64(memory - 8)
-    if number == IS_BIG {
-        let size = round_up(memory + size_of(memory) - block, PIECE)
-        let _ = System.call(CALL_RETURN_MEMORY, block, size, 0, 0)
-        return
-    }
-    let heap = System.heap()
-    System.lock(heap + HEAP_LOCK)
-    System.store64(block, System.load64(heap + HEAP_FREE + number * 8))
-    System.store64(heap + HEAP_FREE + number * 8, block)
-    System.unlock(heap + HEAP_LOCK)
+    if number == IS_BIG { return_big_block(block) } else { return_block(block) }
 }
 
 fn size_of(memory: u64) -> u64 needs { System } { System.load64(memory - 16) % (1 << SIZE_BITS) }
 
+// ---- Small blocks ----
+
+fn take_block(number: u64) -> u64 needs { System } {
+    let heap = System.heap()
+    System.lock(heap + HEAP_LOCK)
+    let chunk = System.load64(heap + HEAP_CHUNKS + number * 8)
+    if chunk == 0 { chunk = new_chunk(number) }
+    let block: u64 = 0
+    if chunk != 0 {
+        block = System.load64(chunk + CHUNK_FREE)
+        if block != 0 { System.store64(chunk + CHUNK_FREE, System.load64(block)) } else {
+            block = System.load64(chunk + CHUNK_UNUSED)
+            System.store64(chunk + CHUNK_UNUSED, block + block_size(number))
+        }
+        System.store64(chunk + CHUNK_IN_USE, System.load64(chunk + CHUNK_IN_USE) + 1)
+        if is_chunk_full(chunk) { unlink_chunk(chunk) }
+    }
+    System.unlock(heap + HEAP_LOCK)
+    block
+}
+
+fn return_block(block: u64) needs { System } {
+    let heap = System.heap()
+    let chunk = block / CHUNK_SIZE * CHUNK_SIZE
+    let to_return: u64 = 0
+    System.lock(heap + HEAP_LOCK)
+    if is_chunk_full(chunk) { link_chunk(chunk) }
+    System.store64(block, System.load64(chunk + CHUNK_FREE))
+    System.store64(chunk + CHUNK_FREE, block)
+    System.store64(chunk + CHUNK_IN_USE, System.load64(chunk + CHUNK_IN_USE) - 1)
+    let is_only_one = System.load64(chunk + CHUNK_NEXT) == 0 && System.load64(chunk + CHUNK_BEFORE) == 0
+    if System.load64(chunk + CHUNK_IN_USE) == 0 && !is_only_one { // the next block of this size will want the last one
+        unlink_chunk(chunk)
+        let count = System.load64(heap + HEAP_EMPTY_COUNT)
+        let chunks = System.load64(heap + HEAP_CHUNK_COUNT)
+        if count >= MOST_EMPTY || count >= FEW_EMPTY && count >= chunks / 4 {
+            to_return = chunk
+            System.store64(heap + HEAP_CHUNK_COUNT, chunks - 1)
+        } else {
+            System.store64(chunk + CHUNK_NEXT, System.load64(heap + HEAP_EMPTY))
+            System.store64(heap + HEAP_EMPTY, chunk)
+            System.store64(heap + HEAP_EMPTY_COUNT, count + 1)
+        }
+    }
+    System.unlock(heap + HEAP_LOCK)
+    if to_return != 0 { let _ = System.call(CALL_RETURN_MEMORY, to_return, CHUNK_SIZE, 0, 0) }
+}
+
+// The heap's lock must be held for these.
+
+fn is_chunk_full(chunk: u64) -> bool needs { System } {
+    System.load64(chunk + CHUNK_FREE) == 0 && System.load64(chunk + CHUNK_UNUSED) + block_size(System.load64(chunk + CHUNK_NUMBER)) > chunk + CHUNK_SIZE
+}
+
+fn new_chunk(number: u64) -> u64 needs { System } {
+    let heap = System.heap()
+    let chunk = System.load64(heap + HEAP_EMPTY)
+    if chunk != 0 {
+        System.store64(heap + HEAP_EMPTY, System.load64(chunk + CHUNK_NEXT))
+        System.store64(heap + HEAP_EMPTY_COUNT, System.load64(heap + HEAP_EMPTY_COUNT) - 1)
+    } else {
+        chunk = get_memory(CHUNK_SIZE, CHUNK_SIZE)
+        if chunk == 0 { return 0 }
+        System.store64(heap + HEAP_CHUNK_COUNT, System.load64(heap + HEAP_CHUNK_COUNT) + 1)
+    }
+    System.store64(chunk + CHUNK_NUMBER, number)
+    System.store64(chunk + CHUNK_FREE, 0)
+    System.store64(chunk + CHUNK_UNUSED, chunk + CHUNK_HEADER)
+    System.store64(chunk + CHUNK_IN_USE, 0)
+    link_chunk(chunk)
+    chunk
+}
+
+fn link_chunk(chunk: u64) needs { System } {
+    let list = System.heap() + HEAP_CHUNKS + System.load64(chunk + CHUNK_NUMBER) * 8
+    let next = System.load64(list)
+    System.store64(chunk + CHUNK_NEXT, next)
+    System.store64(chunk + CHUNK_BEFORE, 0)
+    if next != 0 { System.store64(next + CHUNK_BEFORE, chunk) }
+    System.store64(list, chunk)
+}
+
+fn unlink_chunk(chunk: u64) needs { System } {
+    let next = System.load64(chunk + CHUNK_NEXT)
+    let before = System.load64(chunk + CHUNK_BEFORE)
+    if next != 0 { System.store64(next + CHUNK_BEFORE, before) }
+    let list = System.heap() + HEAP_CHUNKS + System.load64(chunk + CHUNK_NUMBER) * 8
+    System.store64(if before == 0 { list } else { before + CHUNK_NEXT }, next)
+}
+
+// ---- Big blocks ----
+
+fn take_big_block(size: u64, zeros: bool) -> u64 needs { System } {
+    let block: u64 = 0
+    let heap = System.heap()
+    if !zeros && System.load64(heap + HEAP_KEPT_SIZE) >= size {
+        System.lock(heap + HEAP_LOCK)
+        for i: u64 in 0..MOST_KEPT {
+            let kept = System.load64(heap + HEAP_KEPT + i * 8)
+            // One that's much too big would be a waste.
+            if kept != 0 && System.load64(kept) >= size && System.load64(kept) <= size * 2 {
+                block = kept
+                System.store64(heap + HEAP_KEPT + i * 8, 0)
+                System.store64(heap + HEAP_KEPT_SIZE, System.load64(heap + HEAP_KEPT_SIZE) - System.load64(kept))
+                break
+            }
+        }
+        System.unlock(heap + HEAP_LOCK)
+    }
+    if block == 0 {
+        block = get_memory(size, 0)
+        if block != 0 { System.store64(block, size) }
+    }
+    block
+}
+
+fn return_big_block(block: u64) needs { System } {
+    let size = System.load64(block)
+    let heap = System.heap()
+    if size <= MOST_KEPT_SIZE / 4 {
+        let is_kept = false
+        System.lock(heap + HEAP_LOCK)
+        if System.load64(heap + HEAP_KEPT_SIZE) + size <= MOST_KEPT_SIZE {
+            for i: u64 in 0..MOST_KEPT {
+                if System.load64(heap + HEAP_KEPT + i * 8) == 0 {
+                    System.store64(heap + HEAP_KEPT + i * 8, block)
+                    System.store64(heap + HEAP_KEPT_SIZE, System.load64(heap + HEAP_KEPT_SIZE) + size)
+                    is_kept = true
+                    break
+                }
+            }
+        }
+        System.unlock(heap + HEAP_LOCK)
+        if is_kept { return }
+    }
+    let _ = System.call(CALL_RETURN_MEMORY, block, size, 0, 0)
+}
+
+// ---- What Blood's runtime calls ----
+
 @c_fn("program_malloc", signal_safe: true)
-pub fn malloc(size: u64) -> u64 needs { System } { allocate(size, HEADER) }
+pub fn malloc(size: u64) -> u64 needs { System } { allocate(size, HEADER, false) }
 
 @c_fn("program_free", signal_safe: true)
 pub fn free(memory: u64) needs { System } { release(memory) }
@@ -97,14 +233,14 @@ pub fn free(memory: u64) needs { System } { release(memory) }
 @c_fn("program_calloc", signal_safe: true)
 pub fn calloc(count: u64, size: u64) -> u64 needs { System } {
     if size != 0 && count > BIGGEST / size { return 0 }
-    let memory = allocate(count * size, HEADER)
+    let memory = allocate(count * size, HEADER, true)
     if memory != 0 && System.load64(memory - 16) >> SIZE_BITS != IS_BIG { let _ = System.fill(memory, 0, count * size) } // big ones are zeros already
     memory
 }
 
 @c_fn("program_realloc", signal_safe: true)
 pub fn realloc(old: u64, size: u64) -> u64 needs { System } {
-    let memory = allocate(size, HEADER)
+    let memory = allocate(size, HEADER, false)
     if old != 0 && memory != 0 {
         let old_size = size_of(old)
         let _ = System.copy(memory, old, if old_size < size { old_size } else { size })
@@ -115,7 +251,7 @@ pub fn realloc(old: u64, size: u64) -> u64 needs { System } {
 
 @c_fn("program_posix_memalign", signal_safe: true)
 pub fn posix_memalign(result: u64, alignment: u64, size: u64) -> i32 needs { System } {
-    let memory = allocate(size, alignment)
+    let memory = allocate(size, alignment, false)
     if memory == 0 { return OUT_OF_MEMORY }
     System.store64(result, memory)
     0
@@ -127,7 +263,7 @@ const NOT_FROM_A_FILE: u64 = 0x20
 @c_fn("program_mmap", signal_safe: true)
 pub fn mmap(_address: u64, size: u64, _use: u64, kind: u64) -> u64 needs { System } {
     if kind & AT_A_FIXED_PLACE != 0 || kind & NOT_FROM_A_FILE == 0 { let _ = fail_with(NOT_SUPPORTED); return BIGGEST }
-    let start = get_memory(size)
+    let start = get_memory(size, 0)
     if start == 0 { let _ = fail_with(OUT_OF_MEMORY.to_u64()); return BIGGEST } // C's mmap reports failure as -1
     start
 }
@@ -135,4 +271,14 @@ pub fn mmap(_address: u64, size: u64, _use: u64, kind: u64) -> u64 needs { Syste
 @c_fn("program_munmap", signal_safe: true)
 pub fn munmap(start: u64, size: u64) -> i64 needs { System } {
     if System.call(CALL_RETURN_MEMORY, start, round_up(size, PIECE), 0, 0) == 0 { 0 } else { fail_with(WRONG_VALUE) }
+}
+
+const NOT_NEEDED: u32 = 4 // Linux's numbers for "I'm done with what's in this memory"
+const NOT_NEEDED_LATER: u32 = 8
+
+/// The rest of what madvise can say is only a hint.
+@c_fn("program_madvise", signal_safe: true)
+pub fn madvise(start: u64, size: u64, advice: u32) -> i64 needs { System } {
+    if advice != NOT_NEEDED && advice != NOT_NEEDED_LATER { return fail_with(NOT_SUPPORTED) }
+    if System.call(CALL_CLEAR_MEMORY, start, size, 0, 0) == 0 { 0 } else { fail_with(WRONG_VALUE) }
 }

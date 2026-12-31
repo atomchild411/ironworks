@@ -66,8 +66,8 @@ They follow [users-and-rights.md](users-and-rights.md): a program can only use w
 The number goes in `x8` and the rest from `x0` on. The answer comes back in two parts: `x0` says what went wrong,
 or 0, and `x1` has the result. So a result can never be mistaken for a problem.
 
-That's about 25. The 17 that exist are end, write, read, open, close, share, ask, list, make a folder, delete, get memory,
-return memory, start a thread, end a thread, wait for a number to change, wake whoever waits, and ask about the machine:
+That's about 25. The 18 that exist are end, write, read, open, close, share, ask, list, make a folder, delete, get memory,
+return memory, clear memory but keep the addresses, start a thread, end a thread, wait for a number to change, wake whoever waits, and ask about the machine:
 `kernel/programs/calls.blood` has their numbers. Numbers are never reused, and a call never changes what it means. If one turns out wrong, it
 gets a replacement with a new number.
 
@@ -162,8 +162,8 @@ the kernel gets is not measured yet.
 
 - Blood's runtime only makes a mistake visible if it uses a blocked address. It asks to block freed memory with `mprotect`,
   which does nothing in programs yet.
-- Memory that Blood's runtime has finished with mostly stays with the program until it ends, because `madvise` does
-  nothing yet either. A compiler will want that.
+- A program keeps some memory it has finished with, to use again: tens of MB after it has used a lot. Blood's runtime
+  has caches of its own on top of that, up to 64 MB for each thread.
 - A program keeps an open file in memory, up to 32 MB for all of them together, and saves it whole when it closes it. If
   two programs change one file at once, the last to close it wins.
 - A handle for a folder is really its path. If the folder is moved and another takes its name, the handle means that one.

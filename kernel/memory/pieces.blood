@@ -1,0 +1,89 @@
+/// Memory for programs, in pieces of 16 KiB.
+///
+/// Programs use and give back so many of these, in any order, that keeping them all in the heap's list of areas would
+/// make that list slow. So they come out of pools of 1 MiB. Taking a piece and giving one back is quick however many
+/// there are, and a pool with nothing in use goes back to the list of areas, for anything to use.
+///
+/// The first piece of a pool is for our notes about it. A free piece starts with the address of the next free one.
+namespace bloodos
+
+const PIECE: u64 = 0x4000
+const POOL_SIZE: u64 = 0x100000
+
+const POOL_NEXT: u64 = 0 // pools with a free piece are in a list, linked both ways
+const POOL_BEFORE: u64 = 8
+const POOL_FREE: u64 = 16 // the first piece that was given back
+const POOL_UNUSED: u64 = 24 // where the pieces start that were never taken
+const POOL_IN_USE: u64 = 32 // how many
+
+/// Returns 0 if there's no memory left. The piece is all zeros.
+fn take_piece() -> u64 needs { Cpu, Place } {
+    let list = Place.free_areas().raw() + FIRST_POOL
+    let saved = Cpu.lock(Place.heap_lock().raw())
+    let pool = Cpu.load64(list)
+    if pool == 0 { pool = new_pool() }
+    let piece: u64 = 0
+    if pool != 0 {
+        piece = Cpu.load64(pool + POOL_FREE)
+        if piece != 0 { Cpu.store64(pool + POOL_FREE, Cpu.load64(piece)) } else {
+            piece = Cpu.load64(pool + POOL_UNUSED)
+            Cpu.store64(pool + POOL_UNUSED, piece + PIECE)
+        }
+        Cpu.store64(pool + POOL_IN_USE, Cpu.load64(pool + POOL_IN_USE) + 1)
+        if is_pool_full(pool) { unlink_pool(pool) }
+        count_free_areas(0, PIECE)
+    }
+    Cpu.unlock(Place.heap_lock().raw(), saved)
+    if piece != 0 { let _ = Cpu.fill(piece, 0, PIECE) }
+    piece
+}
+
+fn give_piece(piece: u64) needs { Cpu, Place } {
+    let pool = piece / POOL_SIZE * POOL_SIZE
+    let saved = Cpu.lock(Place.heap_lock().raw())
+    if is_pool_full(pool) { link_pool(pool) }
+    Cpu.store64(piece, Cpu.load64(pool + POOL_FREE))
+    Cpu.store64(pool + POOL_FREE, piece)
+    Cpu.store64(pool + POOL_IN_USE, Cpu.load64(pool + POOL_IN_USE) - 1)
+    count_free_areas(PIECE, 0)
+    if Cpu.load64(pool + POOL_IN_USE) == 0 {
+        unlink_pool(pool)
+        add_area(pool, POOL_SIZE)
+        count_free_areas(PIECE, 0) // the one with the notes
+    }
+    Cpu.unlock(Place.heap_lock().raw(), saved)
+}
+
+// The heap's lock must be held for these.
+
+fn is_pool_full(pool: u64) -> bool needs { Cpu } { Cpu.load64(pool + POOL_FREE) == 0 && Cpu.load64(pool + POOL_UNUSED) == pool + POOL_SIZE }
+
+fn new_pool() -> u64 needs { Cpu, Place } {
+    let pool = take_area(POOL_SIZE, POOL_SIZE)
+    if pool != 0 { count_free_areas(0, PIECE) } else {
+        pool = take_locked(POOL_SIZE, POOL_SIZE)
+        if pool == 0 { return 0 }
+        count_free_areas(POOL_SIZE - PIECE, 0)
+    }
+    Cpu.store64(pool + POOL_FREE, 0)
+    Cpu.store64(pool + POOL_UNUSED, pool + PIECE)
+    Cpu.store64(pool + POOL_IN_USE, 0)
+    link_pool(pool)
+    pool
+}
+
+fn link_pool(pool: u64) needs { Cpu, Place } {
+    let list = Place.free_areas().raw() + FIRST_POOL
+    let next = Cpu.load64(list)
+    Cpu.store64(pool + POOL_NEXT, next)
+    Cpu.store64(pool + POOL_BEFORE, 0)
+    if next != 0 { Cpu.store64(next + POOL_BEFORE, pool) }
+    Cpu.store64(list, pool)
+}
+
+fn unlink_pool(pool: u64) needs { Cpu, Place } {
+    let next = Cpu.load64(pool + POOL_NEXT)
+    let before = Cpu.load64(pool + POOL_BEFORE)
+    if next != 0 { Cpu.store64(next + POOL_BEFORE, before) }
+    Cpu.store64(if before == 0 { Place.free_areas().raw() + FIRST_POOL } else { before + POOL_NEXT }, next)
+}

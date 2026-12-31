@@ -42,12 +42,14 @@ const P_HANDS: u64 = 608 // its handles: see handles.blood
 const P_HANDLE_COUNT: u64 = 616
 const P_LAST_HANDLE: u64 = 624
 const P_FILE_BYTES: u64 = 632 // in memory, for all of its open files
+const P_REAL_MEMORY: u64 = 640 // how much `supply` put in its areas
 const MOST_BLOCKS: u64 = 64
 
-const MOST_PROGRAM_AREAS: u64 = 1024
+const MOST_PROGRAM_AREAS: u64 = 8192
 const PROGRAM_AREA_SIZE: u64 = 16 // in the list: where it starts, then its size
 const AREA_IS_BLOCKED: u64 = 1 // added to the size, if using it is always a mistake. Below a stack, that catches overflows
-const PIECE: u64 = 0x10000 // 64 KiB. Areas, and the memory we put there, come in these
+const SUPPLY_TOGETHER: u64 = 0x10000 // 64 KiB. If none of it is in use yet, using a part gets all of it
+const STACK_GUARD: u64 = 0x10000
 
 // The CPU tells programs apart by a number up to 255.
 const MOST_PROGRAMS: u64 = 255
@@ -75,7 +77,7 @@ fn new_program() -> u64 needs { Cpu, Place } {
         end_program_memory()
         return 0
     }
-    add_program_area(program, 0, PROGRAM_STACK_TOP - PROGRAM_STACK_SIZE - PIECE, PIECE | AREA_IS_BLOCKED)
+    add_program_area(program, 0, PROGRAM_STACK_TOP - PROGRAM_STACK_SIZE - STACK_GUARD, STACK_GUARD | AREA_IS_BLOCKED)
     add_program_area(program, 1, PROGRAM_STACK_TOP - PROGRAM_STACK_SIZE, PROGRAM_STACK_SIZE)
     program
 }
@@ -106,7 +108,7 @@ fn release_tables(first: u64) needs { Cpu, Place } {
             if third == 0 { continue }
             for k: u64 in 0..512 / PIECE_PAGES {
                 let entry = Cpu.load64(third + k * PIECE_PAGES * 8)
-                if entry & ENTRY_SUPPLIED != 0 { let _ = munmap(entry & ENTRY_ADDRESS, PIECE) }
+                if entry & ENTRY_SUPPLIED != 0 { give_piece(entry & ENTRY_ADDRESS) }
             }
             release(third)
         }
@@ -114,7 +116,7 @@ fn release_tables(first: u64) needs { Cpu, Place } {
     }
     release(first)
 }
-const PIECE_PAGES: u64 = 16
+const PIECE_PAGES: u64 = 4
 
 fn take_program_number() -> u64 needs { Cpu, Place } {
     let list = Place.program_numbers().raw()
@@ -245,14 +247,33 @@ fn supply(program: u64, address: u64) -> u64 needs { Cpu, Place } {
     if area == MOST_PROGRAM_AREAS { return NOT_IN_AN_AREA }
     if is_blocked(program, area) { return IS_BLOCKED }
     if memory_left() < memory_size() / 16 + LARGEST_PROGRAM { return NOTHING_LEFT } // leave some for the kernel
-    let piece = mmap(0, PIECE) // it's all zeros
-    if piece == BIGGEST { return NOTHING_LEFT }
-    if !map_for_program(program, address / PIECE * PIECE, piece, PIECE, ENTRY_PROGRAMS_CANT_RUN | ENTRY_SUPPLIED) {
-        // There was no room for a table, so nothing is there.
-        let _ = munmap(piece, PIECE)
-        return NOTHING_LEFT
+    // Going in and out of the kernel takes longer than this, so do what's around it too.
+    let start = address / SUPPLY_TOGETHER * SUPPLY_TOGETHER
+    let together = start >= area_start(program, area) && start + SUPPLY_TOGETHER <= area_end(program, area) && is_empty(program, start)
+    if !supply_piece(program, address / PIECE * PIECE) { return NOTHING_LEFT }
+    if together {
+        for i: u64 in 0..SUPPLY_TOGETHER / PIECE { if start + i * PIECE != address / PIECE * PIECE { let _ = supply_piece(program, start + i * PIECE) } }
     }
     SUPPLIED
+}
+
+/// Whether there's no real memory in these 64 KiB.
+fn is_empty(program: u64, start: u64) -> bool needs { Cpu } {
+    let place = last_entry(program, start)
+    if place == 0 { return true }
+    for i: u64 in 0..SUPPLY_TOGETHER / PIECE { if Cpu.load64(place + i * PIECE_PAGES * 8) != 0 { return false } }
+    true
+}
+
+fn supply_piece(program: u64, start: u64) -> bool needs { Cpu, Place } {
+    let piece = take_piece() // it's all zeros
+    if piece == 0 { return false }
+    if map_for_program(program, start, piece, PIECE, ENTRY_PROGRAMS_CANT_RUN | ENTRY_SUPPLIED) {
+        Cpu.store64(program + P_REAL_MEMORY, Cpu.load64(program + P_REAL_MEMORY) + PIECE)
+        return true
+    }
+    give_piece(piece) // there was no room for a table, so nothing is there
+    false
 }
 
 fn supply_in_turn(program: u64, address: u64) -> u64 needs { Cpu, Place } {
@@ -298,17 +319,21 @@ fn remove_program_area(program: u64, i: u64) needs { Cpu } {
 }
 
 /// Sets addresses aside for a program. `blocked` bytes at the start may never be used. Returns where they start, or 0
-/// if there's no room.
-fn get_memory_for_program(program: u64, wanted: u64, blocked: u64) -> u64 needs { Cpu } {
+/// if there's no room. They start at a multiple of `alignment`, a power of two, if that isn't 0.
+fn get_memory_for_program(program: u64, wanted: u64, blocked: u64, alignment: u64) -> u64 needs { Cpu } {
     if wanted == 0 || wanted > PROGRAM_AREAS_END - PROGRAM_AREAS_START || blocked >= wanted { return 0 }
     let gap = (blocked + PIECE - 1) / PIECE * PIECE
     let size = (wanted + PIECE - 1) / PIECE * PIECE
-    if gap >= size { return 0 }
+    if gap >= size || alignment & (larger(alignment, 1) - 1) != 0 || alignment > PROGRAM_AREAS_END - PROGRAM_AREAS_START { return 0 }
+    let step = larger(alignment, PIECE)
     take_program_turn(program, P_MEMORY_TURN)
     let count = Cpu.load64(program + P_AREA_COUNT)
     let start = PROGRAM_AREAS_START
     let i: u64 = 0
-    while i < count && area_start(program, i) < start + size { start = larger(start, area_end(program, i)); i += 1 }
+    while i < count && area_start(program, i) < start + size {
+        start = larger(start, (area_end(program, i) + step - 1) / step * step)
+        i += 1
+    }
     let fits = start + size <= PROGRAM_AREAS_END
     if fits && gap == 0 && i > 0 && area_end(program, i - 1) == start && !is_blocked(program, i - 1) {
         set_area(program, i - 1, area_start(program, i - 1), start + size - area_start(program, i - 1)) // make that one longer
@@ -346,7 +371,10 @@ fn return_memory_in_turn(program: u64, start: u64, end: u64) -> bool needs { Cpu
     let after = area_end(program, last) - end
     let kind = area_size(program, last) & AREA_IS_BLOCKED
     if first == last && before > 0 && after > 0 {
-        if Cpu.load64(program + P_AREA_COUNT) == MOST_PROGRAM_AREAS { return false }
+        if Cpu.load64(program + P_AREA_COUNT) == MOST_PROGRAM_AREAS {
+            take_pieces_away(program, start, end) // there's no room to split it, so it only keeps the addresses
+            return true
+        }
         add_program_area(program, first + 1, end, after | kind)
         set_area(program, first, area_start(program, first), before | kind)
     } else {
@@ -356,23 +384,49 @@ fn return_memory_in_turn(program: u64, start: u64, end: u64) -> bool needs { Cpu
         for _i: u64 in 0..count { remove_program_area(program, if before > 0 { first + 1 } else { first }) }
     }
 
+    take_pieces_away(program, start, end)
+    true
+}
+
+/// Takes the real memory back, but leaves the addresses to the program. If it uses them again, it finds zeros. False if
+/// they aren't all its own.
+fn clear_memory_of_program(program: u64, start: u64, size: u64) -> bool needs { Cpu, Place } {
+    if start % PIECE != 0 || size % PIECE != 0 || size == 0 || start < PROGRAM_AREAS_START || start >= PROGRAM_AREAS_END || size > PROGRAM_AREAS_END - start { return false }
+    take_program_turn(program, P_MEMORY_TURN)
+    let at = start
+    while at < start + size {
+        let area = find_area(program, at)
+        if area == MOST_PROGRAM_AREAS { break }
+        at = area_end(program, area)
+    }
+    let good = at >= start + size
+    if good { take_pieces_away(program, start, start + size) }
+    end_program_turn(program, P_MEMORY_TURN)
+    good
+}
+
+/// Needs the memory turn.
+fn take_pieces_away(program: u64, start: u64, end: u64) needs { Cpu, Place } {
     // First take it away from the program, on every core, and only then let anything else have it.
+    let found = false
     for pass: u64 in 0..2 {
         let at = start
         while at < end {
             let entry = last_entry(program, at)
             if entry == 0 { at = (at / 0x200000 + 1) * 0x200000; continue } // nothing in these 2 MiB
             let value = Cpu.load64(entry)
+            if value != 0 { found = true }
             if value != 0 && pass == 0 { for k: u64 in 0..PIECE_PAGES { Cpu.store64(entry + k * 8, Cpu.load64(entry + k * 8) & (BIGGEST - ENTRY_VALID)) } }
             if value != 0 && pass == 1 {
                 for k: u64 in 0..PIECE_PAGES { Cpu.store64(entry + k * 8, 0) }
-                let _ = munmap(value & ENTRY_ADDRESS, PIECE)
+                give_piece(value & ENTRY_ADDRESS)
+                Cpu.store64(program + P_REAL_MEMORY, Cpu.load64(program + P_REAL_MEMORY) - PIECE)
             }
             at += PIECE
         }
+        if !found { return } // it was never used
         if pass == 0 { Cpu.forget_tables(Cpu.load64(program + P_TABLES)) }
     }
-    true
 }
 
 // ---- Using a program's memory from the kernel ----

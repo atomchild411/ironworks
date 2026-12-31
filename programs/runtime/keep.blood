@@ -12,6 +12,7 @@ extern service KeepRuntime {
     @c_symbol("program_posix_memalign") fn posix_memalign() -> std.ffi.CFn<u64>
     @c_symbol("program_mmap") fn mmap() -> std.ffi.CFn<u64>
     @c_symbol("program_munmap") fn munmap() -> std.ffi.CFn<u64>
+    @c_symbol("program_madvise") fn madvise() -> std.ffi.CFn<u64>
     @c_symbol("program_run") fn run() -> std.ffi.CFn<u64>
     @c_symbol("program_errno_location") fn errno_location() -> std.ffi.CFn<u64>
     @c_symbol("program_write") fn write() -> std.ffi.CFn<u64>
@@ -54,6 +55,7 @@ pub fn keep_runtime() -> bool {
         KeepRuntime.posix_memalign().is_null() ||
         KeepRuntime.mmap().is_null() ||
         KeepRuntime.munmap().is_null() ||
+        KeepRuntime.madvise().is_null() ||
         KeepRuntime.run().is_null() ||
         KeepRuntime.errno_location().is_null() ||
         KeepRuntime.write().is_null() ||

@@ -75,6 +75,7 @@ the commands, `demo` for a tour, and `off` or Ctrl-C to quit. Backspace works, C
 | `turns.blood` | Keeps commands in different windows out of each other's way |
 | **`kernel/memory/`** | **Memory** |
 | `heap.blood` | Hands out memory and takes it back |
+| `pieces.blood` | Memory for programs, in small pieces that are quick to take and give back |
 | `checked.blood` | Memory that knows its size, so mistakes can't reach outside it |
 | `map.blood` | Finds out how much memory there is, and which parts are free |
 | `mmu.blood` | Turns on virtual memory and caches, and blocks off single pages |
@@ -285,7 +286,7 @@ doesn't work. Go to the main folder and it can use everything on the disk.
 
 Programs are ordinary Blood, with lists, maps and tasks. If one fails a safety check, it says where, and ends. It can have
 64 threads, and ask for as much memory as there is. Memory only counts once it's used, and a little is kept back for the
-kernel.
+kernel. What a program has finished with goes back while it runs, apart from some it keeps to use again.
 
 What a program writes is saved when it closes the file or ends. If it crashes or you stop it first, the file stays as
 it was. Ctrl-C in a window stops a program, and so does closing the window.

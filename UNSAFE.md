@@ -2,7 +2,7 @@
 
 Blood checks ordinary code: a list can't be read past its end, and memory can't be used after it's
 freed. The code below goes around that, by using memory at an address, so a mistake in it can damage
-anything. The whole kernel shares one memory, so nothing contains the damage. Programs started with `run` are
+anything. The whole kernel shares one memory, so nothing contains the damage. Programs in `/bin` are
 the exception: they have memory of their own, and the CPU keeps them in it.
 
 `run.sh` stops if a file has unsafe code and isn't listed here. `./unsafe.sh list` counts the places.
@@ -33,6 +33,7 @@ as before.
 | `boot/programs.S` | Holds the programs that come with BloodOS, as data |
 | `kernel/memory/checked.blood` | **The checks themselves.** Every read and write here goes through `place_in` |
 | `kernel/memory/heap.blood` | Keeps its notes in the memory it hands out |
+| `kernel/memory/pieces.blood` | Keeps its notes in the memory that programs get, when they aren't using it |
 | `kernel/memory/map.blood` | Reads the machine's description of its memory, and keeps the list of free areas |
 | `kernel/memory/mmu.blood` | Fills in the CPU's page tables |
 | `kernel/hardware/cpu.blood` | Says what the assembly helpers are |

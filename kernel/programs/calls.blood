@@ -24,7 +24,7 @@ const CALL_ASK: u64 = 7 // handle. The result is what it stands for, and its siz
 const CALL_LIST: u64 = 8 // folder's handle, address and size of some room, which one. The result is the name's size
 const CALL_MAKE_FOLDER: u64 = 9 // folder's handle, address and size of a name
 const CALL_DELETE: u64 = 10 // the same
-const CALL_GET_MEMORY: u64 = 11 // size, how much at its start must never be used. The result is where it starts. It's all zeros
+const CALL_GET_MEMORY: u64 = 11 // size, how much at its start must never be used, what it starts at a multiple of or 0. The result is where it starts. It's all zeros
 const CALL_RETURN_MEMORY: u64 = 12 // address, size: all of what it got, or a part
 const CALL_START_THREAD: u64 = 13 // where it starts running, the top of its stack, a number for it
 const CALL_END_THREAD: u64 = 14 // where to put a 1 to say so, or 0, then address and size of memory to return, or 0
@@ -32,10 +32,13 @@ const CALL_WAIT: u64 = 15 // address of a 32-bit number, or 0, what it was, for 
 const CALL_WAKE: u64 = 16 // address of a number that changed, how many threads to wake. The result is how many it woke
 const CALL_ASK_MACHINE: u64 = 17 // one of these:
 
+const CALL_CLEAR_MEMORY: u64 = 18 // address, size: it's done with what's there, but keeps the addresses. They hold zeros after that
+
 const ASK_CLOCK: u64 = 0 // nanoseconds, from any moment. Only differences mean something
 const ASK_TIME: u64 = 1 // microseconds since 1970, or 0 if we don't know
 const ASK_CORES: u64 = 2
 const ASK_MEMORY: u64 = 3 // in bytes, for the whole machine
+const ASK_OWN_MEMORY: u64 = 4 // how much of it is in use for what this program asked for, and its first stack
 
 const OPEN_NEW: u64 = 4 // for CALL_OPEN, with MAY_WRITE: start with an empty file, whether it exists or not
 const LONGEST_COPY: u64 = 65536 // for one read or write
@@ -64,14 +67,15 @@ fn fine(result: u64) -> Answer { Answer { problem: ANSWER_FINE, result: result }
 
 fn answer_call(program: u64, number: u64, a: u64, b: u64, c: u64, d: u64) -> Answer needs { Cpu, Place, VisitThread } {
     if number == CALL_GET_MEMORY {
-        let start = get_memory_for_program(program, a, b)
+        let start = get_memory_for_program(program, a, b, c)
         return if start == 0 { refuse(ANSWER_TOO_BIG) } else { fine(start) }
     }
     if number == CALL_RETURN_MEMORY { return if return_memory_of_program(program, a, b) { fine(0) } else { refuse(ANSWER_BAD_MEMORY) } }
+    if number == CALL_CLEAR_MEMORY { return if clear_memory_of_program(program, a, b) { fine(0) } else { refuse(ANSWER_BAD_MEMORY) } }
     if number == CALL_START_THREAD { return start_visit(program, a, b, c) }
     if number == CALL_WAIT { return wait_in_program(program, a, b, c) }
     if number == CALL_WAKE { return fine(wake_in_program(program, a, b)) }
-    if number == CALL_ASK_MACHINE { return answer_about_machine(a) }
+    if number == CALL_ASK_MACHINE { return if a == ASK_OWN_MEMORY { fine(Cpu.load64(program + P_REAL_MEMORY)) } else { answer_about_machine(a) } }
     if number == 0 || number > CALL_DELETE { return refuse(ANSWER_NO_SUCH_CALL) }
 
     // The rest is about handles.
