@@ -1,0 +1,70 @@
+/// Blood leaves out bare functions that nothing in Blood uses. Only assembly and Blood's runtime
+/// call these, so this list keeps them in. Add any new `@c_fn` here.
+namespace bloodos
+
+extern service Keep {
+    @c_symbol("k_mmu_on") fn mmu_on() -> std.ffi.CFn<u64>
+    @c_symbol("k_malloc") fn malloc() -> std.ffi.CFn<u64>
+    @c_symbol("k_free") fn free() -> std.ffi.CFn<u64>
+    @c_symbol("k_calloc") fn calloc() -> std.ffi.CFn<u64>
+    @c_symbol("k_realloc") fn realloc() -> std.ffi.CFn<u64>
+    @c_symbol("k_posix_memalign") fn posix_memalign() -> std.ffi.CFn<u64>
+    @c_symbol("k_mmap") fn mmap() -> std.ffi.CFn<u64>
+    @c_symbol("k_snprintf") fn snprintf() -> std.ffi.CFn<u64>
+    @c_symbol("k_dprintf") fn dprintf() -> std.ffi.CFn<u64>
+    @c_symbol("k_errno_location") fn errno_location() -> std.ffi.CFn<u64>
+    @c_symbol("k_write") fn write() -> std.ffi.CFn<u64>
+    @c_symbol("k_no_file") fn no_file() -> std.ffi.CFn<u64>
+    @c_symbol("k_not_supported") fn not_supported() -> std.ffi.CFn<u64>
+    @c_symbol("k_zero") fn zero() -> std.ffi.CFn<u64>
+    @c_symbol("k_one") fn one() -> std.ffi.CFn<u64>
+    @c_symbol("k_page_size") fn page_size() -> std.ffi.CFn<u64>
+    @c_symbol("k_getauxval") fn getauxval() -> std.ffi.CFn<u64>
+    @c_symbol("k_key_create") fn key_create() -> std.ffi.CFn<u64>
+    @c_symbol("k_memchr") fn memchr() -> std.ffi.CFn<u64>
+    @c_symbol("k_exit") fn exit() -> std.ffi.CFn<u64>
+    @c_symbol("k_interrupt") fn interrupt() -> std.ffi.CFn<u64>
+    @c_symbol("k_this_thread") fn this_thread() -> std.ffi.CFn<u64>
+    @c_symbol("k_yield") fn yield() -> std.ffi.CFn<u64>
+    @c_symbol("k_nanosleep") fn nanosleep() -> std.ffi.CFn<u64>
+    @c_symbol("k_run_thread") fn run_thread() -> std.ffi.CFn<u64>
+    @c_symbol("k_core_main") fn core_main() -> std.ffi.CFn<u64>
+    @c_symbol("k_idle") fn idle() -> std.ffi.CFn<u64>
+    @c_symbol("k_main") fn main() -> std.ffi.CFn<u64>
+    @c_symbol("k_fault") fn fault() -> std.ffi.CFn<u64>
+}
+
+@export("k_keep")
+pub fn keep() -> bool {
+    provide { Keep } {
+        Keep.mmu_on().is_null() ||
+        Keep.malloc().is_null() ||
+        Keep.free().is_null() ||
+        Keep.calloc().is_null() ||
+        Keep.realloc().is_null() ||
+        Keep.posix_memalign().is_null() ||
+        Keep.mmap().is_null() ||
+        Keep.snprintf().is_null() ||
+        Keep.dprintf().is_null() ||
+        Keep.errno_location().is_null() ||
+        Keep.write().is_null() ||
+        Keep.no_file().is_null() ||
+        Keep.not_supported().is_null() ||
+        Keep.zero().is_null() ||
+        Keep.one().is_null() ||
+        Keep.page_size().is_null() ||
+        Keep.getauxval().is_null() ||
+        Keep.key_create().is_null() ||
+        Keep.memchr().is_null() ||
+        Keep.exit().is_null() ||
+        Keep.interrupt().is_null() ||
+        Keep.this_thread().is_null() ||
+        Keep.yield().is_null() ||
+        Keep.nanosleep().is_null() ||
+        Keep.run_thread().is_null() ||
+        Keep.core_main().is_null() ||
+        Keep.idle().is_null() ||
+        Keep.main().is_null() ||
+        Keep.fault().is_null()
+    }
+}

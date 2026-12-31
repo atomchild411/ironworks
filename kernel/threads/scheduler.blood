@@ -1,0 +1,125 @@
+/// The scheduler: decides which thread runs next.
+///
+/// It runs at every timer tick, so a thread that never pauses can't keep the CPU to itself, and
+/// whenever a thread asks to wait. Threads take turns in ring order. Every core runs this for
+/// itself, and takes the next thread that no other core is running.
+///
+/// One lock covers the ring and every thread's state. A switch is the one place where a lock is
+/// held after the function returns: boot/start.S lets go of it once it has left the old thread's
+/// stack. Otherwise another core could start running that thread while this one is still on it.
+namespace bloodos
+
+// What a thread can ask for with `Cpu.request`. Never ask while holding a lock.
+const REQUEST_TURN_OVER: u64 = 0
+const REQUEST_SLEEP_UNTIL: u64 = 1
+const REQUEST_WAIT_FOR_THREAD: u64 = 2
+const REQUEST_FINISH: u64 = 3
+
+/// Turns the code that is already running into the first thread, and gives this core an idle
+/// thread to run when no other can.
+fn start_scheduler() needs { Cpu, Place } {
+    let first = Cpu.this_thread()
+    Cpu.store64(first + THREAD_NEXT, first)
+    Cpu.store64(first + THREAD_STACK_END, Place.stack_end().raw())
+    block_page(Place.stack_end().raw())
+
+    give_idle_thread(Place.first_core().raw())
+}
+
+/// Each core needs an idle thread of its own. It isn't in the ring, but knows where that is.
+fn give_idle_thread(core: u64) needs { Cpu, Place } {
+    let idle = new_thread_memory()
+    prepare_thread(idle, Place.idle().raw(), 0, 0)
+    Cpu.store64(idle + THREAD_NEXT, Place.first_thread().raw())
+    Cpu.store64(core + CORE_IDLE_THREAD, idle)
+}
+
+@c_fn("k_idle", signal_safe: true)
+pub fn idle() needs { Cpu } { while true { Cpu.wait_for_interrupt() } }
+
+fn set_state(thread: u64, state: u64) needs { Cpu, Place } {
+    let saved = Cpu.lock(Place.scheduler_lock().raw())
+    Cpu.store64(thread + THREAD_STATE, state)
+    Cpu.unlock(Place.scheduler_lock().raw(), saved)
+}
+
+/// Adds a new thread at the end of the ring, numbered after the last one, ready to run.
+fn add_to_ring(thread: u64) needs { Cpu, Place } {
+    let first = Place.first_thread().raw()
+    let saved = Cpu.lock(Place.scheduler_lock().raw())
+    let last = first
+    while Cpu.load64(last + THREAD_NEXT) != first { last = Cpu.load64(last + THREAD_NEXT) }
+    Cpu.store64(thread + THREAD_NUMBER, Cpu.load64(last + THREAD_NUMBER) + 1)
+    Cpu.store64(thread + THREAD_NEXT, first)
+    Cpu.store64(thread + THREAD_STATE, READY)
+    Cpu.store64(last + THREAD_NEXT, thread)
+    Cpu.unlock(Place.scheduler_lock().raw(), saved)
+}
+
+/// Finds a thread whose memory can be used again, and claims it. Returns 0 if there is none.
+fn take_unused_thread() -> u64 needs { Cpu, Place } {
+    let first = Place.first_thread().raw()
+    let found: u64 = 0
+    let saved = Cpu.lock(Place.scheduler_lock().raw())
+    let thread = Cpu.load64(first + THREAD_NEXT)
+    while thread != first && found == 0 {
+        if Cpu.load64(thread + THREAD_STATE) == UNUSED {
+            Cpu.store64(thread + THREAD_STATE, FINISHED) // no longer up for grabs, not ready yet
+            found = thread
+        }
+        thread = Cpu.load64(thread + THREAD_NEXT)
+    }
+    Cpu.unlock(Place.scheduler_lock().raw(), saved)
+    found
+}
+
+fn can_run(thread: u64, now: u64) -> bool needs { Cpu } {
+    let state = Cpu.load64(thread + THREAD_STATE)
+    let waiting_for = Cpu.load64(thread + THREAD_WAITING_FOR)
+    if state == READY { return true }
+    if state == WAITING_FOR_CLOCK { return now >= waiting_for }
+    if state == WAITING_FOR_THREAD { return Cpu.load64(waiting_for + THREAD_STATE) == FINISHED }
+    false
+}
+
+/// The next thread in the ring that can run, starting after `current`, or else the idle thread.
+fn choose_next(current: u64) -> u64 needs { Cpu } {
+    let now = Cpu.clock()
+    let start = Cpu.load64(current + THREAD_NEXT)
+    let thread = start
+    loop {
+        if can_run(thread, now) { return thread }
+        thread = Cpu.load64(thread + THREAD_NEXT)
+        if thread == start { break }
+    }
+    Cpu.load64(Cpu.this_core() + CORE_IDLE_THREAD)
+}
+
+/// boot/start.S calls this for every interrupt and request, after saving the running thread's
+/// registers at `frame`. Returns the frame of the thread to carry on with.
+@c_fn("k_interrupt", signal_safe: true)
+pub fn on_interrupt(frame: u64, is_request: u64) -> u64 needs { Cpu, Place } {
+    let current = Cpu.this_thread()
+
+    let state = READY
+    let waiting_for: u64 = 0
+    if is_request != 0 {
+        let request = Cpu.load64(frame)
+        waiting_for = Cpu.load64(frame + 8)
+        if request == REQUEST_SLEEP_UNTIL { state = WAITING_FOR_CLOCK }
+        if request == REQUEST_WAIT_FOR_THREAD { state = WAITING_FOR_THREAD }
+        if request == REQUEST_FINISH { state = FINISHED }
+    } else {
+        handle_device()
+        Cpu.store64(current + THREAD_INTERRUPTS, Cpu.load64(current + THREAD_INTERRUPTS) + 1)
+    }
+
+    let _ = Cpu.lock(Place.scheduler_lock().raw()) // boot/start.S unlocks it
+    Cpu.store64(current + THREAD_STACK_POINTER, frame)
+    Cpu.store64(current + THREAD_WAITING_FOR, waiting_for)
+    Cpu.store64(current + THREAD_STATE, state)
+    let next = choose_next(current)
+    Cpu.store64(next + THREAD_STATE, RUNNING)
+    Cpu.set_this_thread(next)
+    Cpu.load64(next + THREAD_STACK_POINTER)
+}

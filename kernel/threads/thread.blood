@@ -1,0 +1,122 @@
+/// Threads: starting them and waiting for them. scheduler.blood decides which one runs.
+///
+/// A thread runs a Blood function marked `@export` that takes one number. If it fails a safety
+/// check, only that thread ends.
+namespace bloodos
+
+// Where things are in a thread's record. `Cpu.this_thread()` is the running thread's record.
+const THREAD_STACK_POINTER: u64 = 0 // while it isn't running
+const THREAD_NEXT: u64 = 8 // the threads form a ring
+const THREAD_STATE: u64 = 16
+const THREAD_WAITING_FOR: u64 = 24 // a clock time or a thread, depending on the state
+const THREAD_LAST_ERROR: u64 = 32 // C's errno
+const THREAD_NUMBER: u64 = 40
+const THREAD_STACK_END: u64 = 48 // where the blocked page below its stack starts
+const THREAD_INTERRUPTS: u64 = 56 // how many times it has been interrupted
+const THREAD_RECORD_SIZE: u64 = 64
+
+const RUNNING: u64 = 0
+const READY: u64 = 1
+const WAITING_FOR_CLOCK: u64 = 2
+const WAITING_FOR_THREAD: u64 = 3
+const FINISHED: u64 = 4
+const UNUSED: u64 = 5 // finished and waited for, so its memory can be used again
+
+const STACK_SIZE: u64 = 0x20000 // 128 KiB, of which the first page is blocked to catch overflows
+
+// Where a new thread's starting values go in the frame that boot/start.S restores.
+const FRAME_SIZE: u64 = 800
+const FRAME_ARGUMENTS: u64 = 0
+const FRAME_START_AT: u64 = 248
+const FRAME_CPU_STATE: u64 = 256
+const FRAME_THREAD_LOCALS: u64 = 280
+const INTERRUPTS_ALLOWED: u64 = 0x345 // in the kernel, with only timer-style interrupts let through
+
+/// Thread-local variables start this far past the thread register: a 16-byte header, rounded up
+/// to their 64-byte alignment.
+const TLS_OFFSET: u64 = 64
+
+/// Gives a thread its own copy of Blood's thread-local variables, with their starting values.
+fn init_thread_locals(at: u64) needs { Cpu, Place } {
+    let from = Place.tdata_start().raw()
+    let start_size = Place.tdata_end().raw() - from
+    let _ = Cpu.fill(at, 0, thread_locals_size())
+    let _ = Cpu.copy(at + TLS_OFFSET, from, start_size)
+}
+
+fn thread_locals_size() -> u64 needs { Place } {
+    let size = TLS_OFFSET + Place.tls_end().raw() - Place.tdata_start().raw()
+    (size + 63) / 64 * 64
+}
+
+/// Memory for a thread, in one piece: a blocked page and its stack, then its thread-local variables,
+/// then its record. It is kept for later threads, never given back to the heap.
+/// Returns the record's address, or 0 if there is no room.
+fn new_thread_memory() -> u64 needs { Cpu, Place } {
+    let block = take(STACK_SIZE + thread_locals_size() + THREAD_RECORD_SIZE, PAGE_SIZE)
+    if block == 0 { return 0 }
+    let thread = block + STACK_SIZE + thread_locals_size()
+    let _ = Cpu.fill(thread, 0, THREAD_RECORD_SIZE)
+    Cpu.store64(thread + THREAD_STACK_END, block)
+    block_page(block)
+    thread
+}
+
+/// Sets a thread up as if it had been interrupted just before the first instruction of `start`.
+fn prepare_thread(thread: u64, start: u64, function: u64, argument: u64) needs { Cpu, Place } {
+    let stack_end = Cpu.load64(thread + THREAD_STACK_END)
+    let thread_locals = stack_end + STACK_SIZE
+    init_thread_locals(thread_locals)
+
+    let frame = thread_locals - FRAME_SIZE
+    let _ = Cpu.fill(frame, 0, FRAME_SIZE)
+    Cpu.store64(frame + FRAME_ARGUMENTS, function)
+    Cpu.store64(frame + FRAME_ARGUMENTS + 8, argument)
+    Cpu.store64(frame + FRAME_START_AT, start)
+    Cpu.store64(frame + FRAME_CPU_STATE, INTERRUPTS_ALLOWED)
+    Cpu.store64(frame + FRAME_THREAD_LOCALS, thread_locals)
+    Cpu.store64(thread + THREAD_STACK_POINTER, frame)
+}
+
+/// Starts a thread that runs `function(argument)`. Returns the thread, or 0 if there is no room.
+/// Wait for every thread you start: that is also what lets its memory be used again.
+fn start_thread(function: std.ffi.CFn<u64>, argument: u64) -> u64 needs { Cpu, Place } {
+    let thread = take_unused_thread()
+    let is_new = thread == 0
+    if is_new { thread = new_thread_memory() }
+    if thread == 0 { return 0 }
+    prepare_thread(thread, Place.run_thread().raw(), function.raw(), argument)
+    if is_new { add_to_ring(thread) } else { set_state(thread, READY) }
+    wake_other_cores()
+    thread
+}
+
+/// Waits until `thread` has finished. Only one thread may wait for it, once.
+fn wait_for_thread(thread: u64) needs { Cpu, Place } {
+    if thread == 0 { return } // it never started
+    Cpu.request(REQUEST_WAIT_FOR_THREAD, thread)
+    set_state(thread, UNUSED)
+}
+
+/// Waits at least this long, while other threads run.
+fn sleep_ms(ms: u64) needs { Cpu } {
+    Cpu.request(REQUEST_SLEEP_UNTIL, Cpu.clock() + Cpu.clock_speed() * ms / 1000)
+}
+
+/// Where every thread begins and ends.
+@c_fn("k_run_thread", signal_safe: true)
+pub fn run_thread(function: u64, argument: u64) needs { Cpu, Place, Runtime } {
+    let _ = Runtime.thread_enter()
+    Runtime.call(function, argument)
+    if Runtime.trap_code() != 0 {
+        let saved = begin_print()
+        put_text("thread ")
+        put_decimal(this_thread_number())
+        put_text(" crashed: ")
+        put_text_at(Runtime.trap_message())
+        put_text("\n")
+        end_print(saved)
+    }
+    Runtime.thread_leave()
+    Cpu.request(REQUEST_FINISH, 0)
+}

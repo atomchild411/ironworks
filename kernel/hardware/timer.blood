@@ -1,0 +1,59 @@
+/// Interrupts and the timer. The timer interrupts each core 100 times a second, whatever it is
+/// doing. That is also when the scheduler can switch threads.
+namespace bloodos
+
+const TICKS_PER_SECOND: u64 = 100
+
+// The interrupt controller (a GICv2) sits between devices and the CPU. It has two halves: one
+// collects interrupts from devices, the other hands them to the CPU.
+const COLLECTOR_ON: u64 = 0x08000000
+const COLLECTOR_ALLOW: u64 = 0x08000100 // one bit for each of interrupts 0 to 31
+const COLLECTOR_PRIORITY: u64 = 0x08000400 // one byte for each interrupt
+const COLLECTOR_SEND: u64 = 0x08000f00 // interrupts other cores
+const SEND_TO_ALL_OTHERS: u64 = 0x1000000
+const CPU_SIDE_ON: u64 = 0x08010000
+const CPU_SIDE_MINIMUM_PRIORITY: u64 = 0x08010004
+const CPU_SIDE_TAKE: u64 = 0x0801000c // reading this takes the next interrupt
+const CPU_SIDE_DONE: u64 = 0x08010010 // writing it back here says we've handled it
+
+const WAKE_INTERRUPT: u64 = 0 // from another core: nothing to handle, but the scheduler runs next
+const TIMER_INTERRUPT: u64 = 27
+const NOTHING_WAITING: u64 = 1020 // this number and above aren't real interrupts
+
+/// Setup that the whole machine needs once.
+fn start_interrupts() needs { Cpu } { Cpu.store32(COLLECTOR_ON, 1) }
+
+/// Setup that each core does for itself. Every core has its own timer, and sees its own copy of
+/// the settings for interrupts 0 to 31.
+fn start_timer() needs { Cpu } {
+    Cpu.store8(COLLECTOR_PRIORITY + TIMER_INTERRUPT, 0x80)
+    Cpu.store8(COLLECTOR_PRIORITY + WAKE_INTERRUPT, 0x80)
+    Cpu.store32(COLLECTOR_ALLOW, 1 << TIMER_INTERRUPT | 1 << WAKE_INTERRUPT)
+    Cpu.store32(CPU_SIDE_MINIMUM_PRIORITY, 0xff) // let every priority through
+    Cpu.store32(CPU_SIDE_ON, 1)
+
+    let first = Cpu.clock() + Cpu.clock_speed() / TICKS_PER_SECOND
+    Cpu.store64(Cpu.this_core() + CORE_NEXT_TICK, first)
+    Cpu.set_alarm(first)
+    Cpu.allow_interrupts()
+}
+
+/// Interrupts every other core, so that idle ones look for work now instead of at their next tick.
+fn wake_other_cores() needs { Cpu } { Cpu.store32(COLLECTOR_SEND, SEND_TO_ALL_OTHERS | WAKE_INTERRUPT) }
+
+/// Handles one interrupt from a device. No other can arrive on this core until it's done.
+fn handle_device() needs { Cpu } {
+    let taken = Cpu.load32(CPU_SIDE_TAKE)
+    let number = taken & 0x3ff
+    if number >= NOTHING_WAITING { return }
+
+    if number == TIMER_INTERRUPT {
+        let core = Cpu.this_core()
+        // Count from when this tick was due, not from now, so small delays don't add up.
+        let next = Cpu.load64(core + CORE_NEXT_TICK) + Cpu.clock_speed() / TICKS_PER_SECOND
+        Cpu.store64(core + CORE_NEXT_TICK, next)
+        Cpu.set_alarm(next)
+    }
+
+    Cpu.store32(CPU_SIDE_DONE, taken)
+}

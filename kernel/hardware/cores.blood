@@ -1,0 +1,32 @@
+/// Starts the machine's other CPU cores. At power-on only the first one runs.
+namespace bloodos
+
+const MOST_CORES: u64 = 8 // the most this interrupt controller supports; boot/cpu.S has space for them
+
+// Standard ARM requests to the machine's firmware (PSCI).
+const FIRMWARE_CORE_STATE: u64 = 0xc4000004
+const FIRMWARE_START_CORE: u64 = 0xc4000003
+const CORE_IS_OFF: u64 = 1
+
+/// Starts every other core, and returns how many cores there are in all.
+fn start_cores() -> u64 needs { Cpu, Place } {
+    let count: u64 = 1
+    while count < MOST_CORES && Cpu.firmware(FIRMWARE_CORE_STATE, count, 0, 0) == CORE_IS_OFF {
+        let core = Place.first_core().raw() + count * CORE_BLOCK_SIZE
+        Cpu.store64(core + CORE_NUMBER, count)
+        give_idle_thread(core)
+        // The core starts at core_start in boot/start.S, with the address of its block.
+        if Cpu.firmware(FIRMWARE_START_CORE, count, Place.core_start().raw(), core) != 0 { break }
+        count += 1
+    }
+    count
+}
+
+/// The first Blood code that each of the other cores runs. It carries on as that core's idle
+/// thread, and the timer brings in the scheduler.
+@c_fn("k_core_main", signal_safe: true)
+pub fn core_main() needs { Cpu, Place } {
+    start_mmu()
+    start_timer()
+    idle()
+}

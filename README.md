@@ -1,0 +1,78 @@
+# BloodOS
+
+A tiny kernel in Blood and assembly, with no C, that boots on an emulated 64-bit ARM machine with no operating system.
+
+    ./run.sh
+    CORES=1 ./run.sh    # 1 to 8 CPU cores; the default is 4
+
+It prints a greeting, finds the 1000th prime, sorts a list on the heap, reads out of bounds on
+purpose to show Blood catching it, counts timer ticks, runs five threads at
+once, shows how much faster four cores are than one, then powers off.
+
+| File | What it does |
+|---|---|
+| `kernel/main.blood` | The demos. Start here. |
+| `kernel/start.blood` | Finishes setup, runs the demos and reports crashes |
+| **`kernel/hardware/`** | **Devices and the CPU** |
+| `console.blood` | Prints over the serial port |
+| `timer.blood` | Interrupts, and a timer that ticks 100 times a second |
+| `cores.blood` | Starts the other CPU cores |
+| `cpu.blood` | Assembly helpers, fixed addresses, and the rules for sharing data between cores |
+| **`kernel/threads/`** | **Threads** |
+| `thread.blood` | Starts threads and waits for them |
+| `scheduler.blood` | Decides which thread runs next |
+| **`kernel/memory/`** | **Memory** |
+| `heap.blood` | Hands out memory and takes it back |
+| `mmu.blood` | Turns on virtual memory and caches, and blocks off single pages |
+| **`kernel/runtime/`** | **What Blood itself needs to run** |
+| `runtime.blood` | Functions the runtime provides |
+| `system.blood` | Stand-ins for operating system calls |
+| `format.blood` | A small `printf` for Blood's error messages |
+| `keep.blood` | Stops Blood leaving out functions that only its runtime calls |
+| **`boot/`** | **Assembly** |
+| `boot/start.S` | First instructions, and switching between threads |
+| `boot/cpu.S` | Assembly helpers: memory access, CPU and clock control, `printf` arguments |
+| `boot/link.ld` | Memory layout, and which Blood function answers each C library name |
+| `c-version.tar.gz` | The earlier version, with these parts in C |
+| `toolchain/` | Blood 0.0.28 for Apple Silicon Macs (official release) |
+
+Needs Homebrew `llvm@23`, `qemu`, and Rust with the `aarch64-unknown-none` target (used for its
+linker and low-level math helpers).
+
+The Blood compiler isn't in Git because of its size. In a fresh copy, download
+`blood-0.0.28-macos-arm64.tar.gz` from
+<https://github.com/anomalyco/blood/releases/tag/v0.0.28> and unpack it into `toolchain/`, or set
+`BLOOD=/path/to/blood` when you run `run.sh`.
+
+## Debug it in VS Code
+
+Open this folder in VS Code, click to the left of a line number in `kernel/main.blood` to set a
+breakpoint, and press F5. BloodOS builds with debug info, starts paused, and stops at your
+breakpoint. Its output is in the Terminal panel. This needs the CodeLLDB extension.
+
+Numbers show their values. Text (`str`) shows as `<not available>`, and lists show only their
+length and other internals: that is a current limit of Blood.
+
+Every Blood file here is in the `bloodos` namespace, whatever its folder, so they can use each
+other's functions without imports.
+
+## Threads
+
+`start_thread` runs any `@export` function that takes one number, and `wait_for_thread` waits for it
+to finish. Threads take turns, switching at least 100 times a second, so one that never pauses can't
+block the others. If one fails a safety check, it reports the problem and only that thread ends.
+Each has a 128 KiB stack. Overflowing it stops the machine with a message.
+
+## CPU cores
+
+Every core runs the scheduler for itself and takes the next thread that no other core is running, so
+a thread can move between cores. Each core has its own block of data, and anything cores share (the
+heap, the scheduler and the console) has a lock. The rules are in `kernel/hardware/cpu.blood`.
+
+## Limits
+
+- Wait for every thread you start, once. Until then its memory can't be used again.
+- The functions marked `signal_safe` have no crash recovery: a failed check in one stops the machine with a CPU fault.
+- No files or keyboard input.
+- Only tested in QEMU's `virt` machine. Real hardware would also need cache clean-up when a core starts.
+- Blood doesn't support bare metal, so a new Blood version may need new stand-ins in `kernel/runtime/system.blood`.

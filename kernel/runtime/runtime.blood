@@ -1,0 +1,13 @@
+/// Functions that Blood's own runtime provides.
+namespace bloodos
+
+extern service Runtime {
+    /// Every thread calls these first and last, so the runtime can set up and free its own data.
+    fn thread_enter() -> i32 = "blood_thread_enter"
+    fn thread_leave() = "blood_thread_leave"
+    /// Why the last `@export` function called on this thread failed a safety check, or 0.
+    fn trap_code() -> i32 = "blood_last_trap_code"
+    fn trap_message() -> u64 = "blood_last_trap_msg"
+    /// Calls the function at an address.
+    fn call(function: u64, argument: u64) = "cpu_call"
+}

@@ -1,0 +1,74 @@
+/// The few things Blood can't do itself, written in assembly in boot/cpu.S.
+///
+/// Functions marked `@c_fn(..., signal_safe: true)` in this kernel are "bare": Blood adds no setup
+/// or crash recovery around them, so they can run before its runtime is ready, or be called by it.
+/// Bare functions can't use Blood's own raw pointers, so they read and write memory with these.
+namespace bloodos
+
+extern service Cpu {
+    fn load8(address: u64) -> u64 = "cpu_load8"
+    fn load32(address: u64) -> u64 = "cpu_load32"
+    fn load64(address: u64) -> u64 = "cpu_load64"
+    fn store8(address: u64, value: u64) = "cpu_store8"
+    fn store32(address: u64, value: u64) = "cpu_store32"
+    fn store64(address: u64, value: u64) = "cpu_store64"
+    fn start_mmu(table: u64, memory_types: u64, settings: u64) = "cpu_start_mmu"
+    fn this_core() -> u64 = "cpu_this_core"
+    fn this_thread() -> u64 = "cpu_this_thread"
+    fn set_this_thread(thread: u64) = "cpu_set_this_thread"
+    fn request(request: u64, value: u64) = "cpu_request"
+    fn block_interrupts() -> u64 = "cpu_block_interrupts"
+    fn restore_interrupts(saved: u64) = "cpu_restore_interrupts"
+    fn lock(lock: u64) -> u64 = "cpu_lock"
+    fn unlock(lock: u64, interrupts: u64) = "cpu_unlock"
+    fn clock() -> u64 = "cpu_clock"
+    fn clock_speed() -> u64 = "cpu_clock_speed"
+    fn set_alarm(time: u64) = "cpu_set_alarm"
+    fn allow_interrupts() = "cpu_allow_interrupts"
+    fn wait_for_interrupt() = "cpu_wait_for_interrupt"
+    fn clear_page_entry(entry: u64, page: u64) = "cpu_clear_page_entry"
+    fn firmware(request: u64, a: u64, b: u64, c: u64) -> u64 = "cpu_firmware"
+    fn power_off() = "cpu_power_off"
+    fn copy(to: u64, from: u64, size: u64) -> u64 = "memcpy"
+    fn fill(to: u64, byte: i32, size: u64) -> u64 = "memset"
+}
+
+/// Addresses chosen by boot/link.ld, and space set aside in boot/cpu.S. Blood has no global
+/// variables, so anything the kernel must remember between calls lives there.
+extern service Place {
+    @c_symbol("__stack_top") fn stack_top() -> std.ffi.CFn<u64>
+    @c_symbol("__tls_base") fn tls_base() -> std.ffi.CFn<u64>
+    @c_symbol("__tdata_start") fn tdata_start() -> std.ffi.CFn<u64>
+    @c_symbol("__tdata_end") fn tdata_end() -> std.ffi.CFn<u64>
+    @c_symbol("__tls_end") fn tls_end() -> std.ffi.CFn<u64>
+    @c_symbol("__stack_end") fn stack_end() -> std.ffi.CFn<u64>
+    @c_symbol("__init_start") fn init_start() -> std.ffi.CFn<u64>
+    @c_symbol("__init_end") fn init_end() -> std.ffi.CFn<u64>
+    @c_symbol("cpu_page_table") fn page_table() -> std.ffi.CFn<u64>
+    @c_symbol("cpu_next_free") fn next_free() -> std.ffi.CFn<u64>
+    @c_symbol("cpu_free_blocks") fn free_blocks() -> std.ffi.CFn<u64>
+    @c_symbol("cpu_heap_lock") fn heap_lock() -> std.ffi.CFn<u64>
+    @c_symbol("cpu_scheduler_lock") fn scheduler_lock() -> std.ffi.CFn<u64>
+    @c_symbol("cpu_first_core") fn first_core() -> std.ffi.CFn<u64>
+    @c_symbol("core_start") fn core_start() -> std.ffi.CFn<u64>
+    @c_symbol("cpu_first_thread") fn first_thread() -> std.ffi.CFn<u64>
+    @c_symbol("k_run_thread") fn run_thread() -> std.ffi.CFn<u64>
+    @c_symbol("k_idle") fn idle() -> std.ffi.CFn<u64>
+    @c_symbol("cpu_console_lock") fn console_lock() -> std.ffi.CFn<u64>
+}
+
+// Rules for data, so that the kernel stays correct when it runs on several cores:
+//
+// 1. Data that belongs to one core goes in that core's own block, below. Only that core touches
+//    it, so it needs no lock. Block interrupts while using it, or this thread could be moved to
+//    another core halfway through.
+// 2. Data that cores share needs a lock: `let saved = Cpu.lock(l)`, then `Cpu.unlock(l, saved)`.
+//    Interrupts are off in between, so an interrupt can't get stuck waiting for its own core.
+// 3. Hold a lock briefly, and never take a second one or make a request while holding it.
+// 4. Data that belongs to one thread goes in its record: see kernel/threads/thread.blood.
+
+// Where things are in a core's block. `Cpu.this_core()` is the block's address.
+const CORE_NUMBER: u64 = 0 // from 0
+const CORE_NEXT_TICK: u64 = 8 // when its next timer interrupt is due
+const CORE_IDLE_THREAD: u64 = 16 // what to run when no other thread can; boot/start.S uses this too
+const CORE_BLOCK_SIZE: u64 = 64

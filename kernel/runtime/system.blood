@@ -1,0 +1,77 @@
+/// Stand-ins for the operating system. Blood's runtime expects the C library to provide these;
+/// boot/link.ld connects each C name to the function here.
+namespace bloodos
+
+const NO_SUCH_FILE: u64 = 2
+const NOT_SUPPORTED: u64 = 38
+
+fn fail_with(error: u64) -> i64 needs { Cpu } {
+    Cpu.store32(Cpu.this_thread() + THREAD_LAST_ERROR, error)
+    -1
+}
+
+@c_fn("k_errno_location", signal_safe: true)
+pub fn errno_location() -> u64 needs { Cpu } { Cpu.this_thread() + THREAD_LAST_ERROR }
+
+/// There are no files. Anything written goes to the serial port.
+@c_fn("k_write", signal_safe: true)
+pub fn write(_file: i32, data: u64, size: u64) -> u64 needs { Cpu, Place } {
+    let saved = Cpu.lock(Place.console_lock().raw())
+    for i: u64 in 0..size { put_byte(Cpu.load8(data + i)) }
+    Cpu.unlock(Place.console_lock().raw(), saved)
+    size
+}
+
+@c_fn("k_no_file", signal_safe: true)
+pub fn no_file() -> i64 needs { Cpu } { fail_with(NO_SUCH_FILE) }
+
+@c_fn("k_not_supported", signal_safe: true)
+pub fn not_supported() -> i64 needs { Cpu } { fail_with(NOT_SUPPORTED) }
+
+/// For calls that have nothing to do here, where 0 means "fine", "nothing" or "end of file".
+@c_fn("k_zero", signal_safe: true)
+pub fn zero() -> u64 { 0 }
+
+@c_fn("k_this_thread", signal_safe: true)
+pub fn this_thread() -> u64 needs { Cpu } { Cpu.this_thread() }
+
+fn this_thread_number() -> u64 needs { Cpu } { Cpu.load64(Cpu.this_thread() + THREAD_NUMBER) }
+
+fn this_thread_interrupts() -> u64 needs { Cpu } { Cpu.load64(Cpu.this_thread() + THREAD_INTERRUPTS) }
+
+@c_fn("k_yield", signal_safe: true)
+pub fn yield_turn() -> i32 needs { Cpu } { Cpu.request(REQUEST_TURN_OVER, 0); 0 }
+
+/// `time` is the address of two numbers: seconds and nanoseconds.
+@c_fn("k_nanosleep", signal_safe: true)
+pub fn nanosleep(time: u64) -> i32 needs { Cpu } {
+    let speed = Cpu.clock_speed()
+    let length = Cpu.load64(time) * speed + Cpu.load64(time + 8) * speed / 1000000000
+    Cpu.request(REQUEST_SLEEP_UNTIL, Cpu.clock() + length)
+    0
+}
+
+/// The answer for "which process is this?": there is only one.
+@c_fn("k_one", signal_safe: true)
+pub fn one() -> u64 { 1 }
+
+@c_fn("k_page_size", signal_safe: true)
+pub fn page_size() -> u64 { PAGE_SIZE }
+
+@c_fn("k_getauxval", signal_safe: true)
+pub fn getauxval(kind: u64) -> u64 { if kind == 6 { PAGE_SIZE } else { 0 } }
+
+@c_fn("k_key_create", signal_safe: true)
+pub fn key_create(key: u64) -> i32 needs { Cpu } { Cpu.store32(key, 1); 0 }
+
+@c_fn("k_memchr", signal_safe: true)
+pub fn memchr(start: u64, byte: u64, size: u64) -> u64 needs { Cpu } {
+    for i: u64 in 0..size { if Cpu.load8(start + i) == (byte & 0xff) { return start + i } }
+    0
+}
+
+@c_fn("k_exit", signal_safe: true)
+pub fn exit() needs { Cpu, Place } {
+    print("[machine off]\n")
+    Cpu.power_off()
+}

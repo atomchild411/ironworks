@@ -1,0 +1,61 @@
+/// Text output through the serial port of QEMU's `virt` machine.
+///
+/// Threads and cores share the port. The `print` functions hold a lock, so each piece of text
+/// comes out whole. To keep several pieces together, use the `put` functions between `begin_print`
+/// and `end_print`.
+namespace bloodos
+
+/// Writing a byte to this address sends it.
+const UART_DATA: u64 = 0x09000000
+
+fn begin_print() -> u64 needs { Cpu, Place } { Cpu.lock(Place.console_lock().raw()) }
+fn end_print(saved: u64) needs { Cpu, Place } { Cpu.unlock(Place.console_lock().raw(), saved) }
+
+fn print(text: str) needs { Cpu, Place } {
+    let saved = begin_print()
+    put_text(text)
+    end_print(saved)
+}
+
+fn print_decimal(n: u64) needs { Cpu, Place } {
+    let saved = begin_print()
+    put_decimal(n)
+    end_print(saved)
+}
+
+fn put_byte(byte: u64) needs { Cpu } { Cpu.store32(UART_DATA, byte) }
+
+fn put_text(text: str) needs { Cpu } {
+    for i: u64 in 0..text.len() { put_byte(text.byte(i).to_u64()) }
+}
+
+/// Prints C-style text: the bytes at `address`, up to a 0.
+fn put_text_at(address: u64) needs { Cpu } {
+    let at = address
+    let byte = Cpu.load8(at)
+    while byte != 0 {
+        put_byte(byte)
+        at += 1
+        byte = Cpu.load8(at)
+    }
+}
+
+fn put_decimal(n: u64) needs { Cpu } {
+    let place: u64 = 1
+    while n / place >= 10 { place *= 10 }
+    while place > 0 {
+        put_byte(48 + n / place % 10)
+        place /= 10
+    }
+}
+
+fn hex_digit(n: u64) -> u64 { if n < 10 { 48 + n } else { 87 + n } }
+
+fn put_hex(n: u64) needs { Cpu } {
+    put_text("0x")
+    let shift: u64 = 64
+    while shift > 0 {
+        shift -= 4
+        put_byte(hex_digit((n >> shift) & 15))
+    }
+}

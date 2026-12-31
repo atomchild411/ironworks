@@ -1,0 +1,116 @@
+/// The heap: hands out memory and takes it back.
+///
+/// Blocks come in fixed sizes: 32 bytes, 48, 64, 96, 128 and so on, each pair twice the last. A
+/// freed block goes on a list for its size, and the next request of that size takes it from there.
+/// All cores share the heap, so everything that touches it holds a lock.
+///
+/// The 16 bytes before the memory a caller gets are the block's header: the size asked for, the
+/// block's size number, and where the block starts.
+namespace bloodos
+
+const HEADER: u64 = 16
+const SMALLEST_BLOCK: u64 = 32
+const MMAP_ALIGNMENT: u64 = 65536
+const OUT_OF_MEMORY: i32 = 12
+const BIGGEST: u64 = 0xffffffffffffffff
+
+/// The address of `size` bytes never used before, or 0 if there isn't room. `alignment` is a power
+/// of two. This memory can't be given back.
+fn take(size: u64, alignment: u64) -> u64 needs { Cpu, Place } {
+    let saved = Cpu.lock(Place.heap_lock().raw())
+    let start = take_locked(size, alignment)
+    Cpu.unlock(Place.heap_lock().raw(), saved)
+    start
+}
+
+/// `take`, for when the heap's lock is already held.
+fn take_locked(size: u64, alignment: u64) -> u64 needs { Cpu, Place } {
+    if alignment > RAM_END || size > RAM_END { return 0 }
+    let next = Cpu.load64(Place.next_free().raw())
+    if next == 0 { next = Place.stack_top().raw() } // the heap starts where the first stack ends
+    let start = (next + alignment - 1) / alignment * alignment
+    if start > RAM_END || size > RAM_END - start { return 0 }
+    Cpu.store64(Place.next_free().raw(), start + size)
+    start
+}
+
+/// How big blocks with this size number are.
+fn block_size(number: u64) -> u64 {
+    let size = SMALLEST_BLOCK << (number / 2)
+    if number % 2 == 0 { size } else { size + size / 2 }
+}
+
+fn allocate(size: u64, alignment: u64) -> u64 needs { Cpu, Place } {
+    if size > RAM_END || alignment > RAM_END { return 0 }
+    let align = if alignment < HEADER { HEADER } else { alignment }
+    let needed = if align == HEADER { size + HEADER } else { size + HEADER + align }
+    let number: u64 = 0
+    while block_size(number) < needed { number += 1 }
+
+    let list = Place.free_blocks().raw() + number * 8
+    let saved = Cpu.lock(Place.heap_lock().raw())
+    let block = Cpu.load64(list)
+    if block != 0 {
+        Cpu.store64(list, Cpu.load64(block)) // a free block starts with the address of the next one
+    } else {
+        block = take_locked(block_size(number), SMALLEST_BLOCK)
+    }
+    Cpu.unlock(Place.heap_lock().raw(), saved)
+    if block == 0 { return 0 }
+
+    let memory = (block + HEADER + align - 1) / align * align
+    Cpu.store64(memory - 16, size | (number << 32))
+    Cpu.store64(memory - 8, block)
+    memory
+}
+
+fn release(memory: u64) needs { Cpu, Place } {
+    if memory == 0 { return }
+    let number = Cpu.load64(memory - 16) >> 32
+    let block = Cpu.load64(memory - 8)
+    let list = Place.free_blocks().raw() + number * 8
+    let saved = Cpu.lock(Place.heap_lock().raw())
+    Cpu.store64(block, Cpu.load64(list))
+    Cpu.store64(list, block)
+    Cpu.unlock(Place.heap_lock().raw(), saved)
+}
+
+@c_fn("k_malloc", signal_safe: true)
+pub fn malloc(size: u64) -> u64 needs { Cpu, Place } { allocate(size, HEADER) }
+
+@c_fn("k_free", signal_safe: true)
+pub fn free(memory: u64) needs { Cpu, Place } { release(memory) }
+
+@c_fn("k_calloc", signal_safe: true)
+pub fn calloc(count: u64, size: u64) -> u64 needs { Cpu, Place } {
+    if size != 0 && count > BIGGEST / size { return 0 }
+    let memory = allocate(count * size, HEADER)
+    if memory != 0 { let _ = Cpu.fill(memory, 0, count * size) }
+    memory
+}
+
+@c_fn("k_realloc", signal_safe: true)
+pub fn realloc(old: u64, size: u64) -> u64 needs { Cpu, Place } {
+    let memory = allocate(size, HEADER)
+    if old != 0 && memory != 0 {
+        let old_size = Cpu.load64(old - 16) & 0xffffffff
+        let _ = Cpu.copy(memory, old, if old_size < size { old_size } else { size })
+        release(old)
+    }
+    memory
+}
+
+@c_fn("k_posix_memalign", signal_safe: true)
+pub fn posix_memalign(result: u64, alignment: u64, size: u64) -> i32 needs { Cpu, Place } {
+    let memory = allocate(size, alignment)
+    if memory == 0 { return OUT_OF_MEMORY }
+    Cpu.store64(result, memory)
+    0
+}
+
+/// Memory from here is never given back: `munmap` does nothing.
+@c_fn("k_mmap", signal_safe: true)
+pub fn mmap(_address: u64, size: u64) -> u64 needs { Cpu, Place } {
+    let start = take(size, MMAP_ALIGNMENT)
+    if start == 0 { BIGGEST } else { start } // C's mmap reports failure as -1
+}

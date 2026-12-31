@@ -1,0 +1,14 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Debug BloodOS",
+      "type": "lldb",
+      "request": "launch",
+      "preLaunchTask": "BloodOS: start for debugging",
+      "targetCreateCommands": ["target create \"${workspaceFolder}/build/debug/bloodos.elf\""],
+      "processCreateCommands": ["gdb-remote 127.0.0.1:12399"],
+      "postRunCommands": ["process continue"]
+    }
+  ]
+}

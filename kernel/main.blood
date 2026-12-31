@@ -1,0 +1,60 @@
+namespace bloodos
+
+/// The n-th prime.
+fn nth_prime(n: u64) -> u64 {
+    let c: u64 = 0
+    let x: u64 = 1
+    while c < n {
+        x += 1
+        let p = true
+        let d: u64 = 2
+        while d * d <= x { if x % d == 0 { p = false; break }; d += 1 }
+        if p { c += 1 }
+    }
+    x
+}
+
+@export("blood_prime")
+pub fn blood_prime(n: u64) -> u64 { nth_prime(n) }
+
+/// Exercises the heap: builds, sorts and sums an owned Vec.
+@export("blood_heap")
+pub fn blood_heap(n: u64) -> u64 {
+    let v: Vec<u64> = []
+    for i in 0..n { v.push((i * 7919) % 1009) }
+    v.sort_unstable()
+    let s: u64 = 0
+    for i in 0..v.len() { s += v[i] * (i + 1) }
+    s
+}
+
+/// Reads past the end of a three-item list when `i > 2`.
+@export("blood_oops")
+pub fn blood_oops(i: u64) -> u64 { let v: Vec<u64> = [1, 2, 3]; v[i] }
+
+fn say(what: str, n: u64) needs { Cpu, Place } {
+    let saved = begin_print()
+    put_text("  thread ")
+    put_decimal(this_thread_number())
+    put_text(" on core ")
+    put_decimal(Cpu.load64(Cpu.this_core() + CORE_NUMBER)) // it can't change while we hold the lock
+    put_text(what)
+    put_decimal(n)
+    put_text("\n")
+    end_print(saved)
+}
+
+/// A thread that speaks up three times, sleeping `ms` before each.
+@export("blood_talker")
+pub fn blood_talker(ms: u64) needs { Cpu, Place } {
+    for i: u64 in 1..4 {
+        sleep_ms(ms)
+        say(": hello number ", i)
+    }
+}
+
+/// A thread that computes without ever pausing. The timer makes it share the CPU.
+@export("blood_worker")
+pub fn blood_worker(n: u64) needs { Cpu, Place } { say(" found a prime: ", nth_prime(n)) }
+
+pub fn main() {}
