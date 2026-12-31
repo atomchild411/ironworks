@@ -5,9 +5,13 @@
 // x0 is the address. w1 is the low half of x1.
 
 .text
-.global cpu_load8, cpu_load32, cpu_load64, cpu_store8, cpu_store32, cpu_store64
+.global cpu_load8, cpu_load16, cpu_load32, cpu_load64
+.global cpu_store8, cpu_store16, cpu_store32, cpu_store64
 cpu_load8:
     ldrb    w0, [x0]
+    ret
+cpu_load16:
+    ldrh    w0, [x0]
     ret
 cpu_load32:
     ldr     w0, [x0]
@@ -17,6 +21,9 @@ cpu_load64:
     ret
 cpu_store8:
     strb    w1, [x0]
+    ret
+cpu_store16:
+    strh    w1, [x0]
     ret
 cpu_store32:
     str     w1, [x0]
@@ -289,6 +296,11 @@ cpu_keys_lock:      .skip 64
 // Keys typed but not read yet. kernel/hardware/keyboard.blood says how it works.
 cpu_keys:           .skip 16 + 1024
 .balign 64
+
+// The disks. kernel/hardware/disks/disks.blood says what's in it.
+.global cpu_disks, cpu_disks_lock
+cpu_disks:          .skip 64 + 8 * 64
+cpu_disks_lock:     .skip 64
 
 // What the screen shows. kernel/hardware/screen.blood says how it works.
 .global cpu_screen

@@ -22,7 +22,7 @@ extern service Command {
 }
 
 @export("blood_shell")
-pub fn blood_shell(_unused: u64) needs { Cpu, Place, Command } {
+pub fn blood_shell(_unused: u64) needs { Cpu, Place, Command, DiskCommand } {
     let last: Vec<u64> = []
     while true {
         print("blood> ")
@@ -84,7 +84,7 @@ fn print_keys(line: Vec<u64>, from: u64, to: u64) needs { Cpu, Place } {
     end_print(saved)
 }
 
-fn run_command(line: Vec<u64>) needs { Cpu, Place, Command } {
+fn run_command(line: Vec<u64>) needs { Cpu, Place, Command, DiskCommand } {
     // Find the first word, then what comes after it.
     let start: u64 = 0
     while start < line.len() && line[start] == KEY_SPACE { start += 1 }
@@ -104,6 +104,14 @@ fn run_command(line: Vec<u64>) needs { Cpu, Place, Command } {
         show_threads()
     } else if is_word(line, start, end, "devices") {
         show_devices()
+    } else if is_word(line, start, end, "disks") {
+        show_disks()
+    } else if is_word(line, start, end, "read") {
+        read_command(line, end)
+    } else if is_word(line, start, end, "write") {
+        write_command(line, end)
+    } else if is_word(line, start, end, "testdisk") {
+        test_disk_command(line, end)
     } else if is_word(line, start, end, "memory") {
         show_memory()
     } else if is_word(line, start, end, "uptime") {
@@ -127,6 +135,10 @@ fn help() needs { Cpu, Place } {
     print("  demo      show off timers, threads and cores\n")
     print("  threads   list the threads\n")
     print("  devices   show what is plugged in\n")
+    print("  disks     list the disks\n")
+    print("  read D S  show sector S of disk D\n")
+    print("  write D S TEXT  replace sector S of disk D with some text\n")
+    print("  testdisk D  test disk D. This wipes its first 4 MB\n")
     print("  memory    show how much memory is used\n")
     print("  uptime    show how long BloodOS has been running\n")
     print("  crash     crash a thread on purpose\n")

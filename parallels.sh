@@ -45,7 +45,14 @@ elif ! prlctl list -i "$NAME" | grep -qF "$FILES/"; then
   exit 1
 fi
 
-# It has nothing to lose, so if it's running, just switch it off.
+# A second disk, for BloodOS to use. It keeps what's on it.
+if [ ! -d "$FILES/data.hdd" ]; then
+  prlctl list -i "$NAME" | grep -q '^State: stopped' || prlctl stop "$NAME" --kill >/dev/null
+  prl_disk_tool create --hdd "$FILES/data.hdd" --size 64M --alloc-policy prealloc >/dev/null
+  prlctl set "$NAME" --device-add hdd --image "$FILES/data.hdd" --iface nvme >/dev/null
+fi
+
+# If it's running, just switch it off. Anything written to the disk is already safely there.
 prlctl list -i "$NAME" | grep -q '^State: stopped' || prlctl stop "$NAME" --kill >/dev/null
 rm -f "$SERIAL"
 prlctl set "$NAME" --cpus "${CORES:-4}" >/dev/null

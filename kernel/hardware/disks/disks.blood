@@ -1,0 +1,156 @@
+/// Disks, whatever kind they are. A disk is a row of numbered sectors, usually of 512 bytes.
+///
+/// Three kinds work: NVMe, and the two that virtual machines offer, virtio-blk and virtio-scsi.
+/// Several disks can share one controller, which does one thing at a time. A thread that wants to
+/// use a busy one sleeps until it's free.
+namespace bloodos
+
+// What we know about each disk. boot/cpu.S has space for the count, then these.
+const MOST_DISKS: u64 = 8
+const DISK_LIST: u64 = 64
+const DISK_SIZE: u64 = 64
+const DISK_KIND: u64 = 0
+const DISK_CONTROLLER: u64 = 8
+const DISK_UNIT: u64 = 16 // which of the controller's disks it is
+const DISK_SECTORS: u64 = 24
+const DISK_SECTOR_SIZE: u64 = 32
+
+const NVME: u64 = 1
+const VIRTIO_BLK: u64 = 2
+const VIRTIO_SCSI: u64 = 3
+
+// A controller's record is a page of its own. Each driver keeps its own things after these.
+const CONTROLLER_BUSY: u64 = 0
+const CONTROLLER_BUFFER: u64 = 8 // a page that data passes through
+const CONTROLLER_REST: u64 = 16
+
+const READ: u64 = 0
+const WRITE: u64 = 1
+const FLUSH: u64 = 2 // make sure that what was written would survive a power cut
+
+const NVME_CLASS: u64 = 0x010802
+const VIRTIO_BLK_ID: u64 = 0x10421af4
+const VIRTIO_BLK_OLD_ID: u64 = 0x10011af4 // for devices that also know the older way of doing things
+const VIRTIO_SCSI_ID: u64 = 0x10481af4
+const VIRTIO_SCSI_OLD_ID: u64 = 0x10041af4
+
+fn disk_count() -> u64 needs { Cpu, Place } { Cpu.load64(Place.disks().raw()) }
+fn disk_info(disk: u64, what: u64) -> u64 needs { Cpu, Place } { Cpu.load64(Place.disks().raw() + DISK_LIST + disk * DISK_SIZE + what) }
+
+extern service DiskThread { @c_symbol("blood_find_disks") fn find_disks() -> std.ffi.CFn<u64> }
+
+/// Finds every disk. This runs once, as a thread, so that a problem here doesn't stop BloodOS.
+@export("blood_find_disks")
+pub fn blood_find_disks(_unused: u64) needs { Cpu, Place } {
+    for i: u64 in 0..PCI_MOST_DEVICES {
+        let device = pci_device(i)
+        if device == 0 { continue }
+        let id = Cpu.load32(device + PCI_ID)
+        if Cpu.load32(device + PCI_CLASS) >> 8 == NVME_CLASS { start_nvme(device) }
+        if id == VIRTIO_BLK_ID || id == VIRTIO_BLK_OLD_ID { start_virtio_blk(device) }
+        if id == VIRTIO_SCSI_ID || id == VIRTIO_SCSI_OLD_ID { start_virtio_scsi(device) }
+    }
+}
+
+fn add_disk(kind: u64, controller: u64, unit: u64, sectors: u64, sector_size: u64) needs { Cpu, Place } {
+    let number = disk_count()
+    if number == MOST_DISKS || sectors == 0 || sector_size < 512 || sector_size > PAGE_SIZE { return }
+    let at = Place.disks().raw() + DISK_LIST + number * DISK_SIZE
+    Cpu.store64(at + DISK_KIND, kind)
+    Cpu.store64(at + DISK_CONTROLLER, controller)
+    Cpu.store64(at + DISK_UNIT, unit)
+    Cpu.store64(at + DISK_SECTORS, sectors)
+    Cpu.store64(at + DISK_SECTOR_SIZE, sector_size)
+    Cpu.store64(Place.disks().raw(), number + 1)
+}
+
+/// Memory for a controller's record, or 0 if there's no room.
+fn new_controller() -> u64 needs { Cpu, Place } {
+    let controller = shared_memory(PAGE_SIZE)
+    if controller != 0 { Cpu.store64(controller + CONTROLLER_BUFFER, shared_memory(PAGE_SIZE)) }
+    controller
+}
+
+fn claim(controller: u64) needs { Cpu, Place } {
+    while true {
+        let saved = Cpu.lock(Place.disks_lock().raw())
+        let busy = Cpu.load64(controller + CONTROLLER_BUSY)
+        Cpu.store64(controller + CONTROLLER_BUSY, 1)
+        Cpu.unlock(Place.disks_lock().raw(), saved)
+        if busy == 0 { return }
+        Cpu.request(REQUEST_TURN_OVER, 0)
+    }
+}
+
+fn let_go(controller: u64) needs { Cpu, Place } {
+    let saved = Cpu.lock(Place.disks_lock().raw())
+    Cpu.store64(controller + CONTROLLER_BUSY, 0)
+    Cpu.unlock(Place.disks_lock().raw(), saved)
+}
+
+/// Waits up to 5 seconds for bits of the 16-bit number at `address` to have a value. Disks usually
+/// answer in much less time than a thread switch takes, so try for a while before sleeping.
+fn wait_for_answer(address: u64, bits: u64, value: u64) -> bool needs { Cpu } {
+    let start = Cpu.clock()
+    let speed = Cpu.clock_speed()
+    while Cpu.load16(address) & bits != value {
+        if Cpu.clock() - start > speed * 5 { return false }
+        if Cpu.clock() - start > speed / 1000 { sleep_ms(1) }
+    }
+    Cpu.finish_writes() // don't read the answer itself early
+    true
+}
+
+/// Reads sectors into memory. Returns whether it worked.
+fn read_disk(disk: u64, first: u64, count: u64, memory: u64) -> bool needs { Cpu, Place } { use_disk(disk, READ, first, count, memory) }
+
+/// Writes sectors from memory, and makes sure they're really on the disk.
+fn write_disk(disk: u64, first: u64, count: u64, memory: u64) -> bool needs { Cpu, Place } {
+    use_disk(disk, WRITE, first, count, memory) && use_disk(disk, FLUSH, 0, 0, 0)
+}
+
+fn use_disk(disk: u64, what: u64, first: u64, count: u64, memory: u64) -> bool needs { Cpu, Place } {
+    if disk >= disk_count() { return false }
+    let sectors = disk_info(disk, DISK_SECTORS)
+    if count > sectors || first > sectors - count { return false }
+    let controller = disk_info(disk, DISK_CONTROLLER)
+    let buffer = Cpu.load64(controller + CONTROLLER_BUFFER)
+    let size = disk_info(disk, DISK_SECTOR_SIZE)
+
+    // A page at a time.
+    claim(controller)
+    let good = true
+    let done: u64 = 0
+    while good && (done < count || what == FLUSH) {
+        let now = smaller(count - done, PAGE_SIZE / size)
+        if what == WRITE { let _ = Cpu.copy(buffer, memory + done * size, now * size) }
+        good = ask_controller(disk, controller, what, first + done, now, now * size)
+        if good && what == READ { let _ = Cpu.copy(memory + done * size, buffer, now * size) }
+        done += now
+        if what == FLUSH { break }
+    }
+    let_go(controller)
+    good
+}
+
+fn ask_controller(disk: u64, controller: u64, what: u64, sector: u64, count: u64, bytes: u64) -> bool needs { Cpu, Place } {
+    let kind = disk_info(disk, DISK_KIND)
+    let unit = disk_info(disk, DISK_UNIT)
+    if kind == NVME { return ask_nvme(controller, unit, what, sector, count) }
+    if kind == VIRTIO_BLK { return ask_virtio_blk(controller, what, sector, bytes) }
+    ask_virtio_scsi(controller, unit, what, sector, count, bytes)
+}
+
+fn disk_kind_name(kind: u64) -> str {
+    if kind == NVME { return "NVMe" }
+    if kind == VIRTIO_BLK { return "virtio-blk" }
+    "virtio-scsi"
+}
+
+/// Whether a disk has a partition table, so something else probably uses it.
+fn has_partitions(disk: u64) -> bool needs { Cpu, Place } {
+    let memory = allocate(PAGE_SIZE, HEADER)
+    let yes = !read_disk(disk, 0, 1, memory) || Cpu.load8(memory + 510) == 0x55 && Cpu.load8(memory + 511) == 0xaa
+    release(memory)
+    yes // if it can't be read, be careful
+}

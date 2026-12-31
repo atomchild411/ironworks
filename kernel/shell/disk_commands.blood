@@ -1,0 +1,156 @@
+/// The commands for disks. There's no file system yet, so these work with numbered sectors.
+namespace bloodos
+
+const TEST_THREADS: u64 = 4
+const TEST_BLOCKS: u64 = 64 // for each thread
+const TEST_BLOCK_SIZE: u64 = 16384
+
+extern service DiskCommand { @c_symbol("blood_test_disk_part") fn test_part() -> std.ffi.CFn<u64> }
+
+fn show_disks() needs { Cpu, Place } {
+    if disk_count() == 0 { print("There are no disks that BloodOS can use.\n") }
+    for disk: u64 in 0..disk_count() {
+        let saved = begin_print()
+        put_text("  disk ")
+        put_decimal(disk)
+        put_text(": ")
+        put_text(disk_kind_name(disk_info(disk, DISK_KIND)))
+        put_text(", ")
+        put_decimal(disk_info(disk, DISK_SECTORS) * disk_info(disk, DISK_SECTOR_SIZE) / 0x100000)
+        put_text(" MB, ")
+        put_decimal(disk_info(disk, DISK_SECTORS))
+        put_text(" sectors\n")
+        end_print(saved)
+    }
+}
+
+/// Reads a number from a line, starting at `at`, and moves `at` past it.
+fn next_number(line: Vec<u64>, mut at: u64) -> Option<u64> {
+    while at < line.len() && line[at] == KEY_SPACE { at += 1 }
+    let start = at
+    let n: u64 = 0
+    while at < line.len() && line[at] >= 48 && line[at] <= 57 {
+        if n > 1000000000000 { return Option.None }
+        n = n * 10 + line[at] - 48
+        at += 1
+    }
+    if at == start || at < line.len() && line[at] != KEY_SPACE { return Option.None }
+    Option.Some(n)
+}
+
+/// Checks a disk number and a sector number, and says what's wrong if they're no good.
+fn is_good_sector(disk: u64, sector: u64) -> bool needs { Cpu, Place } {
+    if disk >= disk_count() { print("There's no disk with that number. Type disks for a list.\n"); return false }
+    if sector >= disk_info(disk, DISK_SECTORS) { print("That disk doesn't have that many sectors.\n"); return false }
+    true
+}
+
+fn is_safe_to_write(disk: u64) -> bool needs { Cpu, Place } {
+    if !has_partitions(disk) { return true }
+    print("That disk has partitions, so something else uses it. BloodOS won't write to it.\n")
+    false
+}
+
+fn read_command(line: Vec<u64>, from: u64) needs { Cpu, Place } {
+    let at = from
+    let disk = next_number(line, mut at) ?? MOST_DISKS
+    let sector = next_number(line, mut at) ?? 0xffffffffffffffff
+    if disk == MOST_DISKS || sector == 0xffffffffffffffff { print("Say which disk and which sector, like: read 0 100\n"); return }
+    if !is_good_sector(disk, sector) { return }
+    let memory = allocate(PAGE_SIZE, HEADER)
+    if read_disk(disk, sector, 1, memory) { show_sector(memory) } else { print("The disk couldn't read that.\n") }
+    release(memory)
+}
+
+/// Shows the first 256 bytes, 16 to a line, as numbers and as text. Lines of zeros are left out.
+fn show_sector(memory: u64) needs { Cpu, Place } {
+    let shown = false
+    for row: u64 in 0..16 {
+        let at = memory + row * 16
+        if Cpu.load64(at) == 0 && Cpu.load64(at + 8) == 0 { continue }
+        shown = true
+        let saved = begin_print()
+        put_text("  ")
+        for i: u64 in 0..16 {
+            put_byte(hex_digit(Cpu.load8(at + i) >> 4))
+            put_byte(hex_digit(Cpu.load8(at + i) & 15))
+            put_text(" ")
+        }
+        put_text(" ")
+        for i: u64 in 0..16 {
+            let byte = Cpu.load8(at + i)
+            put_byte(if byte >= 32 && byte < 127 { byte } else { 46 })
+        }
+        put_text("\n")
+        end_print(saved)
+    }
+    if !shown { print("  It starts with 256 zeros.\n") }
+}
+
+fn write_command(line: Vec<u64>, from: u64) needs { Cpu, Place } {
+    let at = from
+    let disk = next_number(line, mut at) ?? MOST_DISKS
+    let sector = next_number(line, mut at) ?? 0xffffffffffffffff
+    if disk == MOST_DISKS || sector == 0xffffffffffffffff || at + 1 >= line.len() {
+        print("Say which disk, which sector and what to write, like: write 0 100 hello\n")
+        return
+    }
+    if !is_good_sector(disk, sector) || !is_safe_to_write(disk) { return }
+    let memory = allocate(PAGE_SIZE, HEADER)
+    let _ = Cpu.fill(memory, 0, PAGE_SIZE)
+    for i: u64 in at + 1..line.len() { Cpu.store8(memory + i - at - 1, line[i]) }
+    print(if write_disk(disk, sector, 1, memory) { "Written.\n" } else { "The disk couldn't write that.\n" })
+    release(memory)
+}
+
+/// Fills the start of a disk with numbers and reads them back, from several threads at once.
+fn test_disk_command(line: Vec<u64>, from: u64) needs { Cpu, Place, DiskCommand } {
+    let at = from
+    let disk = next_number(line, mut at) ?? MOST_DISKS
+    if disk == MOST_DISKS { print("Say which disk, like: testdisk 0\n"); return }
+    if !is_good_sector(disk, 0) || !is_safe_to_write(disk) { return }
+    let size = TEST_THREADS * TEST_BLOCKS * TEST_BLOCK_SIZE
+    if disk_info(disk, DISK_SECTORS) * disk_info(disk, DISK_SECTOR_SIZE) < size { print("That disk is too small to test.\n"); return }
+
+    let start = Cpu.clock()
+    let threads: Vec<u64> = []
+    for part: u64 in 0..TEST_THREADS { threads.push(start_thread(DiskCommand.test_part(), disk << 8 | part)) }
+    for thread in threads { wait_for_thread(thread) }
+    let took = ms_since(start)
+    let saved = begin_print()
+    put_text("finished: ")
+    put_decimal(size / 0x100000)
+    put_text(" MB written and read back in ")
+    put_decimal(took)
+    put_text(" ms\n")
+    end_print(saved)
+}
+
+@export("blood_test_disk_part")
+pub fn blood_test_disk_part(disk_and_part: u64) needs { Cpu, Place } {
+    let disk = disk_and_part >> 8
+    let part = disk_and_part & 0xff
+    let sectors = TEST_BLOCK_SIZE / disk_info(disk, DISK_SECTOR_SIZE)
+    let memory = allocate(TEST_BLOCK_SIZE, HEADER)
+    let salt = Cpu.clock() // so that what an earlier test left behind doesn't pass
+    let wrong: u64 = 0
+    for pass: u64 in 0..2 {
+        for block: u64 in 0..TEST_BLOCKS {
+            let number = part * TEST_BLOCKS + block
+            if pass == 0 {
+                for i: u64 in 0..TEST_BLOCK_SIZE / 8 { Cpu.store64(memory + i * 8, salt ^ (number << 32 | i)) }
+                if !write_disk(disk, number * sectors, sectors, memory) { wrong += 1 }
+            } else {
+                let _ = Cpu.fill(memory, 0, TEST_BLOCK_SIZE)
+                if !read_disk(disk, number * sectors, sectors, memory) { wrong += 1; continue }
+                for i: u64 in 0..TEST_BLOCK_SIZE / 8 { if Cpu.load64(memory + i * 8) != salt ^ (number << 32 | i) { wrong += 1; break } }
+            }
+        }
+    }
+    release(memory)
+    let saved = begin_print()
+    put_text("  part ")
+    put_decimal(part + 1)
+    put_text(if wrong == 0 { ": good\n" } else { ": WRONG\n" })
+    end_print(saved)
+}

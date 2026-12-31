@@ -1,0 +1,119 @@
+/// The two kinds of virtio disk. virtio-blk is the simple one: each device is one disk. virtio-scsi
+/// is one device with many disks, which understand SCSI, a set of commands older than PCs.
+namespace bloodos
+
+// In a controller's record.
+const VIRTIO_DISK_QUEUE: u64 = CONTROLLER_REST
+const VIRTIO_DISK_NOTES: u64 = 1024 // what we ask, up to 128 bytes, then what it answers
+const ANSWER_AFTER: u64 = 128
+
+const BLK_FLUSH: u64 = 4
+
+fn start_virtio_blk(device: u64) needs { Cpu, Place } {
+    let setup = start_virtio(device)
+    let controller = new_controller()
+    if setup == 0 || controller == 0 { return }
+    if !start_virtio_queue(device, setup, 0, controller + VIRTIO_DISK_QUEUE) { return }
+    Cpu.store8(setup + VIRTIO_STATUS, WORKING)
+    let details = virtio_place(device, VIRTIO_DETAILS)
+    if details == 0 { return }
+    add_disk(VIRTIO_BLK, controller, 0, Cpu.load32(details) | Cpu.load32(details + 4) << 32, 512)
+}
+
+/// Asks with the kind of request and the sector. The answer is one byte: 0 if it worked.
+fn ask_virtio_blk(controller: u64, what: u64, sector: u64, bytes: u64) -> bool needs { Cpu } {
+    let queue = controller + VIRTIO_DISK_QUEUE
+    let notes = controller + VIRTIO_DISK_NOTES
+    Cpu.store32(notes, if what == FLUSH { BLK_FLUSH } else { what }) // 0 reads and 1 writes, as for us
+    Cpu.store32(notes + 4, 0)
+    Cpu.store64(notes + 8, sector)
+    Cpu.store8(notes + ANSWER_AFTER, 0xff)
+    add_piece(queue, notes, 16, false)
+    if what != FLUSH { add_piece(queue, Cpu.load64(controller + CONTROLLER_BUFFER), bytes, what == READ) }
+    add_piece(queue, notes + ANSWER_AFTER, 1, true)
+    send_request(queue) && Cpu.load8(notes + ANSWER_AFTER) == 0
+}
+
+
+// ---- SCSI ----
+
+const SCSI_REQUESTS: u64 = 2 // the queue for these. The first two are for things we don't use.
+const SCSI_REQUEST_SIZE: u64 = 51
+const SCSI_COMMAND: u64 = 19 // where the command itself starts in a request
+const SCSI_ANSWER_SIZE: u64 = 108
+const SCSI_RESULT: u64 = 10
+const SCSI_DELIVERED: u64 = 11 // 0 if the disk got the request at all
+const SCSI_NO_SUCH_DISK: u64 = 3
+
+const SCSI_IDENTIFY: u64 = 0x12
+const SCSI_SIZE: u64 = 0x9e
+const SCSI_READ: u64 = 0x88
+const SCSI_WRITE: u64 = 0x8a
+const SCSI_FLUSH: u64 = 0x35
+
+fn start_virtio_scsi(device: u64) needs { Cpu, Place } {
+    let setup = start_virtio(device)
+    let controller = new_controller()
+    if setup == 0 || controller == 0 { return }
+    if !start_virtio_queue(device, setup, SCSI_REQUESTS, controller + VIRTIO_DISK_QUEUE) { return }
+    Cpu.store8(setup + VIRTIO_STATUS, WORKING)
+    let details = virtio_place(device, VIRTIO_DETAILS)
+    if details == 0 { return }
+
+    let buffer = Cpu.load64(controller + CONTROLLER_BUFFER)
+    let most = smaller(Cpu.load16(details + 30), 255)
+    for unit: u64 in 0..most + 1 {
+        if !scsi_command(controller, unit, SCSI_IDENTIFY, 0, 0, 36, READ) { continue }
+        if Cpu.load8(buffer) != 0 { continue } // something other than a disk
+        if !scsi_command(controller, unit, SCSI_SIZE, 0, 32, 32, READ) { continue }
+        add_disk(VIRTIO_SCSI, controller, unit, load_backwards(buffer, 8) + 1, load_backwards(buffer + 8, 4))
+    }
+}
+
+/// SCSI puts the highest byte of a number first.
+fn load_backwards(address: u64, size: u64) -> u64 needs { Cpu } {
+    let n: u64 = 0
+    for i: u64 in 0..size { n = n << 8 | Cpu.load8(address + i) }
+    n
+}
+fn store_backwards(address: u64, size: u64, value: u64) needs { Cpu } {
+    for i: u64 in 0..size { Cpu.store8(address + i, value >> ((size - 1 - i) * 8) & 0xff) }
+}
+
+/// Sends a command. `count` is in sectors, or whatever that command counts.
+fn scsi_command(controller: u64, unit: u64, kind: u64, sector: u64, count: u64, bytes: u64, what: u64) -> bool needs { Cpu } {
+    let queue = controller + VIRTIO_DISK_QUEUE
+    let notes = controller + VIRTIO_DISK_NOTES
+    let answer = notes + ANSWER_AFTER
+    // The first command after a reset only gets told that there was a reset, so try again.
+    for i: u64 in 0..3 {
+        let _ = Cpu.fill(notes, 0, ANSWER_AFTER + SCSI_ANSWER_SIZE)
+        Cpu.store8(notes, 1)
+        Cpu.store8(notes + 1, unit)
+        Cpu.store8(notes + 2, 0x40) // the disk's first part, which is usually all of it
+        let command = notes + SCSI_COMMAND
+        Cpu.store8(command, kind)
+        if kind == SCSI_IDENTIFY {
+            Cpu.store8(command + 4, bytes)
+        } else if kind != SCSI_FLUSH {
+            if kind == SCSI_SIZE { Cpu.store8(command + 1, 0x10) }
+            store_backwards(command + 2, 8, sector)
+            store_backwards(command + 10, 4, count)
+        }
+
+        let buffer = Cpu.load64(controller + CONTROLLER_BUFFER)
+        add_piece(queue, notes, SCSI_REQUEST_SIZE, false)
+        if what == WRITE { add_piece(queue, buffer, bytes, false) }
+        add_piece(queue, answer, SCSI_ANSWER_SIZE, true)
+        if what == READ { add_piece(queue, buffer, bytes, true) }
+        if !send_request(queue) { return false }
+        if Cpu.load8(answer + SCSI_DELIVERED) == SCSI_NO_SUCH_DISK { return false }
+        if Cpu.load8(answer + SCSI_DELIVERED) == 0 && Cpu.load8(answer + SCSI_RESULT) == 0 { return true }
+    }
+    false
+}
+
+fn ask_virtio_scsi(controller: u64, unit: u64, what: u64, sector: u64, count: u64, bytes: u64) -> bool needs { Cpu } {
+    let kind = if what == READ { SCSI_READ } else if what == WRITE { SCSI_WRITE } else { SCSI_FLUSH }
+    scsi_command(controller, unit, kind, sector, count, bytes, what)
+}

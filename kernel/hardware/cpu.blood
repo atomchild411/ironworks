@@ -7,9 +7,11 @@ namespace bloodos
 
 extern service Cpu {
     fn load8(address: u64) -> u64 = "cpu_load8"
+    fn load16(address: u64) -> u64 = "cpu_load16"
     fn load32(address: u64) -> u64 = "cpu_load32"
     fn load64(address: u64) -> u64 = "cpu_load64"
     fn store8(address: u64, value: u64) = "cpu_store8"
+    fn store16(address: u64, value: u64) = "cpu_store16"
     fn store32(address: u64, value: u64) = "cpu_store32"
     fn store64(address: u64, value: u64) = "cpu_store64"
     fn finish_writes() = "cpu_finish_writes"
@@ -56,6 +58,8 @@ extern service Place {
     @c_symbol("cpu_keys_lock") fn keys_lock() -> std.ffi.CFn<u64>
     @c_symbol("cpu_machine") fn machine() -> std.ffi.CFn<u64>
     @c_symbol("cpu_screen") fn screen() -> std.ffi.CFn<u64>
+    @c_symbol("cpu_disks") fn disks() -> std.ffi.CFn<u64>
+    @c_symbol("cpu_disks_lock") fn disks_lock() -> std.ffi.CFn<u64>
     @c_symbol("cpu_heap_lock") fn heap_lock() -> std.ffi.CFn<u64>
     @c_symbol("cpu_scheduler_lock") fn scheduler_lock() -> std.ffi.CFn<u64>
     @c_symbol("cpu_first_core") fn first_core() -> std.ffi.CFn<u64>

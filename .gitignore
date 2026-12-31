@@ -1,5 +1,6 @@
 build/
 parallels/
+/disks/
 toolchain/
 .blood/
 .DS_Store

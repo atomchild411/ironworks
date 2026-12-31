@@ -1,0 +1,149 @@
+/// virtio: devices made for virtual machines. They all work the same way, whatever they do.
+///
+/// A device has one or more queues in memory. Each queue has three parts: a table of pieces of
+/// memory, a list we add to when we want something done, and a list the device adds to when it's
+/// done. This uses a queue for one request at a time.
+namespace bloodos
+
+const VIRTIO: u64 = 0x1af4 // the maker, in every virtio device's ID
+
+// A device's PCI settings say where to find each of these.
+const VIRTIO_SETUP: u64 = 1
+const VIRTIO_NOTIFY: u64 = 2
+const VIRTIO_DETAILS: u64 = 4 // what's particular to this kind of device
+
+// In the setup registers.
+const OFFERS_WHICH: u64 = 0
+const OFFERS: u64 = 4
+const ACCEPTS_WHICH: u64 = 8
+const ACCEPTS: u64 = 0xc
+const VIRTIO_STATUS: u64 = 0x14
+const QUEUE_WHICH: u64 = 0x16
+const QUEUE_LENGTH: u64 = 0x18
+const QUEUE_ON: u64 = 0x1c
+const QUEUE_BELL: u64 = 0x1e
+const QUEUE_PIECES: u64 = 0x20
+const QUEUE_ASKED: u64 = 0x28
+const QUEUE_DONE: u64 = 0x30
+
+// The steps of getting to know each other, in VIRTIO_STATUS. Each adds to the ones before.
+const NOTICED: u64 = 3 // we've seen it, and know how to use it
+const AGREED: u64 = 11
+const WORKING: u64 = 15
+
+const MODERN: u64 = 1 // in the second group of features: it follows version 1 of the standard
+
+const VIRTIO_QUEUE_SIZE: u64 = 16
+
+// A queue's record.
+const VQ_PIECES: u64 = 0
+const VQ_ASKED: u64 = 8
+const VQ_DONE: u64 = 16
+const VQ_BELL: u64 = 24
+const VQ_NUMBER: u64 = 32
+const VQ_COUNT: u64 = 40 // requests so far
+const VQ_ADDED: u64 = 48 // pieces in the request we're putting together
+const VQ_RECORD_SIZE: u64 = 56
+
+const PIECE_SIZE: u64 = 16
+const PIECE_HAS_NEXT: u64 = 1
+const PIECE_IS_ANSWER: u64 = 2 // the device writes to it
+
+/// Finds one of the places above. Returns 0 if it isn't there or is out of reach.
+fn virtio_place(device: u64, kind: u64) -> u64 needs { Cpu } {
+    let place = find_virtio_place(device, kind)
+    if place == 0 { return 0 }
+    let start = pci_address(device, Cpu.load8(place + 4))
+    if start == 0 { 0 } else { start + Cpu.load32(place + 8) }
+}
+
+/// The PCI settings hold a chain of extra parts. Kind 9 is for the device's maker to use.
+fn find_virtio_place(device: u64, kind: u64) -> u64 needs { Cpu } {
+    let next = Cpu.load8(device + 0x34)
+    let tries: u64 = 0
+    while next != 0 && tries < 48 {
+        let part = device + (next & 0xfc)
+        if Cpu.load8(part) == 9 && Cpu.load8(part + 3) == kind { return part }
+        next = Cpu.load8(part + 1)
+        tries += 1
+    }
+    0
+}
+
+/// Gets a device ready for its queues. Returns the address of its setup registers, or 0.
+fn start_virtio(device: u64) -> u64 needs { Cpu } {
+    let setup = virtio_place(device, VIRTIO_SETUP)
+    if setup == 0 || virtio_place(device, VIRTIO_NOTIFY) == 0 { return 0 }
+    Cpu.store32(device + PCI_COMMAND, PCI_USE_MEMORY)
+
+    Cpu.store8(setup + VIRTIO_STATUS, 0) // reset
+    let tries: u64 = 0
+    while Cpu.load8(setup + VIRTIO_STATUS) != 0 {
+        if tries == 100 { return 0 }
+        tries += 1
+        sleep_ms(1)
+    }
+    Cpu.store8(setup + VIRTIO_STATUS, NOTICED)
+
+    // Say which extras we'll use: none, beyond following the standard.
+    Cpu.store32(setup + OFFERS_WHICH, 1)
+    if Cpu.load32(setup + OFFERS) & MODERN == 0 { return 0 }
+    Cpu.store32(setup + ACCEPTS_WHICH, 0)
+    Cpu.store32(setup + ACCEPTS, 0)
+    Cpu.store32(setup + ACCEPTS_WHICH, 1)
+    Cpu.store32(setup + ACCEPTS, MODERN)
+    Cpu.store8(setup + VIRTIO_STATUS, AGREED)
+    if Cpu.load8(setup + VIRTIO_STATUS) != AGREED { return 0 }
+    setup
+}
+
+/// Sets up one of a device's queues, with its record at `queue`.
+fn start_virtio_queue(device: u64, setup: u64, number: u64, queue: u64) -> bool needs { Cpu, Place } {
+    Cpu.store16(setup + QUEUE_WHICH, number)
+    if Cpu.load16(setup + QUEUE_LENGTH) < VIRTIO_QUEUE_SIZE { return false }
+    Cpu.store16(setup + QUEUE_LENGTH, VIRTIO_QUEUE_SIZE)
+
+    let memory = shared_memory(PAGE_SIZE)
+    if memory == 0 { return false }
+    Cpu.store64(queue + VQ_PIECES, memory)
+    Cpu.store64(queue + VQ_ASKED, memory + 1024)
+    Cpu.store64(queue + VQ_DONE, memory + 2048)
+    Cpu.store64(queue + VQ_NUMBER, number)
+    let bell_size = Cpu.load32(find_virtio_place(device, VIRTIO_NOTIFY) + 16)
+    Cpu.store64(queue + VQ_BELL, virtio_place(device, VIRTIO_NOTIFY) + Cpu.load16(setup + QUEUE_BELL) * bell_size)
+    Cpu.store16(memory + 1024, 1) // we'll look for answers ourselves, so don't interrupt
+
+    write_address(setup + QUEUE_PIECES, memory)
+    write_address(setup + QUEUE_ASKED, memory + 1024)
+    write_address(setup + QUEUE_DONE, memory + 2048)
+    Cpu.store16(setup + QUEUE_ON, 1)
+    true
+}
+
+/// Adds a piece of memory to the request we're putting together. Answers go last.
+fn add_piece(queue: u64, address: u64, size: u64, is_answer: bool) needs { Cpu } {
+    let number = Cpu.load64(queue + VQ_ADDED)
+    let pieces = Cpu.load64(queue + VQ_PIECES)
+    let at = pieces + number * PIECE_SIZE
+    if number > 0 { Cpu.store16(at - 4, Cpu.load16(at - 4) | PIECE_HAS_NEXT) }
+    Cpu.store64(at, address)
+    Cpu.store32(at + 8, size)
+    Cpu.store16(at + 12, if is_answer { PIECE_IS_ANSWER } else { 0 })
+    Cpu.store16(at + 14, number + 1)
+    Cpu.store64(queue + VQ_ADDED, number + 1)
+}
+
+/// Sends the request, and waits until it's done.
+fn send_request(queue: u64) -> bool needs { Cpu } {
+    let count = Cpu.load64(queue + VQ_COUNT)
+    let asked = Cpu.load64(queue + VQ_ASKED)
+    let after = (count + 1) & 0xffff // the counts are 16 bits, and start again from 0
+    Cpu.store64(queue + VQ_COUNT, count + 1)
+    Cpu.store64(queue + VQ_ADDED, 0)
+    Cpu.store16(asked + 4 + count % VIRTIO_QUEUE_SIZE * 2, 0) // it starts at the first piece
+    Cpu.finish_writes()
+    Cpu.store16(asked + 2, after)
+    Cpu.finish_writes()
+    Cpu.store16(Cpu.load64(queue + VQ_BELL), Cpu.load64(queue + VQ_NUMBER))
+    wait_for_answer(Cpu.load64(queue + VQ_DONE) + 2, 0xffff, after)
+}

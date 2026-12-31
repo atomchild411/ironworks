@@ -2,7 +2,8 @@
 
 A tiny kernel in Blood and assembly, with no C, that boots on a 64-bit ARM virtual machine with no operating system.
 
-    ./run.sh            # in QEMU
+    ./run.sh            # in QEMU, in this terminal
+    ./run.sh window     # in QEMU, in a window with a keyboard, mouse and disks
     ./parallels.sh      # in Parallels Desktop
     CORES=1 ./run.sh    # 1 to 8 CPU cores; the default is 4 (works for both)
 
@@ -16,12 +17,17 @@ quit. Backspace works, Ctrl-U clears the line, and the up arrow brings back the 
 | **`kernel/shell/`** | **The command prompt** |
 | `shell.blood` | Reads what you type and runs commands |
 | `demo.blood` | The `demo` command |
+| `disk_commands.blood` | The commands for disks |
 | **`kernel/hardware/`** | **Devices and the CPU** |
 | `machine.blood` | Finds out what hardware there is |
 | `console.blood` | Prints to the serial port and the screen |
 | `screen.blood`, `font.blood` | Draws text on the screen |
 | `interrupts.blood` | The interrupt controller, versions 2 and 3 |
 | `keyboard.blood` | Receives what you type, from the serial port or a USB keyboard |
+| `virtio.blood` | What all virtio devices have in common |
+| `disks/disks.blood` | Finds disks, and reads and writes them |
+| `disks/nvme.blood` | NVMe disks |
+| `disks/virtio_disks.blood` | virtio-blk and virtio-scsi disks |
 | `pci.blood` | Finds devices that are plugged into the machine |
 | `usb/controller.blood` | The USB controller: queues of commands and events |
 | `usb/devices.blood` | Notices USB devices being plugged in and out, and sets them up |
@@ -81,6 +87,16 @@ The virtual machine's files are in `parallels/`. To remove it: `prlctl delete Bl
 Parallels starts BloodOS through UEFI firmware, which loads `EFI/BOOT/BOOTAA64.EFI` from the disk.
 The firmware's ACPI tables then say where the serial port and other hardware are.
 
+## Disks
+
+`disks` lists them. `write 0 100 hello` puts text in sector 100 of disk 0, `read 0 100` shows it, and
+`testdisk 0` tests the disk, wiping its first 4 MB. BloodOS won't write to a disk with partitions,
+such as the one it starts from. There are no files yet, only numbered sectors.
+
+In Parallels the disk is an NVMe one, in `parallels/data.hdd`. In a QEMU window there are a virtio-blk
+and a virtio-scsi one, in `disks/`. They keep what's on them. `./run.sh` on its own has no disks,
+because without UEFI firmware nothing gives PCI devices their addresses.
+
 ## Threads
 
 `start_thread` runs any `@export` function that takes one number, and `wait_for_thread` waits for it
@@ -98,8 +114,8 @@ heap, the scheduler and the console) has a lock. The rules are in `kernel/hardwa
 
 - Wait for every thread you start, once. Until then its memory can't be used again.
 - The functions marked `signal_safe` have no crash recovery: a failed check in one stops the machine with a CPU fault.
-- No files, and no way to stop a command early.
+- No files, only disk sectors, and no way to stop a command early.
 - Only tested in QEMU's `virt` machine and in Parallels Desktop 27 on Apple Silicon, not on a real board.
-- USB works only when started through UEFI, so not with `./run.sh`, and not for devices behind a hub. Keyboards are treated as US ones.
+- USB works only when started through UEFI, so not with plain `./run.sh`, and not for devices behind a hub. Keyboards are treated as US ones.
 - It uses at most 256 MB of memory, however much the machine has.
 - Blood doesn't support bare metal, so a new Blood version may need new stand-ins in `kernel/runtime/system.blood`.

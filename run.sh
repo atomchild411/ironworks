@@ -1,6 +1,8 @@
 #!/bin/bash
-# Builds BloodOS and boots it in QEMU. Use `./run.sh build` to build only, or
-# `./run.sh debug` to build with debug info and wait for a debugger on port 12399.
+# Builds BloodOS and boots it in QEMU, in this terminal. Use
+#   ./run.sh window   for a window with a keyboard, mouse and disks, started by UEFI firmware
+#   ./run.sh build    to build only
+#   ./run.sh debug    to build with debug info and wait for a debugger on port 12399
 # See parallels.sh for running it in Parallels.
 # Set CORES=1 (up to 8) to change how many CPU cores it has.
 # Set BLOOD=/path/to/blood or LLVM_BIN=/path/to/llvm/bin to override the tools.
@@ -8,9 +10,9 @@ set -euo pipefail
 cd "$(dirname "$0")"
 MODE=${1:-run}
 case $MODE in
-  run|build) OUT=build; BLOODFLAGS=() ;;
+  run|build|window) OUT=build; BLOODFLAGS=() ;;
   debug) OUT=build/debug; BLOODFLAGS=(--dev --symbols) ;;
-  *) echo "usage: run.sh [build|debug]" >&2; exit 2 ;;
+  *) echo "usage: run.sh [window|build|debug]" >&2; exit 2 ;;
 esac
 mkdir -p $OUT
 BLOOD=${BLOOD:-$PWD/toolchain/blood}
@@ -43,6 +45,20 @@ mkdir -p $OUT/disk/EFI/BOOT
   -out:$OUT/disk/EFI/BOOT/BOOTAA64.EFI $OUT/uefi.o
 echo "built $OUT/bloodos.elf"
 [ $MODE = build ] && exit 0
+if [ $MODE = window ]; then
+  FIRMWARE=${FIRMWARE:-$(dirname "$(dirname "$(command -v "$QEMU")")")/share/qemu/edk2-aarch64-code.fd}
+  [ -f "$FIRMWARE" ] || { echo "BloodOS needs QEMU's UEFI firmware, which isn't at $FIRMWARE" >&2; exit 1; }
+  # Two disks to use, which keep what's on them. BloodOS itself starts from a third, made from build/disk.
+  mkdir -p disks
+  for d in blk scsi; do [ -f disks/$d.img ] || dd if=/dev/zero of=disks/$d.img bs=1 count=0 seek=64m 2>/dev/null; done
+  # highmem=off puts every device where BloodOS can reach it.
+  exec "$QEMU" -M virt,gic-version=3,highmem=off -cpu max -smp ${CORES:-4} -m 512M -bios "$FIRMWARE" -no-reboot \
+    -monitor none -serial stdio -device ramfb -device qemu-xhci -device usb-kbd -device usb-tablet \
+    -drive if=none,id=boot,format=raw,file=fat:rw:$OUT/disk -device virtio-blk-pci,drive=boot,bootindex=0 \
+    -drive if=none,id=blk,format=raw,file=disks/blk.img -device virtio-blk-pci,drive=blk \
+    -drive if=none,id=scsi,format=raw,file=disks/scsi.img -device virtio-scsi-pci -device scsi-hd,drive=scsi \
+    ${QEMU_EXTRA:-}
+fi
 EXTRA=()
 if [ $MODE = debug ]; then
   EXTRA=(-S -gdb tcp:127.0.0.1:12399)
