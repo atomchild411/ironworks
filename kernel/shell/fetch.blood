@@ -1,4 +1,4 @@
-/// The `fetch` command: gets a page from a web server, with HTTP.
+/// The `fetch` command: gets a page from a web server, with HTTP, and shows it or saves it in a file.
 namespace bloodos
 
 const WEB_PORT: u64 = 80
@@ -41,13 +41,29 @@ fn starts_with(line: Vec<u64>, at: u64, word: str) -> bool {
 fn push_text(mut data: Vec<u8>, text: str) { for i: u64 in 0..text.len() { data.push(text.byte(i)) } }
 fn push_keys(mut data: Vec<u8>, keys: Vec<u64>) { for k in keys { data.push((k & 0x7f).to_u8()) } }
 
-fn fetch_command(card: u64, line: Vec<u64>, from: u64) needs { Cpu, Place } {
+fn fetch_command(card: u64, whole: Vec<u64>, from: u64) needs { Cpu, Place } {
+    // What comes after > is the name of a file.
+    let line: Vec<u64> = []
+    let file: Vec<u8> = []
+    let saving = false
+    for i: u64 in 0..whole.len() {
+        if whole[i] == 62 {
+            saving = true
+            let at = i + 1
+            file = next_word(whole, mut at)
+            break
+        }
+        line.push(whole[i])
+    }
+    if saving && file.len() == 0 { print("Say which file to save it in, such as: fetch example.com > page.html\n"); return }
     let web = read_web_address(line, from)
     if web.problem.len() > 0 { print(web.problem); return }
     let to = find_host(card, web.host)
     if to == 0 { return }
 
     let start = Cpu.clock()
+    let page: Vec<u8> = []
+    let complete = false
     let c = connect(card, to, web.port)
     if c.trouble is Trouble.None {
         let request: Vec<u8> = []
@@ -60,7 +76,7 @@ fn fetch_command(card: u64, line: Vec<u64>, from: u64) needs { Cpu, Place } {
             push_digits(mut request, web.port)
         }
         push_text(mut request, "\r\nUser-Agent: BloodOS\r\nAccept: */*\r\nConnection: close\r\n\r\n")
-        if send_data(mut c, request) { show_page(mut c, start) }
+        if send_data(mut c, request) { complete = show_page(mut c, start, saving, mut page) }
     }
     let trouble = c.trouble
     hang_up(mut c)
@@ -71,6 +87,10 @@ fn fetch_command(card: u64, line: Vec<u64>, from: u64) needs { Cpu, Place } {
         Trouble.CutOff => { print("The server cut the connection off.\n") }
         Trouble.Stopped => { let _ = read_key(); print("Stopped.\n") }
     }
+    if !saving { return }
+    if !complete { print("Not saved, because that isn't the whole page.\n"); return }
+    let problem = save_file(file, page)
+    print(if problem.len() > 0 { problem } else { "Saved.\n" })
 }
 
 fn push_digits(mut data: Vec<u8>, n: u64) {
@@ -78,8 +98,9 @@ fn push_digits(mut data: Vec<u8>, n: u64) {
     data.push((48 + n % 10).to_u8())
 }
 
-/// Shows the start of the page as it arrives, and counts the rest.
-fn show_page(mut c: Connection, start: u64) needs { Cpu, Place } {
+/// Shows the start of the page as it arrives, and counts the rest. Or if `saving`, puts it in `page`.
+/// Returns whether we got all of what we asked for.
+fn show_page(mut c: Connection, start: u64, saving: bool, mut page: Vec<u8>) -> bool needs { Cpu, Place } {
     let header: Vec<u8> = []
     let in_header = true
     let expected: u64 = NOT_SAID
@@ -100,11 +121,14 @@ fn show_page(mut c: Connection, start: u64) needs { Cpu, Place } {
                 show_header(header)
             } else if header.len() > LONGEST_HEADER {
                 print("That isn't a web server, or it's a very talkative one.\n")
-                return
+                return false
             }
         }
         let shown = smaller(data.len() - at, MOST_SHOWN - smaller(size, MOST_SHOWN))
-        if shown > 0 {
+        if saving {
+            if page.len() + data.len() > LARGEST_FILE { print("That's too big for one file.\n"); return false }
+            for i: u64 in at..data.len() { page.push(data[i]) }
+        } else if shown > 0 {
             let saved = begin_print()
             for i: u64 in at..at + shown { last = put_page_byte(data[i].to_u64(), last) }
             end_print(saved)
@@ -119,9 +143,9 @@ fn show_page(mut c: Connection, start: u64) needs { Cpu, Place } {
     if in_header {
         if c.trouble is Trouble.None { put_text("The server hung up without a proper answer.\n") }
         end_print(saved)
-        return
+        return false
     }
-    if size > MOST_SHOWN {
+    if size > MOST_SHOWN && !saving {
         put_text("... and ")
         put_decimal(size - MOST_SHOWN)
         put_text(" more bytes\n")
@@ -139,6 +163,9 @@ fn show_page(mut c: Connection, start: u64) needs { Cpu, Place } {
     for i: u64 in 0..8 { put_byte(hex_digit((crc ^ 0xffffffff) >> ((7 - i) * 4) & 15)) }
     put_text("\n")
     end_print(saved)
+    // Without a size, the end of the connection is the end of the page.
+    let is_whole = if expected == NOT_SAID { c.has_ended && c.trouble is Trouble.None } else { size >= expected }
+    is_whole && header.len() > 12 && header[9] == 50 && header[10] == 48 && header[11] == 48 // 200 means it's what we asked for
 }
 
 const NOT_SAID: u64 = 0xffffffffffffffff

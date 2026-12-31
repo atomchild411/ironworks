@@ -20,12 +20,14 @@ extern service Command {
     @c_symbol("blood_show_sort") fn sort() -> std.ffi.CFn<u64>
     @c_symbol("blood_cube") fn cube() -> std.ffi.CFn<u64>
     @c_symbol("blood_network_command") fn network() -> std.ffi.CFn<u64>
+    @c_symbol("blood_file_command") fn files() -> std.ffi.CFn<u64>
     @c_symbol("blood_oops") fn crash() -> std.ffi.CFn<u64>
 }
 
 @export("blood_shell")
 pub fn blood_shell(_unused: u64) needs { Cpu, Place, Command, DiskCommand } {
-    end_turn(testing_disks()) // in case an earlier prompt here crashed
+    end_turn(testing_disks()) // these two are in case an earlier prompt here crashed
+    clean_up_files()
     let last: Vec<u64> = []
     while !is_closing() {
         print("blood> ")
@@ -113,6 +115,20 @@ fn run_command(line: Vec<u64>) needs { Cpu, Place, Command, DiskCommand } {
             run_thread_and_wait(Command.cube(), 0)
             give_back_screen(DRAWN_BY_PROGRAM) // in case it crashed
         } else { print("This machine has no 3D graphics card that BloodOS can use.\n") }
+    } else if is_word(line, start, end, "files") {
+        run_file_command(COMMAND_FILES, line, end)
+    } else if is_word(line, start, end, "show") {
+        run_file_command(COMMAND_SHOW, line, end)
+    } else if is_word(line, start, end, "save") {
+        run_file_command(COMMAND_SAVE, line, end)
+    } else if is_word(line, start, end, "add") {
+        run_file_command(COMMAND_ADD, line, end)
+    } else if is_word(line, start, end, "delete") {
+        run_file_command(COMMAND_DELETE, line, end)
+    } else if is_word(line, start, end, "folder") {
+        run_file_command(COMMAND_FOLDER, line, end)
+    } else if is_word(line, start, end, "format") {
+        run_file_command(COMMAND_FORMAT, line, end)
     } else if is_word(line, start, end, "disks") {
         show_disks()
     } else if is_word(line, start, end, "read") {
@@ -153,6 +169,13 @@ fn help() needs { Cpu, Place } {
     print("  cube      spin a cube in 3D. Any key stops it\n")
     print("  threads   list the threads\n")
     print("  devices   show what is plugged in\n")
+    print("  files     list the files. Add a folder's name to see inside it\n")
+    print("  show F    show what's in file F\n")
+    print("  save F TEXT  put some text in file F, replacing what's there\n")
+    print("  add F TEXT  add a line to file F\n")
+    print("  folder F  make a folder. A file in it is called F/notes.txt\n")
+    print("  delete F  delete a file, or an empty folder\n")
+    print("  format D  make disk D ready for files\n")
     print("  disks     list the disks\n")
     print("  read D S  show sector S of disk D\n")
     print("  write D S TEXT  replace sector S of disk D with some text\n")
@@ -160,7 +183,7 @@ fn help() needs { Cpu, Place } {
     print("  network   show the network address\n")
     print("  ping A    check that address or name A answers\n")
     print("  lookup N  find the address that belongs to name N\n")
-    print("  fetch W   get the page at web address W. Any key stops it\n")
+    print("  fetch W   get the page at web address W. Add > F to save it in a file\n")
     print("  memory    show how much memory is used\n")
     print("  uptime    show how long BloodOS has been running\n")
     print("  crash     crash a thread on purpose\n")
@@ -178,6 +201,24 @@ fn run_thread_and_wait(function: std.ffi.CFn<u64>, argument: u64) needs { Cpu, P
     let thread = start_thread(function, argument)
     if thread == 0 { print("Not enough memory for another thread.\n") }
     wait_for_thread(thread)
+}
+
+/// Runs a command that needs the rest of the line. A thread takes one number, so give it the place in
+/// memory where the rest is: a number that says which command, then the line.
+fn run_with_line(function: std.ffi.CFn<u64>, command: u64, line: Vec<u64>, from: u64) needs { Cpu, Place } {
+    let memory = allocate(PAGE_SIZE, HEADER)
+    if memory == 0 { print("Not enough memory.\n"); return }
+    Cpu.store64(memory, command)
+    Cpu.store64(memory + 8, line.len() - from)
+    for i: u64 in from..line.len() { Cpu.store8(memory + 16 + i - from, line[i]) }
+    run_thread_and_wait(function, memory)
+    release(memory)
+}
+
+fn passed_line(memory: u64) -> Vec<u64> needs { Cpu } {
+    let line: Vec<u64> = []
+    for i: u64 in 0..Cpu.load64(memory + 8) { line.push(Cpu.load8(memory + 16 + i)) }
+    line
 }
 
 /// Runs a command that needs a number from 1 to a million, written after its name.

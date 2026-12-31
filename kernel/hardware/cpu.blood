@@ -59,6 +59,7 @@ extern service Place {
     @c_symbol("cpu_machine") fn machine() -> std.ffi.CFn<u64>
     @c_symbol("cpu_screen") fn screen() -> std.ffi.CFn<u64>
     @c_symbol("cpu_disks") fn disks() -> std.ffi.CFn<u64>
+    @c_symbol("cpu_files") fn files() -> std.ffi.CFn<u64>
     @c_symbol("cpu_disks_lock") fn disks_lock() -> std.ffi.CFn<u64>
     @c_symbol("cpu_heap_lock") fn heap_lock() -> std.ffi.CFn<u64>
     @c_symbol("cpu_scheduler_lock") fn scheduler_lock() -> std.ffi.CFn<u64>

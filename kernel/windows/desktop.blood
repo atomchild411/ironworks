@@ -92,7 +92,7 @@ fn place_window(t: u64) needs { Cpu, Place } {
     Cpu.store64(t + T_X, 30 + step)
     Cpu.store64(t + T_Y, PANEL_HEIGHT + 20 + step)
     Cpu.store64(t + T_COLUMNS, smaller(72, less(machine(SCREEN_WIDTH), 60) / CELL_WIDTH))
-    Cpu.store64(t + T_ROWS, smaller(24, less(machine(SCREEN_HEIGHT), 120) / CELL_HEIGHT))
+    Cpu.store64(t + T_ROWS, smaller(28, less(machine(SCREEN_HEIGHT), 120) / CELL_HEIGHT))
     Cpu.store64(t + T_ZOOMED, 0)
 }
 

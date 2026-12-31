@@ -1,4 +1,4 @@
-/// The commands for disks. There's no file system yet, so these work with numbered sectors.
+/// The commands for disks. These work with numbered sectors. See file_commands.blood for files.
 namespace bloodos
 
 const TEST_THREADS: u64 = 4
@@ -47,7 +47,7 @@ fn is_good_sector(disk: u64, sector: u64) -> bool needs { Cpu, Place } {
 
 fn is_safe_to_write(disk: u64) -> bool needs { Cpu, Place } {
     if !has_partitions(disk) { return true }
-    print("That disk has partitions, so something else uses it. BloodOS won't write to it.\n")
+    print("That disk has files or partitions, so writing straight to it would damage them.\n")
     false
 }
 

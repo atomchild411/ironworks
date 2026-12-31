@@ -299,6 +299,10 @@ cpu_keys_lock:      .skip 64
 cpu_disks:          .skip 64 + 8 * 64
 cpu_disks_lock:     .skip 64
 
+// The disk with files. kernel/files/fat32.blood says what's in it.
+.global cpu_files
+cpu_files:          .skip 128
+
 // The desktop, then the terminals. See desktop.blood and terminal.blood in kernel/windows.
 .global cpu_screen
 cpu_screen:         .skip 256 + 6 * 12800

@@ -80,26 +80,19 @@ const COMMAND_LOOKUP: u64 = 2
 const COMMAND_FETCH: u64 = 3
 
 /// These read what strangers send, so they run as a thread: if one crashes, the prompt carries on.
-/// A thread takes one number, so give it the place in memory where the rest is.
 fn run_network_command(command: u64, line: Vec<u64>, from: u64) needs { Cpu, Place, Command } {
     let card = machine(NETWORK)
     if card == 0 || Cpu.load64(card + NET_ADDRESS) == 0 { print("BloodOS has no network address yet. Type network to see why.\n"); return }
-    let memory = shared_memory(PAGE_SIZE)
-    if memory == 0 { print("Not enough memory.\n"); return }
-    Cpu.store64(memory, command)
-    Cpu.store64(memory + 8, line.len() - from)
-    for i: u64 in from..line.len() { Cpu.store8(memory + 16 + i - from, line[i]) }
-    run_thread_and_wait(Command.network(), memory)
+    run_with_line(Command.network(), command, line, from)
     close_our_inboxes(card) // these are in case it crashed
     end_turn(card + NET_ASKING)
     end_turn(card + NET_PINGING)
-    release(memory)
+    clean_up_files()
 }
 
 @export("blood_network_command")
 pub fn blood_network_command(memory: u64) needs { Cpu, Place } {
-    let line: Vec<u64> = []
-    for i: u64 in 0..Cpu.load64(memory + 8) { line.push(Cpu.load8(memory + 16 + i)) }
+    let line = passed_line(memory)
     let card = machine(NETWORK)
     let command = Cpu.load64(memory)
     if command == COMMAND_FETCH { fetch_command(card, line, 0); return }

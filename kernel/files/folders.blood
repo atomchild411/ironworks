@@ -1,0 +1,266 @@
+/// Folders: lists of entries, 32 bytes each, that say what each file is called and where it starts.
+///
+/// An entry only has room for a name like README.TXT, in capitals. Other names have extra entries in
+/// front, with 13 letters each, last part first. A folder ends at an entry that starts with 0.
+namespace bloodos
+
+const ENTRY_SIZE: u64 = 32
+const IS_READ_ONLY: u64 = 1
+const IS_DISK_NAME: u64 = 8
+const IS_FOLDER: u64 = 16
+const IS_NAME_PART: u64 = 15
+const DELETED: u64 = 0xe5
+const LETTERS_PER_PART: u64 = 13
+const LONGEST_FILE_NAME: u64 = 100
+const LARGEST_FOLDER: u64 = 0x200000 // FAT32's own limit
+const NO_DATE: u64 = 0x5c21 // 1 January 2026: BloodOS doesn't know the date
+
+/// One file or folder.
+struct Entry {
+    name: Vec<u8>,
+    short: Vec<u8>, // the 11 letters in the entry itself
+    first: u64, // where its entries start in the folder's data, and where the last one is
+    at: u64,
+    cluster: u64, // 0 if it's empty
+    size: u64,
+    kind: u64,
+}
+
+struct Folder { chain: Vec<u64>, data: Vec<u8>, entries: Vec<Entry>, good: bool }
+
+fn read_folder(cluster: u64) -> Folder needs { Cpu, Place } {
+    let folder = Folder { chain: chain_from(cluster, LARGEST_FOLDER / cluster_size()), data: [], entries: [], good: false }
+    if folder.chain.len() == 0 || !read_chain(folder.chain, mut folder.data) { return folder }
+    folder.entries = read_entries(folder.data)
+    folder.good = true
+    folder
+}
+
+fn read_entries(data: Vec<u8>) -> Vec<Entry> {
+    let entries: Vec<Entry> = []
+    let parts: Vec<u8> = [] // the name so far, from the extra entries, and what we expect of the next one
+    let expected: u64 = 0
+    let sum: u64 = 0
+    let first: u64 = 0
+    let at: u64 = 0
+    while at + ENTRY_SIZE <= data.len() {
+        let start = data[at].to_u64()
+        let kind = data[at + 11].to_u64()
+        if start == 0 { break }
+        if start == DELETED { parts = []; expected = 0; at += ENTRY_SIZE; continue }
+        if kind & 63 == IS_NAME_PART {
+            let number = start & 31
+            if start & 64 != 0 { parts = []; expected = number; sum = data[at + 13].to_u64(); first = at }
+            if number == 0 || number != expected || data[at + 13].to_u64() != sum { parts = []; expected = 0 } else {
+                let longer = name_part(data, at)
+                for b in parts { longer.push(b) }
+                parts = longer
+                expected -= 1
+                if expected == 0 { expected = 100 } // complete
+            }
+            at += ENTRY_SIZE
+            continue
+        }
+        let short: Vec<u8> = []
+        for i: u64 in 0..11 { short.push(data[at + i]) }
+        let has_name = expected == 100 && parts.len() > 0 && short_sum(short) == sum
+        if kind & IS_DISK_NAME == 0 {
+            entries.push(Entry {
+                name: if has_name { parts.clone() } else { plain_name(short, data[at + 12].to_u64()) },
+                short: short, first: if has_name { first } else { at }, at: at,
+                cluster: little(data, at + 20, 2) << 16 | little(data, at + 26, 2), size: little(data, at + 28, 4), kind: kind,
+            })
+        }
+        parts = []
+        expected = 0
+        at += ENTRY_SIZE
+    }
+    entries
+}
+
+/// Where letter `i` of 13 is in an extra entry.
+fn letter_place(i: u64) -> u64 { if i < 5 { 1 + i * 2 } else if i < 11 { 14 + (i - 5) * 2 } else { 28 + (i - 11) * 2 } }
+
+fn name_part(data: Vec<u8>, at: u64) -> Vec<u8> {
+    let part: Vec<u8> = []
+    for i: u64 in 0..LETTERS_PER_PART {
+        let letter = little(data, at + letter_place(i), 2)
+        if letter == 0 || letter == 0xffff { break }
+        part.push(if letter >= 32 && letter < 127 { letter.to_u8() } else { 63 }) // ? for letters we can't show
+    }
+    part
+}
+
+/// README  TXT as README.TXT. Two bits say whether each half is really in small letters.
+fn plain_name(short: Vec<u8>, small: u64) -> Vec<u8> {
+    let name: Vec<u8> = []
+    for i: u64 in 0..11 {
+        let letter = short[i].to_u64()
+        if letter == 32 { continue }
+        if i >= 8 && (name.len() == 0 || i == 8 || short[8] == 32) { if i == 8 { name.push(46) } }
+        let is_small = small & (if i < 8 { 8 } else { 16 }) != 0
+        name.push(if is_small { lower_case(letter).to_u8() } else if letter >= 32 && letter < 127 { letter.to_u8() } else { 63 })
+    }
+    name
+}
+
+/// Ties the extra entries to the real one.
+fn short_sum(short: Vec<u8>) -> u64 {
+    let sum: u64 = 0
+    for b in short { sum = ((sum & 1) << 7 | sum >> 1) + b.to_u64() & 0xff }
+    sum
+}
+
+/// Capitals don't matter.
+fn is_same_name(a: Vec<u8>, b: Vec<u8>) -> bool {
+    if a.len() != b.len() { return false }
+    for i: u64 in 0..a.len() { if lower_case(a[i].to_u64()) != lower_case(b[i].to_u64()) { return false } }
+    true
+}
+
+const NOT_FOUND: u64 = 0xffffffff
+
+/// Which of a folder's entries has a name. The short form counts too.
+fn find_entry(folder: Folder, name: Vec<u8>) -> u64 {
+    for i: u64 in 0..folder.entries.len() {
+        if is_same_name(folder.entries[i].name, name) || is_same_name(plain_name(folder.entries[i].short, 0), name) { return i }
+    }
+    NOT_FOUND
+}
+
+fn is_good_name(name: Vec<u8>) -> bool {
+    if name.len() == 0 || name.len() > LONGEST_FILE_NAME || name[name.len() - 1] == 46 { return false }
+    for b in name {
+        let c = b.to_u64()
+        // Not control codes, or any of " * / : < > ? \ |
+        if c <= 32 || c >= 127 || c == 34 || c == 42 || c == 47 || c == 58 || c == 60 || c == 62 || c == 63 || c == 92 || c == 124 { return false }
+    }
+    true
+}
+
+fn upper_case(letter: u64) -> u64 { if letter >= 97 && letter <= 122 { letter - 32 } else { letter } }
+fn is_plain(c: u64) -> bool { c >= 65 && c <= 90 || c >= 48 && c <= 57 || c == 45 || c == 95 } // A to Z, digits, - and _
+
+/// The 11 letters for a new entry. If the name doesn't fit in them, they get a number, as in LONGNA~1.TXT,
+/// that makes them different from all others in the folder.
+fn short_name(folder: Folder, name: Vec<u8>) -> Vec<u8> {
+    let dot = name.len()
+    for i: u64 in 1..name.len() { if name[i] == 46 { dot = i } }
+    let base: Vec<u8> = []
+    let ending: Vec<u8> = []
+    for i: u64 in 0..name.len() {
+        let c = upper_case(name[i].to_u64())
+        if !is_plain(c) { continue }
+        if i < dot { if base.len() < 8 { base.push(c.to_u8()) } } else if ending.len() < 3 { ending.push(c.to_u8()) }
+    }
+    if base.len() == 0 { base.push(95) }
+    let tries: u64 = 0
+    while true {
+        let short: Vec<u8> = []
+        let number: Vec<u8> = []
+        if tries > 0 { number.push(126); push_digits(mut number, tries) } // ~
+        let kept = smaller(base.len(), 8 - number.len())
+        for i: u64 in 0..kept { short.push(base[i]) }
+        for b in number { short.push(b) }
+        while short.len() < 8 { short.push(32) }
+        for b in ending { short.push(b) }
+        while short.len() < 11 { short.push(32) }
+        // Without a number, it has to be exactly the name.
+        let taken = tries == 0 && !same_bytes(plain_name(short, 0), name)
+        for entry in folder.entries { if same_bytes(entry.short, short) { taken = true; break } }
+        if !taken { return short }
+        tries += 1
+        if tries > 999999 { break } // a folder can't hold this many
+    }
+    []
+}
+
+/// Writes the sectors of a folder that hold bytes `from` to `to` of its data, one after another. A new
+/// entry's name may be in the sector before it, so that goes first. When deleting, go `backwards`, so
+/// that the entry goes before its name does.
+fn save_folder(folder: Folder, from: u64, to: u64, backwards: bool) -> bool needs { Cpu, Place } {
+    let size = fact(FILES_SECTOR_SIZE)
+    let first = from / size
+    let count = (to - 1) / size + 1 - first
+    for i: u64 in 0..count {
+        let sector = if backwards { first + count - 1 - i } else { first + i }
+        let cluster = folder.chain[sector / fact(FILES_CLUSTER_SECTORS)]
+        let place = sector_of(cluster) + sector % fact(FILES_CLUSTER_SECTORS)
+        if !write_sectors(fact(FILES_DISK), place, 1, folder.data, sector * size) || !settle(fact(FILES_DISK)) { return false }
+    }
+    true
+}
+
+/// Points an entry at other data.
+fn set_entry_data(mut data: Vec<u8>, at: u64, cluster: u64, size: u64) {
+    set_little(mut data, at + 20, 2, cluster >> 16)
+    set_little(mut data, at + 26, 2, cluster & 0xffff)
+    set_little(mut data, at + 28, 4, size)
+    set_little(mut data, at + 22, 2, 0)
+    set_little(mut data, at + 24, 2, NO_DATE)
+}
+
+/// Adds a file or folder. Returns whether it worked. If not, there's no room, or the disk failed.
+fn add_file_entry(mut folder: Folder, name: Vec<u8>, kind: u64, cluster: u64, size: u64) -> bool needs { Cpu, Place } {
+    let short = short_name(folder, name)
+    if short.len() == 0 { return false }
+    let parts: u64 = if same_bytes(plain_name(short, 0), name) { 0 } else { (name.len() + LETTERS_PER_PART - 1) / LETTERS_PER_PART }
+    let needed = (parts + 1) * ENTRY_SIZE
+
+    // Find enough unused entries in a row. After the end, all are unused.
+    let from: u64 = 0
+    let at: u64 = 0
+    let ended = false
+    while at < folder.data.len() && at - from < needed {
+        if folder.data[at] == 0 { ended = true }
+        at += ENTRY_SIZE
+        if !ended && folder.data[at - ENTRY_SIZE].to_u64() != DELETED { from = at }
+    }
+    if at - from < needed {
+        // Make the folder longer. The new clusters are empty on the disk before they're part of it.
+        let more = new_chain((needed - (at - from) + cluster_size() - 1) / cluster_size())
+        if more.len() == 0 || folder.data.len() + more.len() * cluster_size() > LARGEST_FOLDER { free_chain(more); return false }
+        if !write_chain(more, []) || !save_fat() { return false }
+        set_next_cluster(folder.chain[folder.chain.len() - 1], more[0])
+        if !save_fat() { return false }
+        for c in more { folder.chain.push(c) }
+        for i: u64 in 0..more.len() * cluster_size() { folder.data.push(0) }
+    }
+
+    let sum = short_sum(short)
+    for i: u64 in from..from + needed { folder.data[i] = 0 }
+    for i: u64 in 0..parts {
+        let number = parts - i
+        let entry = from + i * ENTRY_SIZE
+        folder.data[entry] = (number | if i == 0 { 64 } else { 0 }).to_u8()
+        folder.data[entry + 11] = IS_NAME_PART.to_u8()
+        folder.data[entry + 13] = sum.to_u8()
+        for k: u64 in 0..LETTERS_PER_PART {
+            let letter = (number - 1) * LETTERS_PER_PART + k
+            let value: u64 = if letter < name.len() { name[letter].to_u64() } else if letter == name.len() { 0 } else { 0xffff }
+            set_little(mut folder.data, entry + letter_place(k), 2, value)
+        }
+    }
+    let last = from + parts * ENTRY_SIZE
+    for i: u64 in 0..11 { folder.data[last + i] = short[i] }
+    folder.data[last + 11] = kind.to_u8()
+    set_little(mut folder.data, last + 16, 2, NO_DATE)
+    set_little(mut folder.data, last + 18, 2, NO_DATE)
+    set_entry_data(mut folder.data, last, cluster, size)
+
+    // If this used up the end, make sure there's still one after it, and not something left over.
+    let to = from + needed
+    if ended && to < folder.data.len() {
+        for i: u64 in to..to + ENTRY_SIZE { folder.data[i] = 0 }
+        to += ENTRY_SIZE
+    }
+    save_folder(folder, from, to, false)
+}
+
+fn remove_entry(mut folder: Folder, number: u64) -> bool needs { Cpu, Place } {
+    let from = folder.entries[number].first
+    let last = folder.entries[number].at
+    let at = from
+    while at <= last { folder.data[at] = DELETED.to_u8(); at += ENTRY_SIZE }
+    save_folder(folder, from, last + ENTRY_SIZE, true)
+}

@@ -1,0 +1,357 @@
+/// FAT32: how files are laid out on a disk. Macs, Windows and cameras understand it too.
+///
+/// The disk is divided into clusters, numbered from 2. A table, the FAT, says for each cluster which
+/// one comes next in the same file, so a file is a chain of clusters. There are usually two copies of
+/// it. A folder is a file with a list of 32-byte entries, one for each file in it: see folders.blood.
+///
+/// FAT32 has no protection against power cuts, so the order of writing matters. Data and its chain go
+/// to the disk before the entry that points to them, and a chain is freed only after nothing points
+/// to it. A power cut then leaves the old file or the new one, and at worst some clusters that are
+/// marked as used by nobody, which the Mac's Disk Utility can fix.
+///
+/// We keep the whole FAT in memory. Everything here expects the caller to have the turn: see files.blood.
+namespace bloodos
+
+// What we know about the disk with files. boot/cpu.S has space for it.
+const FILES_TURN: u64 = 0
+const FILES_READY: u64 = 8 // 1 if the rest is filled in
+const FILES_FAILED: u64 = 16 // 1 if the disk couldn't read or write something
+const FILES_DISK: u64 = 24
+const FILES_SECTOR_SIZE: u64 = 32
+const FILES_CLUSTER_SECTORS: u64 = 40
+const FILES_FAT_START: u64 = 48
+const FILES_FAT_SECTORS: u64 = 56
+const FILES_FAT_COUNT: u64 = 64
+const FILES_DATA_START: u64 = 72 // the sector of cluster 2
+const FILES_END: u64 = 80 // one past the last cluster
+const FILES_ROOT: u64 = 88 // the first cluster of the main folder
+const FILES_FAT: u64 = 96 // the FAT in memory
+const FILES_CHANGED: u64 = 104 // a byte for each sector of the FAT: 1 if the disk doesn't have it yet
+const FILES_NEXT: u64 = 112 // where to start looking for a free cluster
+const FILES_INFO: u64 = 120 // a sector that says how much is free, or 0
+
+const LAST_CLUSTER: u64 = 0x0fffffff // the end of a chain. So is anything from here:
+const FIRST_LAST: u64 = 0x0ffffff8
+const LARGEST_FAT: u64 = 0x2000000 // 32 MB
+const TRANSFER_SIZE: u64 = 0x10000 // how much to pass to the disk at once
+const NO_ROOM: u64 = 0xffffffff
+
+fn fact(what: u64) -> u64 needs { Cpu, Place } { Cpu.load64(Place.files().raw() + what) }
+fn set_fact(what: u64, value: u64) needs { Cpu, Place } { Cpu.store64(Place.files().raw() + what, value) }
+fn cluster_size() -> u64 needs { Cpu, Place } { fact(FILES_CLUSTER_SECTORS) * fact(FILES_SECTOR_SIZE) }
+fn sector_of(cluster: u64) -> u64 needs { Cpu, Place } { fact(FILES_DATA_START) + (cluster - 2) * fact(FILES_CLUSTER_SECTORS) }
+fn is_cluster(n: u64) -> bool needs { Cpu, Place } { n >= 2 && n < fact(FILES_END) }
+
+// FAT32 puts the lowest byte of a number first.
+fn little(data: Vec<u8>, at: u64, size: u64) -> u64 {
+    let n: u64 = 0
+    for i: u64 in 0..size { n = n | data[at + i].to_u64() << (i * 8) }
+    n
+}
+fn set_little(mut data: Vec<u8>, at: u64, size: u64, value: u64) {
+    for i: u64 in 0..size { data[at + i] = (value >> (i * 8) & 0xff).to_u8() }
+}
+fn zeros(count: u64) -> Vec<u8> {
+    let data: Vec<u8> = []
+    for i: u64 in 0..count { data.push(0) }
+    data
+}
+
+
+// ---- Sectors ----
+
+/// Notes a failure, so that we start afresh from what's on the disk next time.
+fn note(good: bool) -> bool needs { Cpu, Place } {
+    if !good { set_fact(FILES_FAILED, 1) }
+    good
+}
+
+/// Adds `count` sectors to the end of `data`.
+fn read_sectors(disk: u64, first: u64, count: u64, mut data: Vec<u8>) -> bool needs { Cpu, Place } {
+    let size = disk_info(disk, DISK_SECTOR_SIZE)
+    let memory = allocate(TRANSFER_SIZE, HEADER)
+    let good = memory != 0
+    let done: u64 = 0
+    while good && done < count {
+        let now = smaller(count - done, TRANSFER_SIZE / size)
+        good = read_disk(disk, first + done, now, memory)
+        if good { for i: u64 in 0..now * size { data.push(Cpu.load8(memory + i).to_u8()) } }
+        done += now
+    }
+    release(memory)
+    note(good)
+}
+
+/// Writes part of `data`, from `from` on. If it ends early, the rest of the sectors get zeros. This
+/// may not survive a power cut until settle().
+fn write_sectors(disk: u64, first: u64, count: u64, data: Vec<u8>, from: u64) -> bool needs { Cpu, Place } {
+    let size = disk_info(disk, DISK_SECTOR_SIZE)
+    let memory = allocate(TRANSFER_SIZE, HEADER)
+    let good = memory != 0
+    let done: u64 = 0
+    while good && done < count {
+        let now = smaller(count - done, TRANSFER_SIZE / size)
+        let at = from + done * size
+        for i: u64 in 0..now * size { Cpu.store8(memory + i, if at + i < data.len() { data[at + i].to_u64() } else { 0 }) }
+        good = use_disk(disk, WRITE, first + done, now, memory)
+        done += now
+    }
+    release(memory)
+    note(good)
+}
+
+/// Makes sure that everything written so far is really on the disk, before anything that comes later.
+fn settle(disk: u64) -> bool needs { Cpu, Place } { note(use_disk(disk, FLUSH, 0, 0, 0)) }
+
+
+// ---- Chains ----
+
+/// The top 4 bits of each number aren't ours.
+fn next_cluster(cluster: u64) -> u64 needs { Cpu, Place } { Cpu.load32(fact(FILES_FAT) + cluster * 4) & 0x0fffffff }
+
+fn set_next_cluster(cluster: u64, next: u64) needs { Cpu, Place } {
+    let at = fact(FILES_FAT) + cluster * 4
+    Cpu.store32(at, Cpu.load32(at) & 0xf0000000 | next)
+    Cpu.store8(fact(FILES_CHANGED) + cluster * 4 / fact(FILES_SECTOR_SIZE), 1)
+}
+
+/// The clusters of a chain, or an empty list if it's damaged. `most` keeps a loop from going on for ever.
+fn chain_from(first: u64, most: u64) -> Vec<u64> needs { Cpu, Place } {
+    let chain: Vec<u64> = []
+    let cluster = first
+    while true {
+        if !is_cluster(cluster) || chain.len() == most { return [] }
+        chain.push(cluster)
+        cluster = next_cluster(cluster)
+        if cluster >= FIRST_LAST { break }
+    }
+    chain
+}
+
+/// Finds free clusters and links them into a chain, in memory. Returns an empty list if there aren't enough.
+fn new_chain(count: u64) -> Vec<u64> needs { Cpu, Place } {
+    let chain: Vec<u64> = []
+    let end = fact(FILES_END)
+    let at = fact(FILES_NEXT)
+    for tries: u64 in 2..end {
+        if chain.len() == count { break }
+        if at >= end { at = 2 }
+        if next_cluster(at) == 0 { chain.push(at) }
+        at += 1
+    }
+    if chain.len() < count { return [] }
+    for i: u64 in 0..count { set_next_cluster(chain[i], if i + 1 < count { chain[i + 1] } else { LAST_CLUSTER }) }
+    set_fact(FILES_NEXT, at)
+    chain
+}
+
+fn free_chain(chain: Vec<u64>) needs { Cpu, Place } { for cluster in chain { set_next_cluster(cluster, 0) } }
+
+/// How many clusters from `at` on are next to each other on the disk.
+fn run_length(chain: Vec<u64>, at: u64) -> u64 {
+    let count: u64 = 1
+    while at + count < chain.len() && chain[at + count] == chain[at] + count { count += 1 }
+    count
+}
+
+fn read_chain(chain: Vec<u64>, mut data: Vec<u8>) -> bool needs { Cpu, Place } {
+    let at: u64 = 0
+    while at < chain.len() {
+        let count = run_length(chain, at)
+        if !read_sectors(fact(FILES_DISK), sector_of(chain[at]), count * fact(FILES_CLUSTER_SECTORS), mut data) { return false }
+        at += count
+    }
+    true
+}
+
+fn write_chain(chain: Vec<u64>, data: Vec<u8>) -> bool needs { Cpu, Place } {
+    let at: u64 = 0
+    while at < chain.len() {
+        let count = run_length(chain, at)
+        if !write_sectors(fact(FILES_DISK), sector_of(chain[at]), count * fact(FILES_CLUSTER_SECTORS), data, at * cluster_size()) { return false }
+        at += count
+    }
+    true
+}
+
+/// Writes the parts of the FAT that changed, to each copy, and waits until they and everything before
+/// them are safe.
+fn save_fat() -> bool needs { Cpu, Place } {
+    let disk = fact(FILES_DISK)
+    let size = fact(FILES_SECTOR_SIZE)
+    let sectors = fact(FILES_FAT_SECTORS)
+    let changed_at = fact(FILES_CHANGED)
+    if !forget_free_count() || !settle(disk) { return false }
+    for copy: u64 in 0..fact(FILES_FAT_COUNT) {
+        let at: u64 = 0
+        while at < sectors {
+            let count: u64 = 0
+            while at + count < sectors && Cpu.load8(changed_at + at + count) == 1 { count += 1 }
+            if count == 0 { at += 1; continue }
+            if !note(use_disk(disk, WRITE, fact(FILES_FAT_START) + copy * sectors + at, count, fact(FILES_FAT) + at * size)) { return false }
+            at += count
+        }
+    }
+    let _ = Cpu.fill(changed_at, 0, sectors)
+    settle(disk)
+}
+
+/// The disk has a note of how much is free. We don't keep it up to date, so say that it isn't known.
+fn forget_free_count() -> bool needs { Cpu, Place } {
+    let sector = fact(FILES_INFO)
+    if sector == 0 { return true }
+    let data: Vec<u8> = []
+    if !read_sectors(fact(FILES_DISK), sector, 1, mut data) { return false }
+    set_fact(FILES_INFO, 0) // once is enough
+    if little(data, 0, 4) != 0x41615252 || little(data, 484, 4) != 0x61417272 { return true }
+    set_little(mut data, 488, 4, 0xffffffff)
+    set_little(mut data, 492, 4, 0xffffffff)
+    write_sectors(fact(FILES_DISK), sector, 1, data, 0)
+}
+
+fn free_clusters() -> u64 needs { Cpu, Place } {
+    let count: u64 = 0
+    for cluster: u64 in 2..fact(FILES_END) { if next_cluster(cluster) == 0 { count += 1 } }
+    count
+}
+
+
+// ---- Starting to use a disk ----
+
+/// Reads the disk's first sector, which says how it's laid out, and the FAT. Returns whether this is
+/// a FAT32 disk that makes sense.
+fn use_files_on(disk: u64) -> bool needs { Cpu, Place } {
+    forget_files()
+    let size = disk_info(disk, DISK_SECTOR_SIZE)
+    let start: Vec<u8> = []
+    if !read_sectors(disk, 0, 1, mut start) || little(start, 510, 2) != 0xaa55 { return false }
+    let cluster_sectors = little(start, 13, 1)
+    let reserved = little(start, 14, 2)
+    let copies = little(start, 16, 1)
+    let total = little(start, 32, 4)
+    let fat_sectors = little(start, 36, 4)
+    let root = little(start, 44, 4)
+    let info = little(start, 48, 2)
+    // These two are only for the older kinds of FAT.
+    if little(start, 17, 2) != 0 || little(start, 22, 2) != 0 { return false }
+    if little(start, 11, 2) != size || cluster_sectors == 0 || cluster_sectors & (cluster_sectors - 1) != 0 { return false }
+    if reserved == 0 || copies == 0 || copies > 2 || fat_sectors == 0 || fat_sectors * size > LARGEST_FAT { return false }
+    let data_start = reserved + copies * fat_sectors
+    if total > disk_info(disk, DISK_SECTORS) || data_start >= total { return false }
+    let end = smaller((total - data_start) / cluster_sectors + 2, 0x0ffffff0)
+    if end * 4 > fat_sectors * size || root < 2 || root >= end { return false }
+
+    let fat = allocate(fat_sectors * size, HEADER)
+    let changed_at = allocate(fat_sectors, HEADER)
+    let good = fat != 0 && changed_at != 0 && read_disk(disk, reserved, fat_sectors, fat)
+    if !good { release(fat); release(changed_at); return false }
+    let _ = Cpu.fill(changed_at, 0, fat_sectors)
+    set_fact(FILES_DISK, disk)
+    set_fact(FILES_SECTOR_SIZE, size)
+    set_fact(FILES_CLUSTER_SECTORS, cluster_sectors)
+    set_fact(FILES_FAT_START, reserved)
+    set_fact(FILES_FAT_SECTORS, fat_sectors)
+    set_fact(FILES_FAT_COUNT, copies)
+    set_fact(FILES_DATA_START, data_start)
+    set_fact(FILES_END, end)
+    set_fact(FILES_ROOT, root)
+    set_fact(FILES_FAT, fat)
+    set_fact(FILES_CHANGED, changed_at)
+    set_fact(FILES_NEXT, 2)
+    set_fact(FILES_INFO, if info < reserved { info } else { 0 })
+    set_fact(FILES_READY, 1)
+    true
+}
+
+/// Lets go of what's in memory. What's on the disk is what counts.
+fn forget_files() needs { Cpu, Place } {
+    if fact(FILES_READY) == 1 {
+        set_fact(FILES_READY, 0)
+        release(fact(FILES_FAT))
+        release(fact(FILES_CHANGED))
+    }
+    set_fact(FILES_FAILED, 0)
+}
+
+
+// ---- Making a new, empty file system ----
+
+const RESERVED_SECTORS: u64 = 32
+const FEWEST_CLUSTERS: u64 = 65525 // with fewer, it counts as an older kind of FAT
+
+/// How many sectors to put in a cluster. Big disks need big ones, or the FAT gets too large.
+fn choose_cluster_sectors(bytes: u64) -> u64 {
+    if bytes <= 260 << 20 { return 1 }
+    if bytes <= 8 << 30 { return 8 }
+    if bytes <= 16 << 30 { return 16 }
+    if bytes <= 32 << 30 { return 32 }
+    64
+}
+
+/// Everything on the disk is lost. Returns what's wrong, or nothing.
+fn make_file_system(disk: u64) -> str needs { Cpu, Place } {
+    forget_files()
+    let size = disk_info(disk, DISK_SECTOR_SIZE)
+    let total = smaller(disk_info(disk, DISK_SECTORS), 0xffffffff)
+    let cluster_sectors = choose_cluster_sectors(total * size)
+    if total < RESERVED_SECTORS + FEWEST_CLUSTERS * cluster_sectors { return "That disk is too small. FAT32 needs about 34 MB.\n" }
+    // The FAT needs room for a number for each cluster, and takes up room that could be clusters.
+    let left = total - RESERVED_SECTORS + 2 * cluster_sectors
+    let fat_sectors = left / (size / 4 * cluster_sectors + 2) + 1
+    let data_start = RESERVED_SECTORS + 2 * fat_sectors
+    if (total - data_start) / cluster_sectors < FEWEST_CLUSTERS { return "That disk is too small. FAT32 needs about 34 MB.\n" }
+    if fat_sectors * size > LARGEST_FAT { return "That disk is too big for BloodOS.\n" }
+
+    // The first sector goes last. Until then, this isn't a disk with files.
+    let failed = "The disk couldn't write that.\n"
+    if !write_sectors(disk, 0, data_start + cluster_sectors, [], 0) || !settle(disk) { return failed }
+
+    let fat = zeros(size)
+    set_little(mut fat, 0, 4, 0x0ffffff8) // these two aren't clusters
+    set_little(mut fat, 4, 4, LAST_CLUSTER)
+    set_little(mut fat, 8, 4, LAST_CLUSTER) // the main folder
+    let info = zeros(size)
+    set_little(mut info, 0, 4, 0x41615252)
+    set_little(mut info, 484, 4, 0x61417272)
+    set_little(mut info, 488, 4, 0xffffffff)
+    set_little(mut info, 492, 4, 0xffffffff)
+    set_little(mut info, 508, 4, 0xaa550000)
+    let root = zeros(size)
+    set_text(mut root, 0, "BLOODOS    ")
+    root[11] = 8 // this entry is the disk's name
+
+    let start = zeros(size)
+    set_little(mut start, 0, 3, 0x9058eb)
+    set_text(mut start, 3, "BLOODOS ")
+    set_little(mut start, 11, 2, size)
+    set_little(mut start, 13, 1, cluster_sectors)
+    set_little(mut start, 14, 2, RESERVED_SECTORS)
+    set_little(mut start, 16, 1, 2) // copies of the FAT
+    set_little(mut start, 21, 1, 0xf8)
+    set_little(mut start, 24, 2, 63) // the shape of a disk from long ago, which nobody uses
+    set_little(mut start, 26, 2, 255)
+    set_little(mut start, 32, 4, total)
+    set_little(mut start, 36, 4, fat_sectors)
+    set_little(mut start, 44, 4, 2) // where the main folder is
+    set_little(mut start, 48, 2, 1) // where `info` is
+    set_little(mut start, 50, 2, 6) // where a spare copy of this is
+    set_little(mut start, 64, 1, 0x80)
+    set_little(mut start, 66, 1, 0x29)
+    set_little(mut start, 67, 4, Cpu.clock() & 0xffffffff) // to tell disks apart
+    set_text(mut start, 71, "BLOODOS    ")
+    set_text(mut start, 82, "FAT32   ")
+    set_little(mut start, 510, 2, 0xaa55)
+
+    let good = write_sectors(disk, RESERVED_SECTORS, 1, fat, 0) &&
+        write_sectors(disk, RESERVED_SECTORS + fat_sectors, 1, fat, 0) &&
+        write_sectors(disk, data_start, 1, root, 0) &&
+        write_sectors(disk, 1, 1, info, 0) &&
+        write_sectors(disk, 7, 1, info, 0) &&
+        write_sectors(disk, 6, 1, start, 0) &&
+        settle(disk) &&
+        write_sectors(disk, 0, 1, start, 0) &&
+        settle(disk)
+    if good && use_files_on(disk) { "" } else { failed }
+}
+
+fn set_text(mut data: Vec<u8>, at: u64, text: str) { for i: u64 in 0..text.len() { data[at + i] = text.byte(i) } }

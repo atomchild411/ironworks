@@ -1,0 +1,122 @@
+/// The commands for files. They read whatever is on the disk, so they run as a thread: if one
+/// crashes, the prompt carries on.
+namespace bloodos
+
+const COMMAND_FILES: u64 = 1
+const COMMAND_SHOW: u64 = 2
+const COMMAND_SAVE: u64 = 3
+const COMMAND_ADD: u64 = 4
+const COMMAND_DELETE: u64 = 5
+const COMMAND_FOLDER: u64 = 6
+const COMMAND_FORMAT: u64 = 7
+
+fn run_file_command(command: u64, line: Vec<u64>, from: u64) needs { Cpu, Place, Command } {
+    run_with_line(Command.files(), command, line, from)
+    clean_up_files()
+}
+
+@export("blood_file_command")
+pub fn blood_file_command(memory: u64) needs { Cpu, Place } {
+    let line = passed_line(memory)
+    let command = Cpu.load64(memory)
+    let at: u64 = 0
+    if command == COMMAND_FORMAT { format_command(line); return }
+    let path = next_word(line, mut at)
+    if command == COMMAND_FILES { files_command(path); return }
+    if path.len() == 0 { print("Say which one, such as: notes.txt\n"); return }
+    if command == COMMAND_SHOW { show_file(path); return }
+    if command == COMMAND_DELETE { print(delete_file(path)); return }
+    if command == COMMAND_FOLDER { print(make_folder(path)); return }
+
+    // Save or add the rest of the line.
+    let data: Vec<u8> = []
+    if command == COMMAND_ADD {
+        let old = read_file(path)
+        if old.problem.len() > 0 { print(old.problem); return }
+        data = old.data
+    }
+    if at < line.len() { at += 1 }
+    for i: u64 in at..line.len() { data.push((line[i] & 0x7f).to_u8()) }
+    data.push(10)
+    print(save_file(path, data))
+}
+
+/// Reads up to the next space, and moves `at` there.
+fn next_word(line: Vec<u64>, mut at: u64) -> Vec<u8> {
+    let word: Vec<u8> = []
+    while at < line.len() && line[at] == KEY_SPACE { at += 1 }
+    while at < line.len() && line[at] != KEY_SPACE { word.push((line[at] & 0x7f).to_u8()); at += 1 }
+    word
+}
+
+fn files_command(path: Vec<u8>) needs { Cpu, Place } {
+    let list = list_files(path)
+    if list.problem.len() > 0 { print(list.problem); return }
+    for entry in list.entries {
+        if entry.name.len() > 0 && entry.name[0] == 46 { continue } // . and .., and the hidden files that Macs leave
+        let saved = begin_print()
+        put_text("  ")
+        for b in entry.name { put_byte(b.to_u64()) }
+        for i: u64 in entry.name.len()..30 { put_text(" ") }
+        put_text(" ")
+        if entry.kind & IS_FOLDER != 0 { put_text("folder") } else { put_decimal(entry.size); put_text(" bytes") }
+        put_text("\n")
+        end_print(saved)
+        if key_is_waiting() { let _ = read_key(); print("Stopped.\n"); return }
+    }
+    let saved = begin_print()
+    put_text("  ")
+    put_decimal(list.free / 1024)
+    put_text(" KB free on disk ")
+    put_decimal(list.disk)
+    put_text("\n")
+    end_print(saved)
+}
+
+fn show_file(path: Vec<u8>) needs { Cpu, Place } {
+    let file = read_file(path)
+    if file.problem.len() > 0 { print(file.problem); return }
+    let at: u64 = 0
+    let last: u64 = 10
+    while at < file.data.len() {
+        if key_is_waiting() { let _ = read_key(); print("\nStopped.\n"); return }
+        let end = smaller(at + 256, file.data.len())
+        let saved = begin_print()
+        for i: u64 in at..end { last = put_page_byte(file.data[i].to_u64(), last) }
+        end_print(saved)
+        at = end
+    }
+    if last != 10 { print("\n") }
+}
+
+fn format_command(line: Vec<u64>) needs { Cpu, Place } {
+    let at: u64 = 0
+    let disk = next_number(line, mut at) ?? MOST_DISKS
+    if disk == MOST_DISKS { print("Say which disk, like: format 0\n"); return }
+    if !is_good_sector(disk, 0) { return }
+    let sure = next_word(line, mut at)
+    let word = "erase"
+    let is_sure = sure.len() == word.len()
+    if is_sure { for i: u64 in 0..word.len() { if sure[i] != word.byte(i) { is_sure = false } } }
+    if has_partitions(disk) && !has_files(disk) { print("That disk has partitions, so something else uses it. BloodOS won't write to it.\n"); return }
+    if !is_blank(disk) && !is_sure {
+        print("There's something on that disk already, and formatting erases all of it. If you're sure,\nadd the word erase after the number.\n")
+        return
+    }
+    let problem = format_disk(disk)
+    print(if problem.len() > 0 { problem } else { "Ready for files.\n" })
+}
+
+/// Whether the start of a disk is all zeros.
+fn is_blank(disk: u64) -> bool needs { Cpu, Place } {
+    let count = smaller(disk_info(disk, DISK_SECTORS), TRANSFER_SIZE / disk_info(disk, DISK_SECTOR_SIZE))
+    let memory = allocate(TRANSFER_SIZE, HEADER)
+    let blank = memory != 0 && read_disk(disk, 0, count, memory)
+    let at: u64 = 0
+    while blank && at < count * disk_info(disk, DISK_SECTOR_SIZE) {
+        if Cpu.load64(memory + at) != 0 { blank = false }
+        at += 8
+    }
+    release(memory)
+    blank
+}
