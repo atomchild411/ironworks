@@ -3,6 +3,7 @@
 namespace bloodos
 
 const DESKTOP_COLOUR: u64 = 0x43242c
+const PATTERN_COLOUR: u64 = 0x4d2b34 // the drops on it. Close to the colour behind, so that they're faint
 const PANEL_COLOUR: u64 = 0x1c1a1d
 const PANEL_TEXT: u64 = 0xd8d4d6
 const DIM_TEXT: u64 = 0x8e888c
@@ -28,7 +29,8 @@ const CORNER_RIGHT: u64 = 4
 const CORNER_LOW_LEFT: u64 = 5
 const CORNER_LOW_RIGHT: u64 = 6
 const CIRCLE: u64 = 7
-const FIRST_LETTER: u64 = 8 // then the letters of the smallest size, and so on
+const DROP: u64 = 8 // for the desktop's pattern
+const FIRST_LETTER: u64 = 9 // then the letters of the smallest size, and so on
 const SHAPE_COUNT: u64 = FIRST_LETTER + TEXT_SIZES * LETTER_COUNT
 const NOTHING: u64 = 5000
 const TERMINAL_TEXT: u64 = 10000 // plus the terminal's number
@@ -41,6 +43,11 @@ const ROUND: u64 = 10 // the radius of a window's corners
 const SHADOW_FROM: u64 = 12 // how far from the top left corner the shadow starts
 const SOLID_ALL: u64 = 255
 
+// The desktop's pattern: rows of drops, with every other row half a step along.
+const DROPS_ACROSS: u64 = 48 // from one to the next
+const DROPS_DOWN: u64 = 30
+const MOST_DROPS: u64 = 4000
+
 struct Piece { shape: u64, x: u64, y: u64, width: u64, height: u64, colour: u64, strength: u64 } // strength: up to 255
 
 /// A frame, and where a program's drawing goes: after the first `split` pieces, inside its window.
@@ -48,6 +55,23 @@ struct Frame { pieces: Vec<Piece>, split: u64, x: u64, y: u64, width: u64, heigh
 
 fn add_shape(mut pieces: Vec<Piece>, shape: u64, x: u64, y: u64, width: u64, height: u64, colour: u64) {
     pieces.push(Piece { shape: shape, x: x, y: y, width: width, height: height, colour: colour, strength: SOLID_ALL })
+}
+
+/// The drops for the top `height` lines of the screen.
+fn desktop_pattern(height: u64) -> Vec<Piece> needs { Cpu, Place } {
+    let drops: Vec<Piece> = []
+    let y: u64 = 5
+    let is_shifted = false
+    while y < height {
+        let x: u64 = if is_shifted { 6 + DROPS_ACROSS / 2 } else { 6 }
+        while x < machine(SCREEN_WIDTH) && drops.len() < MOST_DROPS {
+            add_shape(mut drops, DROP, x, y, SHAPE_WIDTH, SHAPE_HEIGHT, PATTERN_COLOUR)
+            x += DROPS_ACROSS
+        }
+        y += DROPS_DOWN
+        is_shifted = !is_shifted
+    }
+    drops
 }
 
 /// The shape of a letter. There's nothing to draw for a space.
@@ -168,6 +192,8 @@ fn coverage(shape: u64, x: u64, y: u64) -> u64 needs { Cpu, Place } {
         return if POINTER[y].byte(x).to_u64() == if shape == POINTER_EDGE { 88 } else { 46 } { 255 } else { 0 } // X or .
     }
 
+    if shape == DROP { return drop_coverage(x, y) }
+
     // The rest are parts of a circle. Turn each into the top left part of one.
     let radius = if shape == CIRCLE { BUTTON_SIZE / 2 } else { ROUND }
     let size = if shape == CIRCLE { BUTTON_SIZE } else { ROUND }
@@ -184,6 +210,24 @@ fn coverage(shape: u64, x: u64, y: u64) -> u64 needs { Cpu, Place } {
             let dx = radius * 8 - (across * 8 + i * 2 + 1)
             let dy = radius * 8 - (down * 8 + j * 2 + 1)
             if dx * dx + dy * dy <= radius * radius * 64 { inside += 1 }
+        }
+    }
+    inside * 255 / 16
+}
+
+/// A round drop with a point at the top. Like the circles, it counts points, in eighths of a pixel.
+fn drop_coverage(x: u64, y: u64) -> u64 {
+    if x >= SHAPE_WIDTH || y >= SHAPE_HEIGHT { return 0 }
+    let inside: u64 = 0
+    for i: u64 in 0..4 {
+        for j: u64 in 0..4 {
+            let across = x * 8 + i * 2 + 1
+            let down = y * 8 + j * 2 + 1
+            let dx = if across > 48 { across - 48 } else { 48 - across } // from the middle
+            let dy = if down > 104 { down - 104 } else { 104 - down }
+            let is_round = dx * dx + dy * dy <= 32 * 32
+            let is_point = down >= 24 && down <= 91 && dx * 1000 <= (down - 24) * 436 // straight sides that meet the circle
+            if is_round || is_point { inside += 1 }
         }
     }
     inside * 255 / 16

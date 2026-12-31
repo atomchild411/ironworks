@@ -34,6 +34,7 @@ const LETTER_FLOATS: u64 = 24 // for each point, its place on the screen and in 
 const LETTERS_PER_TERMINAL: u64 = MOST_COLUMNS * MOST_ROWS
 const FIRST_PIECE: u64 = MOST_TERMINALS * LETTERS_PER_TERMINAL
 const MOST_PIECES: u64 = 1024
+const FIRST_DROP: u64 = FIRST_PIECE + MOST_PIECES // the desktop's pattern, which never changes
 const LONGEST_LIST: u64 = 40000
 
 // What we keep, at machine(GPU_SCREEN).
@@ -60,7 +61,7 @@ fn start_gpu_screen(card: u64) -> bool needs { Cpu, Place } {
     set64(record_at(record), GPU_DRAWN, drawn) // all zeros, so every row counts as changed at first
 
     let picture_uses = FOR_DRAWING_ON | FOR_SHOWING
-    let points_size = (FIRST_PIECE + MOST_PIECES) * LETTER_FLOATS * 4
+    let points_size = (FIRST_DROP + MOST_DROPS) * LETTER_FLOATS * 4
     let good = create_context(SCREEN_CONTEXT) &&
         create_3d_resource(SCREEN_CONTEXT, SCREEN_PICTURES, KIND_PICTURE, FORMAT_BLUE_GREEN_RED, picture_uses, width, height) &&
         create_3d_resource(SCREEN_CONTEXT, SCREEN_PICTURES + 1, KIND_PICTURE, FORMAT_BLUE_GREEN_RED, picture_uses, width, height) &&
@@ -69,6 +70,7 @@ fn start_gpu_screen(card: u64) -> bool needs { Cpu, Place } {
         create_3d_resource(SCREEN_CONTEXT, LETTER_PICTURE, KIND_PICTURE, FORMAT_WITH_ALPHA, FOR_READING, LETTER_PICTURE_WIDTH, LETTER_PICTURE_HEIGHT) &&
         create_3d_resource(SCREEN_CONTEXT, LETTER_POINTS, KIND_BUFFER, 0x40, FOR_POINTS, points_size, 1) &&
         send_letter_picture() &&
+        send_pattern() &&
         run_3d(SCREEN_CONTEXT, set_up_letters())
     if !good { return false }
     set_machine(GPU_SCREEN, record)
@@ -166,6 +168,23 @@ fn send_letter_picture() -> bool needs { Cpu, Place } {
     run_3d(SCREEN_CONTEXT, list)
 }
 
+fn send_pattern() -> bool needs { Cpu, Place } {
+    let list: Vec<u64> = []
+    let points: Vec<u64> = []
+    let drops = desktop_pattern(machine(SCREEN_HEIGHT))
+    let sent: u64 = 0
+    for i: u64 in 0..drops.len() {
+        add_letter(mut points, drops[i].x, drops[i].y, drops[i].width, drops[i].height, DROP)
+        if points.len() < LONGEST_LIST / 2 && i + 1 < drops.len() { continue }
+        fill_points(mut list, FIRST_DROP + sent, points)
+        if !run_3d(SCREEN_CONTEXT, list) { return false }
+        sent = i + 1
+        list = []
+        points = []
+    }
+    true
+}
+
 /// Draws the desktop, up to the window of the terminal whose program is drawing, or all of it for
 /// NO_WINDOW. Nobody sees it until end_frame, so the program can draw next: its surface is
 /// `next_surface()`, in SCREEN_CONTEXT. Only whoever took the screen may call this.
@@ -185,6 +204,7 @@ fn begin_frame(program: u64) -> Frame needs { Cpu, Place } {
     fill_points(mut list, FIRST_PIECE, points)
     use_letters(mut list)
     add_3d(mut list, CLEAR, 0, [4, red_of(DESKTOP_COLOUR), green_of(DESKTOP_COLOUR), blue_of(DESKTOP_COLOUR), bits(1.0), 0, 0, 0])
+    draw_letters(mut list, FIRST_DROP, desktop_pattern(machine(SCREEN_HEIGHT)).len(), PATTERN_COLOUR, SOLID_ALL)
     draw_pieces(mut list, seen, frame, 0, frame.split)
     frame.good = run_3d(SCREEN_CONTEXT, list)
     frame
