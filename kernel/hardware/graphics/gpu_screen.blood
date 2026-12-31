@@ -4,6 +4,11 @@
 /// The card holds a picture with every letter in it, and a list of two triangles for each place on
 /// the screen where a letter can go. Printing only changes the triangles in the rows that changed.
 ///
+/// There are two ways to show a frame. Moving pictures come straight from the card, which is smoothest,
+/// but doesn't last in Parallels: unless the next frame comes at once, it goes back to an older picture.
+/// So for a frame that has to stay, the card copies it to our memory first, and we show that the way
+/// the console's own drawing is shown. That's also the picture Parallels goes back to.
+///
 /// If the card can't do this, or stops, the console draws its own pixels instead: see card.blood.
 namespace bloodos
 
@@ -37,6 +42,8 @@ const LONGEST_LIST: u64 = 40000
 const GPU_SEEN: u64 = 0 // a copy of the console's text, so it can change while we draw
 const GPU_DRAWN: u64 = 8 // the text that the card has
 const GPU_FRAMES: u64 = 16
+const GPU_NEXT: u64 = 24 // when to show the next frame that stays
+const FRAMES_PER_SECOND: u64 = 60
 const SCREEN_SPACE: u64 = SCREEN_TEXT + MOST_COLUMNS * MOST_ROWS
 
 const LETTER_POINT_SHADER: str = "VERT\nDCL IN[0]\nDCL OUT[0], POSITION\nDCL OUT[1], GENERIC[0]\nDCL CONST[0]\nIMM[0] FLT32 { 0.00390625, 1.0, 0.0, 0.0 }\nMAD OUT[0].xy, IN[0].xyyy, CONST[0].xyyy, CONST[0].zwww\nMOV OUT[0].zw, IMM[0].zzzy\nMUL OUT[1], IN[0].zwzz, IMM[0].xxxx\nEND\n"
@@ -60,13 +67,15 @@ fn start_gpu_screen(card: u64) -> bool needs { Cpu, Place } {
     let good = create_context(SCREEN_CONTEXT) &&
         create_3d_resource(SCREEN_CONTEXT, SCREEN_PICTURES, KIND_PICTURE, FORMAT_BLUE_GREEN_RED, picture_uses, width, height) &&
         create_3d_resource(SCREEN_CONTEXT, SCREEN_PICTURES + 1, KIND_PICTURE, FORMAT_BLUE_GREEN_RED, picture_uses, width, height) &&
+        give_screen_memory(card, SCREEN_PICTURES) &&
+        give_screen_memory(card, SCREEN_PICTURES + 1) &&
         create_3d_resource(SCREEN_CONTEXT, LETTER_PICTURE, KIND_PICTURE, FORMAT_WITH_ALPHA, FOR_READING, LETTER_PICTURE_SIZE, LETTER_PICTURE_SIZE) &&
         create_3d_resource(SCREEN_CONTEXT, LETTER_POINTS, KIND_BUFFER, 0x40, FOR_POINTS, points_size, 1) &&
         send_letter_picture() &&
         run_3d(SCREEN_CONTEXT, set_up_letters(width, height))
     if !good { return false }
     set_machine(GPU_SCREEN, record)
-    begin_frame() && end_frame()
+    begin_frame() && end_frame(true)
 }
 
 /// Draws the screen whenever it changes, unless a program is drawing it. Ends only if that fails.
@@ -74,7 +83,7 @@ fn start_gpu_screen(card: u64) -> bool needs { Cpu, Place } {
 pub fn blood_gpu_screen(_unused: u64) needs { Cpu, Place } {
     while true {
         if screen_has_changed() && take_screen(DRAWN_BY_CONSOLE) {
-            let good = begin_frame() && end_frame()
+            let good = begin_frame() && end_frame(true)
             give_back_screen(DRAWN_BY_CONSOLE)
             if !good { return }
         } else {
@@ -135,8 +144,8 @@ fn is_slot_lit(slot: u64, x: u64, y: u64) -> bool {
     POINTER[y].byte(x).to_u64() == if slot == OUTLINE_SLOT { 88 } else { 46 } // X or .
 }
 
-/// Draws the text on the picture that isn't being shown. Afterwards a program can draw on it too:
-/// its surface is `next_surface()`, in SCREEN_CONTEXT. Only whoever took the screen may call this.
+/// Draws the text. Nobody sees it until end_frame, so a program can draw over it first: its
+/// surface is `next_surface()`, in SCREEN_CONTEXT. Only whoever took the screen may call this.
 fn begin_frame() -> bool needs { Cpu, Place } {
     let record = machine(GPU_SCREEN)
     if record == 0 { return false } // the console has gone back to drawing its own letters
@@ -183,12 +192,12 @@ fn begin_frame() -> bool needs { Cpu, Place } {
     run_3d(SCREEN_CONTEXT, list)
 }
 
-/// Adds the mouse pointer, and shows the result.
-fn end_frame() -> bool needs { Cpu, Place } {
+/// Adds the mouse pointer, and shows the result. `stays` says whether it has to last, or another
+/// frame follows at once. In that case the card waits for the screen to be ready, which sets the pace.
+fn end_frame(stays: bool) -> bool needs { Cpu, Place } {
     let record = machine(GPU_SCREEN)
     if record == 0 { return false }
     let seen = Cpu.load64(record + GPU_SEEN)
-    let picture = next_picture()
     if Cpu.load64(seen + POINTER_SHOWN) == 1 {
         let list: Vec<u64> = []
         let letters = columns() * rows()
@@ -200,9 +209,15 @@ fn end_frame() -> bool needs { Cpu, Place } {
     let card = machine(CARD)
     let width = machine(SCREEN_WIDTH)
     let height = machine(SCREEN_HEIGHT)
+    let picture = next_picture()
     Cpu.store64(record + GPU_FRAMES, Cpu.load64(record + GPU_FRAMES) + 1)
-    card_command(card, CONNECT_TO_SCREEN, 0, 0, [0, 0, width, height, 0, picture]) &&
-        card_command(card, SHOW_CHANGES, 0, 0, [0, 0, width, height, picture, 0])
+    if !stays {
+        return card_command(card, CONNECT_TO_SCREEN, 0, 0, [0, 0, width, height, 0, picture]) &&
+            card_command(card, SHOW_CHANGES, 0, 0, [0, 0, width, height, picture, 0])
+    }
+    if !card_command(card, COPY_FROM_CARD, WAIT_UNTIL_DRAWN, SCREEN_CONTEXT, [0, 0, 0, width, height, 1, 0, 0, picture, 0, width * 4, 0]) { return false }
+    wait_for_next_frame(record)
+    card_command(card, CONNECT_TO_SCREEN, 0, 0, [0, 0, width, height, 0, CONSOLE_PICTURE]) && show_screen_memory(card)
 }
 
 fn next_picture() -> u64 needs { Cpu, Place } {
@@ -212,6 +227,24 @@ fn next_picture() -> u64 needs { Cpu, Place } {
 
 /// Surfaces 1 and 2 are for drawing on those pictures.
 fn next_surface() -> u64 needs { Cpu, Place } { 1 + next_picture() - SCREEN_PICTURES }
+
+fn time_until(when: u64) -> u64 needs { Cpu } {
+    let now = Cpu.clock()
+    if now < when { when - now } else { 0 }
+}
+
+/// Keeps frames evenly spaced. Sleeping lasts until the next tick, up to 10 ms away, so only sleep if
+/// there's time for that.
+fn wait_for_next_frame(record: u64) needs { Cpu, Place } {
+    let second = Cpu.clock_speed()
+    let next = Cpu.load64(record + GPU_NEXT)
+    while time_until(next) > 0 {
+        if time_until(next) > second / 90 { sleep_ms(1) }
+    }
+    let now = Cpu.clock()
+    let period = second / FRAMES_PER_SECOND
+    Cpu.store64(record + GPU_NEXT, if now > next + period { now + period } else { next + period })
+}
 
 /// The slot of a letter, or SLOT_COUNT for one with nothing to draw.
 fn slot_for(letter: u64) -> u64 { if letter <= 32 || letter >= 127 { SLOT_COUNT } else { letter - 32 } }

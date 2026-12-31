@@ -26,6 +26,7 @@ const CONNECT_TO_SCREEN: u64 = 0x103
 const SHOW_CHANGES: u64 = 0x104
 const COPY_TO_CARD: u64 = 0x105
 const GIVE_MEMORY: u64 = 0x106
+const COPY_FROM_CARD: u64 = 0x206 // only for pictures made for 3D
 
 const COMMAND_HEADER: u64 = 24
 const FIRST_ERROR: u64 = 0x1200
@@ -84,6 +85,21 @@ fn start_card(device: u64) -> bool needs { Cpu, Place } {
     true
 }
 
+/// Shows the picture that's in our memory, at machine(SCREEN).
+fn show_screen_memory(card: u64) -> bool needs { Cpu, Place } {
+    let width = machine(SCREEN_WIDTH)
+    let height = machine(SCREEN_HEIGHT)
+    card_command(card, COPY_TO_CARD, 0, 0, [0, 0, width, height, 0, 0, CONSOLE_PICTURE, 0]) &&
+        card_command(card, SHOW_CHANGES, 0, 0, [0, 0, width, height, CONSOLE_PICTURE, 0])
+}
+
+/// Lets one of the card's pictures be copied to our memory for the screen.
+fn give_screen_memory(card: u64, picture: u64) -> bool needs { Cpu, Place } {
+    let memory = machine(SCREEN)
+    let size = machine(SCREEN_WIDTH) * machine(SCREEN_HEIGHT) * 4
+    long_card_command(card, GIVE_MEMORY, 0, 0, [picture, 1], [memory & 0xffffffff, memory >> 32, size, 0])
+}
+
 /// Sends the card a command, and waits for the answer. Returns whether it worked.
 fn card_command(card: u64, kind: u64, flags: u64, context: u64, details: Vec<u64>) -> bool needs { Cpu, Place } {
     long_card_command(card, kind, flags, context, details, [])
@@ -121,13 +137,8 @@ pub fn blood_show_console(_unused: u64) needs { Cpu, Place, GraphicsThread } {
         stop_gpu_screen() // it only ends if something went wrong
     }
     let card = machine(CARD)
-    let width = machine(SCREEN_WIDTH)
-    let height = machine(SCREEN_HEIGHT)
     while true {
-        if take_screen_changed() {
-            let _ = card_command(card, COPY_TO_CARD, 0, 0, [0, 0, width, height, 0, 0, CONSOLE_PICTURE, 0])
-            let _ = card_command(card, SHOW_CHANGES, 0, 0, [0, 0, width, height, CONSOLE_PICTURE, 0])
-        }
+        if take_screen_changed() { let _ = show_screen_memory(card) }
         sleep_ms(1) // until the next tick
     }
 }

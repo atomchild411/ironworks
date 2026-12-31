@@ -114,7 +114,7 @@ fn spin_cube(width: u64, height: u64) needs { Cpu, Place } {
 
         good = begin_frame() &&
             run_3d(SCREEN_CONTEXT, draw_cube(next_surface(), around.0, around.1, over.0, over.1, width.to_f32() / height.to_f32())) &&
-            end_frame()
+            end_frame(false)
         frames += 1
     }
     let took = ms_since(start)
