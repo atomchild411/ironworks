@@ -1,0 +1,74 @@
+/// Finds out what hardware this machine has and where it is.
+///
+/// Started directly by QEMU, BloodOS assumes the layout of QEMU's `virt` machine, which is what
+/// boot/cpu.S fills in. Started through UEFI firmware, as in Parallels, it reads the firmware's
+/// ACPI tables, which describe the hardware, and replaces those values.
+namespace bloodos
+
+// Where things are in the machine's description.
+const UART: u64 = 0 // the serial port; 0 if there isn't one
+const UART_INTERRUPT: u64 = 8
+const COLLECTOR_VERSION: u64 = 16 // of the interrupt controller: 2, 3 or 4
+const COLLECTOR: u64 = 24
+const CPU_SIDE: u64 = 32 // version 2 only
+const CORE_COLLECTORS: u64 = 40 // version 3 and up: a part for each core
+const FIRMWARE_CALL: u64 = 48 // the instruction that calls the firmware: 0 for hvc, 1 for smc
+const SCREEN: u64 = 56 // the address of its pixels; 0 if there isn't one
+const SCREEN_WIDTH: u64 = 64
+const SCREEN_HEIGHT: u64 = 72
+const SCREEN_LINE: u64 = 80 // bytes from one line to the next
+
+fn machine(what: u64) -> u64 needs { Cpu, Place } { Cpu.load64(Place.machine().raw() + what) }
+fn set_machine(what: u64, value: u64) needs { Cpu, Place } { Cpu.store64(Place.machine().raw() + what, value) }
+
+/// Only for UEFI. `info` is what boot/uefi.S noted: the screen's address, width, height and line
+/// length in pixels, then the address of the ACPI tables.
+@c_fn("k_find_hardware", signal_safe: true)
+pub fn find_hardware(info: u64) needs { Cpu, Place } {
+    set_machine(SCREEN, Cpu.load64(info))
+    set_machine(SCREEN_WIDTH, Cpu.load64(info + 8))
+    set_machine(SCREEN_HEIGHT, Cpu.load64(info + 16))
+    set_machine(SCREEN_LINE, Cpu.load64(info + 24) * 4)
+    set_machine(UART, 0)
+
+    let root = Cpu.load64(info + 32)
+    if root == 0 { return }
+    let list = load_parts(root + 24, 8)
+    let at = list + 36
+    while at < list + load_parts(list + 4, 4) {
+        read_table(load_parts(at, 8))
+        at += 8
+    }
+}
+
+/// Reads a number of `size` bytes. ACPI tables don't line numbers up, so go byte by byte.
+fn load_parts(address: u64, size: u64) -> u64 needs { Cpu } {
+    let n: u64 = 0
+    for i: u64 in 0..size { n = n | Cpu.load8(address + i) << (i * 8) }
+    n
+}
+
+fn read_table(table: u64) needs { Cpu, Place } {
+    let name = load_parts(table, 4)
+    if name == 0x52435053 { // SPCR: the serial port
+        set_machine(UART, load_parts(table + 44, 8))
+        set_machine(UART_INTERRUPT, load_parts(table + 54, 4))
+    } else if name == 0x50434146 { // FACP: among much else, how to call the firmware
+        set_machine(FIRMWARE_CALL, if load_parts(table + 129, 2) & 2 != 0 { 0 } else { 1 })
+    } else if name == 0x43495041 { // APIC: the interrupt controller
+        let at = table + 44
+        while at < table + load_parts(table + 4, 4) {
+            let kind = Cpu.load8(at)
+            if kind == 11 && machine(CORE_COLLECTORS) == 0 { // a core
+                set_machine(CPU_SIDE, load_parts(at + 32, 8))
+                set_machine(CORE_COLLECTORS, load_parts(at + 60, 8))
+            } else if kind == 12 {
+                set_machine(COLLECTOR, load_parts(at + 8, 8))
+                set_machine(COLLECTOR_VERSION, Cpu.load8(at + 20))
+            } else if kind == 14 {
+                set_machine(CORE_COLLECTORS, load_parts(at + 4, 8))
+            }
+            at += Cpu.load8(at + 1)
+        }
+    }
+}

@@ -1,9 +1,10 @@
 # BloodOS
 
-A tiny kernel in Blood and assembly, with no C, that boots on an emulated 64-bit ARM machine with no operating system.
+A tiny kernel in Blood and assembly, with no C, that boots on a 64-bit ARM virtual machine with no operating system.
 
-    ./run.sh
-    CORES=1 ./run.sh    # 1 to 8 CPU cores; the default is 4
+    ./run.sh            # in QEMU
+    ./parallels.sh      # in Parallels Desktop
+    CORES=1 ./run.sh    # 1 to 8 CPU cores; the default is 4 (works for both)
 
 It starts a command prompt. Type `help` for the commands, `demo` for a tour, and `off` or Ctrl-C to
 quit. Backspace works, Ctrl-U clears the line, and the up arrow brings back the last command.
@@ -16,9 +17,12 @@ quit. Backspace works, Ctrl-U clears the line, and the up arrow brings back the 
 | `shell.blood` | Reads what you type and runs commands |
 | `demo.blood` | The `demo` command |
 | **`kernel/hardware/`** | **Devices and the CPU** |
-| `console.blood` | Prints over the serial port |
+| `machine.blood` | Finds out what hardware there is |
+| `console.blood` | Prints to the serial port and the screen |
+| `screen.blood`, `font.blood` | Draws text on the screen |
+| `interrupts.blood` | The interrupt controller, versions 2 and 3 |
 | `keyboard.blood` | Receives what you type |
-| `timer.blood` | Interrupts, and a timer that ticks 100 times a second |
+| `timer.blood` | A timer that ticks 100 times a second |
 | `cores.blood` | Starts the other CPU cores |
 | `cpu.blood` | Assembly helpers, fixed addresses, and the rules for sharing data between cores |
 | **`kernel/threads/`** | **Threads** |
@@ -34,6 +38,7 @@ quit. Backspace works, Ctrl-U clears the line, and the up arrow brings back the 
 | `keep.blood` | Stops Blood leaving out functions that only its runtime calls |
 | **`boot/`** | **Assembly** |
 | `boot/start.S` | First instructions, and switching between threads |
+| `boot/uefi.S` | Starts from UEFI firmware, as in Parallels |
 | `boot/cpu.S` | Assembly helpers: memory access, CPU and clock control, `printf` arguments |
 | `boot/link.ld` | Memory layout, and which Blood function answers each C library name |
 | `c-version.tar.gz` | The earlier version, with these parts in C |
@@ -59,6 +64,18 @@ length and other internals: that is a current limit of Blood.
 Every Blood file here is in the `bloodos` namespace, whatever its folder, so they can use each
 other's functions without imports.
 
+## Parallels
+
+`./parallels.sh` makes a virtual machine called BloodOS the first time, puts the latest build on its
+disk, starts it, and connects this terminal to its serial port. What you type here also shows up on
+its screen. Typing in the Parallels window doesn't work yet: that needs a USB keyboard driver.
+
+Ctrl-C disconnects the terminal and leaves BloodOS running. `./parallels.sh connect` reconnects.
+The virtual machine's files are in `parallels/`. To remove it: `prlctl delete BloodOS`.
+
+Parallels starts BloodOS through UEFI firmware, which loads `EFI/BOOT/BOOTAA64.EFI` from the disk.
+The firmware's ACPI tables then say where the serial port and other hardware are.
+
 ## Threads
 
 `start_thread` runs any `@export` function that takes one number, and `wait_for_thread` waits for it
@@ -77,5 +94,6 @@ heap, the scheduler and the console) has a lock. The rules are in `kernel/hardwa
 - Wait for every thread you start, once. Until then its memory can't be used again.
 - The functions marked `signal_safe` have no crash recovery: a failed check in one stops the machine with a CPU fault.
 - No files, and no way to stop a command early.
-- Only tested in QEMU's `virt` machine. Real hardware would also need cache clean-up when a core starts.
+- Only tested in QEMU's `virt` machine and in Parallels Desktop 27 on Apple Silicon, not on a real board.
+- It uses at most 256 MB of memory, however much the machine has.
 - Blood doesn't support bare metal, so a new Blood version may need new stand-ins in `kernel/runtime/system.blood`.

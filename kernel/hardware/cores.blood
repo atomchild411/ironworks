@@ -22,11 +22,10 @@ fn start_cores() -> u64 needs { Cpu, Place } {
     count
 }
 
-/// The first Blood code that each of the other cores runs. It carries on as that core's idle
+/// The first Blood code that each of the other cores runs, once its memory is set up. It carries on as that core's idle
 /// thread, and the timer brings in the scheduler.
 @c_fn("k_core_main", signal_safe: true)
 pub fn core_main() needs { Cpu, Place } {
-    start_mmu()
     start_timer()
     idle()
 }

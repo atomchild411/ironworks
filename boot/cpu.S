@@ -28,21 +28,40 @@ cpu_store64:
 
 // ---- CPU control ----
 
-// cpu_start_mmu(table, memory_types, settings): see kernel/memory/mmu.blood.
-.global cpu_start_mmu
+// cpu_start_mmu(table, memory_types, settings): see kernel/memory/mmu.blood. The settings are also
+// kept for the other cores, which start with virtual memory off. A core in that state doesn't use
+// the caches, so dc cvac sends the settings on to memory itself.
+.global cpu_start_mmu, cpu_join_mmu
 cpu_start_mmu:
+    ldr     x3, =mmu_settings
+    stp     x0, x1, [x3]
+    str     x2, [x3, #16]
+    dc      cvac, x3
+    dsb     ish
+
+// Sets up virtual memory with the settings from above. It uses no memory other than those, because
+// what a core sees there differs while virtual memory is off.
+cpu_join_mmu:
+    ldr     x3, =mmu_settings
+    ldp     x0, x1, [x3]
+    ldr     x2, [x3, #16]
+    mrs     x3, sctlr_el1
+    bic     x4, x3, #1              // UEFI firmware leaves it on, with other tables
+    msr     sctlr_el1, x4
+    isb
     msr     mair_el1, x1
     msr     tcr_el1, x2
     msr     ttbr0_el1, x0
     dsb     ish                     // finish those writes...
-    tlbi    vmalle1                 // ...and forget any old translations
+    tlbi    vmalle1                 // ...and forget any old translations and instructions
+    ic      iallu
     dsb     ish
     isb
-    mrs     x3, sctlr_el1
     orr     x3, x3, #(1 << 0)       // virtual memory on
     orr     x3, x3, #(1 << 2)       // data cache on
     orr     x3, x3, #(1 << 12)      // instruction cache on
     bic     x3, x3, #(1 << 1)       // allow unaligned reads and writes
+    bic     x3, x3, #(1 << 19)      // allow running code from memory that can be written
     msr     sctlr_el1, x3
     isb
     ret
@@ -153,7 +172,41 @@ cpu_power_off:
 // cpu_firmware(request, a, b, c): asks the machine's firmware for something, and returns its answer.
 .global cpu_firmware
 cpu_firmware:
+    ldr     x9, =cpu_machine
+    ldr     x9, [x9, #48]           // FIRMWARE_CALL
+    cbnz    x9, 1f
     hvc     #0
+    ret
+1:  smc     #0
+    ret
+
+// The interrupt controller's registers in the CPU, for version 3. See kernel/hardware/interrupts.blood.
+.global cpu_start_interrupt_registers, cpu_take_interrupt, cpu_finish_interrupt, cpu_interrupt_other_cores
+cpu_start_interrupt_registers:
+    mrs     x0, icc_sre_el1
+    orr     x0, x0, #1              // use registers, not memory
+    msr     icc_sre_el1, x0
+    isb
+    mov     x0, #0xff
+    msr     icc_pmr_el1, x0         // let every priority through
+    msr     icc_ctlr_el1, xzr
+    mov     x0, #1
+    msr     icc_igrpen1_el1, x0     // on
+    isb
+    ret
+cpu_take_interrupt:
+    mrs     x0, icc_iar1_el1
+    dsb     sy
+    ret
+cpu_finish_interrupt:
+    msr     icc_eoir1_el1, x0
+    isb
+    ret
+cpu_interrupt_other_cores:
+    dsb     ishst                   // let them see our changes first
+    mov     x0, #(1 << 40)          // interrupt 0, to all but this core
+    msr     icc_sgi1r_el1, x0
+    isb
     ret
 
 // cpu_call(function, argument): calls the function at an address.
@@ -230,6 +283,12 @@ cpu_keys_lock:      .skip 64
 cpu_keys:           .skip 16 + 1024
 .balign 64
 
+// What the screen shows. kernel/hardware/screen.blood says how it works.
+.global cpu_screen
+cpu_screen:         .skip 64 + 160 * 72
+.balign 64
+mmu_settings:       .skip 64
+
 // For reporting a crash, when the thread's own stack may be the problem.
 .balign 16
 .global cpu_emergency_stack
@@ -242,8 +301,17 @@ cpu_first_core:     .skip 64 * 8
 // The first thread's record. kernel/threads/thread.blood says what's in it.
 cpu_first_thread:   .skip 64
 
-// The list of environment variables: empty.
+// What hardware there is: see kernel/hardware/machine.blood. These are for QEMU's `virt` machine.
 .data
+.balign 8
+.global cpu_machine
+cpu_machine:
+    .quad 0x09000000, 33            // serial port and its interrupt
+    .quad 2, 0x08000000, 0x08010000, 0  // interrupt controller
+    .quad 0                         // call the firmware with hvc
+    .quad 0, 0, 0, 0                // no screen
+
+// The list of environment variables: empty.
 .balign 8
 .global environ
 environ:        .quad no_variables

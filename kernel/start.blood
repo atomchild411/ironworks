@@ -18,6 +18,7 @@ fn run_initializers() needs { Cpu, Place, Runtime } {
 pub fn kmain() needs { Cpu, Place, Runtime, Shell } {
     init_thread_locals(Place.tls_base().raw())
     run_initializers()
+    start_console()
     start_scheduler()
     start_interrupts()
     start_timer()
@@ -28,7 +29,7 @@ pub fn kmain() needs { Cpu, Place, Runtime, Shell } {
     print_decimal(start_cores())
     print("\n")
 
-    print("Type help for a list of commands, or press Ctrl-C to quit the emulator.\n")
+    print("Type help for a list of commands, or off to switch off.\n")
 
     // The prompt never ends by itself, so if it does, it crashed. Start it again.
     while true {
@@ -40,7 +41,7 @@ pub fn kmain() needs { Cpu, Place, Runtime, Shell } {
 /// boot/start.S calls this when the CPU hits an error, such as a bad memory access, and it stops
 /// the machine. It prints without the lock, because the crash may have happened during printing.
 @c_fn("k_fault", signal_safe: true)
-pub fn kfault(reason: u64, instruction: u64, address: u64) needs { Cpu } {
+pub fn kfault(reason: u64, instruction: u64, address: u64) needs { Cpu, Place } {
     let thread = Cpu.this_thread()
     let stack_end = Cpu.load64(thread + THREAD_STACK_END)
     if stack_end != 0 && address >= stack_end && address < stack_end + PAGE_SIZE {

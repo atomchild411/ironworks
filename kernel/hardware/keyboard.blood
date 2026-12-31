@@ -2,9 +2,7 @@
 /// a thread reads them.
 namespace bloodos
 
-const UART_STATUS: u64 = 0x09000018
-const UART_ALLOW_INTERRUPTS: u64 = 0x09000038
-const UART_NOTHING_RECEIVED: u64 = 0x10
+const UART_ALLOW_INTERRUPTS: u64 = 0x38
 const UART_RECEIVED: u64 = 0x50 // two kinds of interrupt: enough bytes, or a few and then a pause
 
 // Where things are in the buffer, which boot/cpu.S has space for. The counts only go up, and the
@@ -14,23 +12,25 @@ const KEYS_TAKEN: u64 = 8
 const KEYS_START: u64 = 16
 const KEYS_SIZE: u64 = 1024
 
-fn start_keyboard() needs { Cpu } {
-    allow_shared_interrupt(KEYBOARD_INTERRUPT)
-    Cpu.store32(UART_ALLOW_INTERRUPTS, UART_RECEIVED)
+fn start_keyboard() needs { Cpu, Place } {
+    if machine(UART) == 0 { return }
+    allow_shared_interrupt(machine(UART_INTERRUPT))
+    Cpu.store32(machine(UART) + UART_ALLOW_INTERRUPTS, UART_RECEIVED)
 }
 
 /// Moves what has been typed into the buffer. If it's full, the rest stay
 /// in the serial port, and `read_key` turns its interrupts back on once there is room.
 fn handle_keyboard() needs { Cpu, Place } {
+    let uart = machine(UART)
     let keys = Place.keys().raw()
     let saved = Cpu.lock(Place.keys_lock().raw())
-    while Cpu.load32(UART_STATUS) & UART_NOTHING_RECEIVED == 0 {
+    while Cpu.load32(uart + UART_STATUS) & UART_NOTHING_RECEIVED == 0 {
         let added = Cpu.load64(keys + KEYS_ADDED)
         if added - Cpu.load64(keys + KEYS_TAKEN) == KEYS_SIZE {
-            Cpu.store32(UART_ALLOW_INTERRUPTS, 0)
+            Cpu.store32(uart + UART_ALLOW_INTERRUPTS, 0)
             break
         }
-        Cpu.store8(keys + KEYS_START + added % KEYS_SIZE, Cpu.load32(UART_DATA) & 0xff) // this takes it
+        Cpu.store8(keys + KEYS_START + added % KEYS_SIZE, Cpu.load32(uart + UART_DATA) & 0xff) // this takes it
         Cpu.store64(keys + KEYS_ADDED, added + 1)
     }
     Cpu.unlock(Place.keys_lock().raw(), saved)
@@ -54,7 +54,7 @@ fn read_key() -> u64 needs { Cpu, Place } {
         let key = Cpu.load8(keys + KEYS_START + taken % KEYS_SIZE)
         if found {
             Cpu.store64(keys + KEYS_TAKEN, taken + 1)
-            Cpu.store32(UART_ALLOW_INTERRUPTS, UART_RECEIVED)
+            Cpu.store32(machine(UART) + UART_ALLOW_INTERRUPTS, UART_RECEIVED)
         }
         Cpu.unlock(Place.keys_lock().raw(), saved)
         if found { return key }

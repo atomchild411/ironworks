@@ -14,6 +14,25 @@
 .section .text.boot, "ax"
 .global _start
 _start:
+    b       start_directly          // QEMU starts here
+    b       start_from_uefi         // boot/uefi.S starts here, with the address of what it noted in x0
+    .quad   __stack_top - _start    // how much memory boot/uefi.S should reserve
+
+start_from_uefi:
+    mov     x19, x0
+
+    // QEMU clears the memory for variables that start at zero, but here it's up to us.
+    ldr     x1, =__bss_start
+    ldr     x2, =__stack_top
+1:  stp     xzr, xzr, [x1], #16
+    cmp     x1, x2
+    b.lo    1b
+    b       start
+
+start_directly:
+    mov     x19, #0
+
+start:
     // Give Blood a stack. It grows down from __stack_top (see link.ld).
     ldr     x0, =__stack_top
     mov     sp, x0
@@ -41,6 +60,10 @@ _start:
     ldr     x0, =cpu_first_thread
     msr     sp_el0, x0
 
+    cbz     x19, 1f
+    mov     x0, x19
+    bl      k_find_hardware         // kernel/hardware/machine.blood
+1:
     bl      k_mmu_on                // kernel/memory/mmu.blood
     bl      k_main                  // kernel/start.blood; it switches the machine off when it's done
 
@@ -54,7 +77,10 @@ halt:
 // one more, using the memory of its idle thread.
 .global core_start
 core_start:
-    msr     tpidr_el1, x0
+    mov     x19, x0
+    bl      cpu_join_mmu            // before touching anything the first core has written
+    msr     tpidr_el1, x19
+    mov     x0, x19
     ldr     x1, [x0, #16]           // CORE_IDLE_THREAD
     msr     sp_el0, x1              // that's the thread it is running
     ldr     x2, [x1]                // THREAD_STACK_POINTER: a frame at the top of its stack

@@ -1,0 +1,98 @@
+/// The interrupt controller, which sits between devices and the CPU. It has two halves: one
+/// collects interrupts from devices, the other hands them to a core.
+///
+/// There are two designs in use. In version 2 (QEMU's default) a core talks to its half through
+/// memory. In version 3 (Parallels, and newer machines) it uses CPU registers instead, and each
+/// core also has a collector of its own for interrupts 0 to 31.
+namespace bloodos
+
+// In the collector. The first has one bit for each interrupt, the others a byte or 8 bytes.
+const COLLECTOR_ON: u64 = 0
+const COLLECTOR_GROUP: u64 = 0x80
+const COLLECTOR_ALLOW: u64 = 0x100
+const COLLECTOR_PRIORITY: u64 = 0x400
+const COLLECTOR_TARGETS: u64 = 0x800 // version 2: which cores get it
+const COLLECTOR_SEND: u64 = 0xf00 // version 2: interrupts other cores
+const COLLECTOR_ROUTE: u64 = 0x6000 // version 3: which core gets it
+const SEND_TO_ALL_OTHERS: u64 = 0x1000000
+
+// In a core's half, for version 2.
+const CPU_SIDE_ON: u64 = 0
+const CPU_SIDE_MINIMUM_PRIORITY: u64 = 4
+const CPU_SIDE_TAKE: u64 = 0xc // reading this takes the next interrupt
+const CPU_SIDE_DONE: u64 = 0x10 // writing it back here says we've handled it
+
+// In a core's own collector, for version 3.
+const CORE_COLLECTOR_SIZE: u64 = 0x20000
+const CORE_COLLECTOR_WAKE: u64 = 0x14
+const CORE_COLLECTOR_INTERRUPTS: u64 = 0x10000 // from here on it's laid out like the main one
+
+const WAKE_INTERRUPT: u64 = 0 // from another core: nothing to handle, but the scheduler runs next
+const TIMER_INTERRUPT: u64 = 27
+const NOTHING_WAITING: u64 = 1020 // this number and above aren't real interrupts
+
+/// Setup that the whole machine needs once.
+fn start_interrupts() needs { Cpu, Place } {
+    Cpu.store32(machine(COLLECTOR) + COLLECTOR_ON, if machine(COLLECTOR_VERSION) == 2 { 1 } else { 0x13 })
+}
+
+/// Setup that each core does for itself.
+fn start_core_interrupts() needs { Cpu, Place } {
+    let collector = machine(COLLECTOR)
+    if machine(COLLECTOR_VERSION) != 2 {
+        collector = machine(CORE_COLLECTORS) + this_core_number() * CORE_COLLECTOR_SIZE
+        Cpu.store32(collector + CORE_COLLECTOR_WAKE, 0)
+        while Cpu.load32(collector + CORE_COLLECTOR_WAKE) & 4 != 0 {} // it's still asleep
+        collector += CORE_COLLECTOR_INTERRUPTS
+        Cpu.store32(collector + COLLECTOR_GROUP, 0xffffffff)
+    }
+    Cpu.store8(collector + COLLECTOR_PRIORITY + TIMER_INTERRUPT, 0x80)
+    Cpu.store8(collector + COLLECTOR_PRIORITY + WAKE_INTERRUPT, 0x80)
+    Cpu.store32(collector + COLLECTOR_ALLOW, 1 << TIMER_INTERRUPT | 1 << WAKE_INTERRUPT)
+
+    // Let every priority through, and switch on.
+    if machine(COLLECTOR_VERSION) == 2 {
+        Cpu.store32(machine(CPU_SIDE) + CPU_SIDE_MINIMUM_PRIORITY, 0xff)
+        Cpu.store32(machine(CPU_SIDE) + CPU_SIDE_ON, 1)
+    } else {
+        Cpu.start_interrupt_registers()
+    }
+}
+
+/// Lets a device interrupt the first core. Numbers from 32 up belong to devices that all cores
+/// share, so this is needed once.
+fn allow_shared_interrupt(number: u64) needs { Cpu, Place } {
+    let collector = machine(COLLECTOR)
+    let bit = 1 << (number % 32)
+    Cpu.store8(collector + COLLECTOR_PRIORITY + number, 0x80)
+    if machine(COLLECTOR_VERSION) == 2 {
+        Cpu.store8(collector + COLLECTOR_TARGETS + number, 1)
+    } else {
+        let group = collector + COLLECTOR_GROUP + number / 32 * 4
+        Cpu.store32(group, Cpu.load32(group) | bit)
+        Cpu.store64(collector + COLLECTOR_ROUTE + number * 8, 0)
+    }
+    Cpu.store32(collector + COLLECTOR_ALLOW + number / 32 * 4, bit)
+}
+
+/// Interrupts every other core, so that idle ones look for work now instead of at their next tick.
+fn wake_other_cores() needs { Cpu, Place } {
+    if machine(COLLECTOR_VERSION) == 2 {
+        Cpu.store32(machine(COLLECTOR) + COLLECTOR_SEND, SEND_TO_ALL_OTHERS | WAKE_INTERRUPT)
+    } else {
+        Cpu.interrupt_other_cores()
+    }
+}
+
+/// Handles one interrupt from a device. No other can arrive on this core until it's done.
+fn handle_device() needs { Cpu, Place } {
+    let old = machine(COLLECTOR_VERSION) == 2
+    let taken = if old { Cpu.load32(machine(CPU_SIDE) + CPU_SIDE_TAKE) } else { Cpu.take_interrupt() }
+    let number = if old { taken & 0x3ff } else { taken & 0xffffff }
+    if number >= NOTHING_WAITING { return }
+
+    if number == TIMER_INTERRUPT { handle_timer() }
+    if number == machine(UART_INTERRUPT) { handle_keyboard() }
+
+    if old { Cpu.store32(machine(CPU_SIDE) + CPU_SIDE_DONE, taken) } else { Cpu.finish_interrupt(taken) }
+}

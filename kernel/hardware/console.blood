@@ -1,12 +1,26 @@
-/// Text output through the serial port of QEMU's `virt` machine.
+/// Text output, to the serial port and the screen: whichever this machine has.
 ///
 /// Threads and cores share the port. The `print` functions hold a lock, so each piece of text
 /// comes out whole. To keep several pieces together, use the `put` functions between `begin_print`
 /// and `end_print`.
 namespace bloodos
 
-/// Writing a byte to this address sends it.
-const UART_DATA: u64 = 0x09000000
+// In the serial port, a PL011.
+const UART_DATA: u64 = 0 // writing a byte here sends it; reading takes one that was received
+const UART_STATUS: u64 = 0x18
+const UART_FORMAT: u64 = 0x2c
+const UART_CONTROL: u64 = 0x30
+const UART_NOTHING_RECEIVED: u64 = 0x10
+const UART_CANT_SEND_YET: u64 = 0x20
+
+fn start_console() needs { Cpu, Place } {
+    let uart = machine(UART)
+    if uart != 0 {
+        Cpu.store32(uart + UART_FORMAT, 0x60) // 8 bits at a time, and an interrupt for each byte
+        Cpu.store32(uart + UART_CONTROL, 0x301) // on, both ways
+    }
+    start_screen()
+}
 
 fn begin_print() -> u64 needs { Cpu, Place } { Cpu.lock(Place.console_lock().raw()) }
 fn end_print(saved: u64) needs { Cpu, Place } { Cpu.unlock(Place.console_lock().raw(), saved) }
@@ -23,14 +37,23 @@ fn print_decimal(n: u64) needs { Cpu, Place } {
     end_print(saved)
 }
 
-fn put_byte(byte: u64) needs { Cpu } { Cpu.store32(UART_DATA, byte) }
+fn put_byte(byte: u64) needs { Cpu, Place } {
+    let uart = machine(UART)
+    if uart != 0 {
+        // Don't wait for ever, in case nothing is reading the other end.
+        let tries: u64 = 0
+        while tries < 100000 && Cpu.load32(uart + UART_STATUS) & UART_CANT_SEND_YET != 0 { tries += 1 }
+        Cpu.store32(uart + UART_DATA, byte)
+    }
+    show_on_screen(byte)
+}
 
-fn put_text(text: str) needs { Cpu } {
+fn put_text(text: str) needs { Cpu, Place } {
     for i: u64 in 0..text.len() { put_byte(text.byte(i).to_u64()) }
 }
 
 /// Prints C-style text: the bytes at `address`, up to a 0.
-fn put_text_at(address: u64) needs { Cpu } {
+fn put_text_at(address: u64) needs { Cpu, Place } {
     let at = address
     let byte = Cpu.load8(at)
     while byte != 0 {
@@ -40,7 +63,7 @@ fn put_text_at(address: u64) needs { Cpu } {
     }
 }
 
-fn put_decimal(n: u64) needs { Cpu } {
+fn put_decimal(n: u64) needs { Cpu, Place } {
     let place: u64 = 1
     while n / place >= 10 { place *= 10 }
     while place > 0 {
@@ -51,7 +74,7 @@ fn put_decimal(n: u64) needs { Cpu } {
 
 fn hex_digit(n: u64) -> u64 { if n < 10 { 48 + n } else { 87 + n } }
 
-fn put_hex(n: u64) needs { Cpu } {
+fn put_hex(n: u64) needs { Cpu, Place } {
     put_text("0x")
     let shift: u64 = 64
     while shift > 0 {

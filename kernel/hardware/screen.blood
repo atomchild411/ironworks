@@ -1,0 +1,112 @@
+/// Text on the screen, when the machine has one. It shows what goes to the serial port.
+///
+/// The console's lock covers all of this. A copy of the text is kept in ordinary memory, because
+/// reading the screen back is slow: scrolling redraws only the letters that change.
+namespace bloodos
+
+const PIXELS_PER_DOT: u64 = 2 // pixels, across and down
+const CELL_WIDTH: u64 = 12 // 6 dots: 5 for the letter, 1 for the gap
+const CELL_HEIGHT: u64 = 20 // 10 dots: 8 for the letter, 2 for the gap
+const MOST_COLUMNS: u64 = 160
+const MOST_ROWS: u64 = 72
+const TEXT_COLOUR: u64 = 0xe0e0e0
+const BACKGROUND: u64 = 0x100c10
+const SPACE: u64 = 32
+
+// Where things are in the space that boot/cpu.S sets aside.
+const AT_COLUMN: u64 = 0
+const AT_ROW: u64 = 8
+const IN_ESCAPE: u64 = 16 // 1 while receiving a command like "clear the screen"
+const SCREEN_TEXT: u64 = 64 // MOST_COLUMNS bytes for each row
+
+fn columns() -> u64 needs { Cpu, Place } { smaller(machine(SCREEN_WIDTH) / CELL_WIDTH, MOST_COLUMNS) }
+fn rows() -> u64 needs { Cpu, Place } { smaller(machine(SCREEN_HEIGHT) / CELL_HEIGHT, MOST_ROWS) }
+fn smaller(a: u64, b: u64) -> u64 { if a < b { a } else { b } }
+
+fn start_screen() needs { Cpu, Place } {
+    if machine(SCREEN) == 0 { return }
+    for y: u64 in 0..machine(SCREEN_HEIGHT) {
+        let line = machine(SCREEN) + y * machine(SCREEN_LINE)
+        for x: u64 in 0..machine(SCREEN_WIDTH) { Cpu.store32(line + x * 4, BACKGROUND) }
+    }
+    let _ = Cpu.fill(Place.screen().raw() + SCREEN_TEXT, 32, MOST_COLUMNS * MOST_ROWS)
+    move_cursor(0, 0)
+}
+
+/// Draws a letter, or its reverse, which marks where the next one will go.
+fn draw(column: u64, row: u64, letter: u64, reverse: bool) needs { Cpu, Place } {
+    let glyph = if letter > 32 && letter < 127 { FONT[letter - 32] } else { 0 }
+    let start = machine(SCREEN) + row * CELL_HEIGHT * machine(SCREEN_LINE) + column * CELL_WIDTH * 4
+    for y: u64 in 0..CELL_HEIGHT {
+        let dot_y = y / PIXELS_PER_DOT
+        let line = start + y * machine(SCREEN_LINE)
+        for x: u64 in 0..CELL_WIDTH {
+            let dot_x = x / PIXELS_PER_DOT
+            // The first dot of space is above the letter, the rest below it.
+            let lit = dot_x < 5 && dot_y >= 1 && dot_y < 9 && glyph >> ((4 - dot_x) * 8 + dot_y - 1) & 1 == 1
+            Cpu.store32(line + x * 4, if lit != reverse { TEXT_COLOUR } else { BACKGROUND })
+        }
+    }
+}
+
+fn text_at(column: u64, row: u64) -> u64 needs { Place } { Place.screen().raw() + SCREEN_TEXT + row * MOST_COLUMNS + column }
+
+fn set_letter(column: u64, row: u64, letter: u64) needs { Cpu, Place } {
+    if Cpu.load8(text_at(column, row)) == letter { return }
+    Cpu.store8(text_at(column, row), letter)
+    draw(column, row, letter, false)
+}
+
+fn move_cursor(column: u64, row: u64) needs { Cpu, Place } {
+    let state = Place.screen().raw()
+    let old_column = Cpu.load64(state + AT_COLUMN)
+    let old_row = Cpu.load64(state + AT_ROW)
+    draw(old_column, old_row, Cpu.load8(text_at(old_column, old_row)), false)
+    Cpu.store64(state + AT_COLUMN, column)
+    Cpu.store64(state + AT_ROW, row)
+    draw(column, row, Cpu.load8(text_at(column, row)), true)
+}
+
+fn scroll() needs { Cpu, Place } {
+    let last = rows() - 1
+    for row: u64 in 0..last {
+        for column: u64 in 0..columns() { set_letter(column, row, Cpu.load8(text_at(column, row + 1))) }
+    }
+    for column: u64 in 0..columns() { set_letter(column, last, SPACE) }
+}
+
+fn clear_screen() needs { Cpu, Place } {
+    for row: u64 in 0..rows() { for column: u64 in 0..columns() { set_letter(column, row, SPACE) } }
+    move_cursor(0, 0)
+}
+
+fn show_on_screen(byte: u64) needs { Cpu, Place } {
+    if machine(SCREEN) == 0 { return }
+    let state = Place.screen().raw()
+    let column = Cpu.load64(state + AT_COLUMN)
+    let row = Cpu.load64(state + AT_ROW)
+
+    // Commands start with Escape and end with a letter. The only one BloodOS sends is "clear".
+    if byte == 27 { Cpu.store64(state + IN_ESCAPE, 1); return }
+    if Cpu.load64(state + IN_ESCAPE) == 1 {
+        if byte >= 64 && byte != 91 {
+            Cpu.store64(state + IN_ESCAPE, 0)
+            if byte == 74 { clear_screen() } // J
+        }
+        return
+    }
+
+    if byte == 8 { // back
+        if column > 0 { move_cursor(column - 1, row) }
+        return
+    }
+    if byte != 10 {
+        Cpu.store8(text_at(column, row), byte) // moving the cursor draws it
+        if column + 1 < columns() { move_cursor(column + 1, row); return }
+    }
+    // A new line, asked for or because this one is full.
+    if row + 1 < rows() { move_cursor(0, row + 1); return }
+    move_cursor(0, row)
+    scroll()
+    move_cursor(0, row)
+}

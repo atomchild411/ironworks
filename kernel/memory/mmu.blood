@@ -30,13 +30,13 @@ const TABLE_SHARED: u64 = 0x3000
 const NO_UPPER_ADDRESSES: u64 = 0x800000
 const PHYSICAL_BITS_40: u64 = 0x200000000
 
+/// For the first core. The others use the same tables: see core_start in boot/start.S.
 @c_fn("k_mmu_on", signal_safe: true)
 pub fn mmu_on() needs { Cpu, Place } {
     build_page_tables()
-    start_mmu()
+    Cpu.start_mmu(Place.page_table().raw(), MEMORY_TYPES, ADDRESS_BITS_39 | TABLE_CACHED | TABLE_SHARED | NO_UPPER_ADDRESSES | PHYSICAL_BITS_40)
 }
 
-/// Once for the whole machine.
 fn build_page_tables() needs { Cpu, Place } {
     let first = Place.page_table().raw()
     let second = first + TABLE_SIZE
@@ -44,18 +44,17 @@ fn build_page_tables() needs { Cpu, Place } {
     let points_to = ENTRY_VALID | ENTRY_TABLE_OR_PAGE
     let ram_page = ENTRY_VALID | ENTRY_TABLE_OR_PAGE | ENTRY_NORMAL_MEMORY | ENTRY_SHARED | ENTRY_ACCESSED
 
-    // 0 to 1 GiB: devices, including the serial port. 1 to 2 GiB: RAM, then nothing.
+    // 0 to 1 GiB: devices. 1 to 2 GiB: RAM, in pages where the kernel is. Beyond that, up to 8 GiB,
+    // may be more RAM, where UEFI firmware leaves its tables.
+    let ram_block = ENTRY_VALID | ENTRY_NORMAL_MEMORY | ENTRY_SHARED | ENTRY_ACCESSED
+    for i: u64 in 2..8 { Cpu.store64(first + i * 8, i << 30 | ram_block) }
+    for i: u64 in 128..512 { Cpu.store64(second + i * 8, (RAM_START + i * 0x200000) | ram_block) }
     Cpu.store64(first, ENTRY_VALID | ENTRY_ACCESSED)
     Cpu.store64(first + 8, second | points_to)
 
     let pages = (RAM_END - RAM_START) / PAGE_SIZE
     for i: u64 in 0..pages / 512 { Cpu.store64(second + i * 8, (third + i * TABLE_SIZE) | points_to) }
     for i: u64 in 0..pages { Cpu.store64(third + i * 8, (RAM_START + i * PAGE_SIZE) | ram_page) }
-}
-
-/// Once for each core.
-fn start_mmu() needs { Cpu, Place } {
-    Cpu.start_mmu(Place.page_table().raw(), MEMORY_TYPES, ADDRESS_BITS_39 | TABLE_CACHED | TABLE_SHARED | NO_UPPER_ADDRESSES | PHYSICAL_BITS_40)
 }
 
 /// Makes any use of the page at `address` a CPU fault, on every core.

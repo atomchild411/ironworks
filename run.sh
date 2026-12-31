@@ -1,6 +1,7 @@
 #!/bin/bash
 # Builds BloodOS and boots it in QEMU. Use `./run.sh build` to build only, or
 # `./run.sh debug` to build with debug info and wait for a debugger on port 12399.
+# See parallels.sh for running it in Parallels.
 # Set CORES=1 (up to 8) to change how many CPU cores it has.
 # Set BLOOD=/path/to/blood or LLVM_BIN=/path/to/llvm/bin to override the tools.
 set -euo pipefail
@@ -27,13 +28,19 @@ BUILTINS=$(ls "$RUST"/aarch64-unknown-none/lib/libcompiler_builtins-*.rlib 2>/de
 (cd kernel && "$BLOOD" build bloodos.main ${BLOODFLAGS[@]+"${BLOODFLAGS[@]}"} --emit staticlib \
   --target aarch64-unknown-linux-musl -o ../$OUT/libbloodos.a)
 OBJECTS=()
-for f in "$PWD"/boot/*.S; do
+for f in "$PWD"/boot/{start,cpu}.S; do
   o=$OUT/$(basename "${f%.*}").o
   "$CLANG" --target=aarch64-none-elf -g -c "$f" -o "$o"
   OBJECTS+=("$o")
 done
 "$LLD" -flavor gnu -T boot/link.ld --gc-sections "${OBJECTS[@]}" \
   $OUT/libbloodos.a "$BUILTINS" -o $OUT/bloodos.elf
+# The same kernel inside a UEFI program, for machines with firmware, such as Parallels.
+"${CLANG%clang}llvm-objcopy" -O binary $OUT/bloodos.elf $OUT/bloodos.bin
+"$CLANG" --target=aarch64-unknown-windows -Wa,-I,$OUT -c boot/uefi.S -o $OUT/uefi.o
+mkdir -p $OUT/disk/EFI/BOOT
+"$LLD" -flavor link -subsystem:efi_application -entry:efi_main -nodefaultlib \
+  -out:$OUT/disk/EFI/BOOT/BOOTAA64.EFI $OUT/uefi.o
 echo "built $OUT/bloodos.elf"
 [ $MODE = build ] && exit 0
 EXTRA=()

@@ -39,7 +39,7 @@ fn say(what: str, n: u64) needs { Cpu, Place } {
     put_text("  thread ")
     put_decimal(this_thread_number())
     put_text(" on core ")
-    put_decimal(Cpu.load64(Cpu.this_core() + CORE_NUMBER)) // it can't change while we hold the lock
+    put_decimal(this_core_number()) // it can't change while we hold the lock
     put_text(what)
     put_decimal(n)
     put_text("\n")

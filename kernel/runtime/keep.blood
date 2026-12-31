@@ -3,6 +3,7 @@
 namespace bloodos
 
 extern service Keep {
+    @c_symbol("k_find_hardware") fn find_hardware() -> std.ffi.CFn<u64>
     @c_symbol("k_mmu_on") fn mmu_on() -> std.ffi.CFn<u64>
     @c_symbol("k_malloc") fn malloc() -> std.ffi.CFn<u64>
     @c_symbol("k_free") fn free() -> std.ffi.CFn<u64>
@@ -37,6 +38,7 @@ extern service Keep {
 @export("k_keep")
 pub fn keep() -> bool {
     provide { Keep } {
+        Keep.find_hardware().is_null() ||
         Keep.mmu_on().is_null() ||
         Keep.malloc().is_null() ||
         Keep.free().is_null() ||

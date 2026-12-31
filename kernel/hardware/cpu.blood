@@ -28,6 +28,10 @@ extern service Cpu {
     fn wait_for_interrupt() = "cpu_wait_for_interrupt"
     fn clear_page_entry(entry: u64, page: u64) = "cpu_clear_page_entry"
     fn firmware(request: u64, a: u64, b: u64, c: u64) -> u64 = "cpu_firmware"
+    fn start_interrupt_registers() = "cpu_start_interrupt_registers"
+    fn take_interrupt() -> u64 = "cpu_take_interrupt"
+    fn finish_interrupt(taken: u64) = "cpu_finish_interrupt"
+    fn interrupt_other_cores() = "cpu_interrupt_other_cores"
     fn power_off() = "cpu_power_off"
     fn copy(to: u64, from: u64, size: u64) -> u64 = "memcpy"
     fn fill(to: u64, byte: i32, size: u64) -> u64 = "memset"
@@ -49,6 +53,8 @@ extern service Place {
     @c_symbol("cpu_free_blocks") fn free_blocks() -> std.ffi.CFn<u64>
     @c_symbol("cpu_keys") fn keys() -> std.ffi.CFn<u64>
     @c_symbol("cpu_keys_lock") fn keys_lock() -> std.ffi.CFn<u64>
+    @c_symbol("cpu_machine") fn machine() -> std.ffi.CFn<u64>
+    @c_symbol("cpu_screen") fn screen() -> std.ffi.CFn<u64>
     @c_symbol("cpu_heap_lock") fn heap_lock() -> std.ffi.CFn<u64>
     @c_symbol("cpu_scheduler_lock") fn scheduler_lock() -> std.ffi.CFn<u64>
     @c_symbol("cpu_first_core") fn first_core() -> std.ffi.CFn<u64>
@@ -74,3 +80,7 @@ const CORE_NUMBER: u64 = 0 // from 0
 const CORE_NEXT_TICK: u64 = 8 // when its next timer interrupt is due
 const CORE_IDLE_THREAD: u64 = 16 // what to run when no other thread can; boot/start.S uses this too
 const CORE_BLOCK_SIZE: u64 = 64
+
+/// Only for code that can't be moved to another core halfway: with interrupts blocked, or before the
+/// scheduler runs.
+fn this_core_number() -> u64 needs { Cpu } { Cpu.load64(Cpu.this_core() + CORE_NUMBER) }

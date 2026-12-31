@@ -27,6 +27,7 @@ SECTIONS {
   __tls_end = ADDR(.tbss) + SIZEOF(.tbss);
 
   /* Variables that start at zero */
+  __bss_start = ALIGN(64);
   .bss : ALIGN(64) { *(.bss .bss.*) *(COMMON) }
 
   /* 64 KiB for the first thread's own copy of its thread-local variables */

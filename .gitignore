@@ -1,4 +1,5 @@
 build/
+parallels/
 toolchain/
 .blood/
 .DS_Store
