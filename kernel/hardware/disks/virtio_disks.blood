@@ -62,6 +62,8 @@ fn start_virtio_scsi(device: Memory) needs { Cpu, Place } {
     set8(virtio.setup, VIRTIO_STATUS, WORKING)
 
     let buffer = controller_buffer(controller)
+    let limit = get32(virtio.details, 8) * 512 // in sectors
+    if limit != 0 && limit < DISK_BUFFER_SIZE { set64(controller, CONTROLLER_MOST, limit) }
     let most = smaller(get16(virtio.details, 30), 255)
     for unit: u64 in 0..most + 1 {
         if !scsi_command(controller, unit, SCSI_IDENTIFY, 0, 0, part_of(buffer, 0, 36), READ) { continue }

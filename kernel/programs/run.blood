@@ -12,7 +12,7 @@ const PROGRAM_NAME_SIZE: u64 = 32
 const NO_ROOM_FOR_PROGRAM: str = "Not enough memory for that program.\n"
 
 const BLOODOS_MARK: u64 = 0xb1 // what kind of system the file is for. ELF gives Linux 3 and FreeBSD 9
-const LARGEST_PROGRAM: u64 = 0x1000000 // 16 MiB
+const LARGEST_PROGRAM: u64 = 0x10000000 // 256 MiB
 const MOST_PARTS: u64 = 16
 
 // What a part of a program may be used for.
@@ -86,18 +86,17 @@ fn path_of(name: Vec<u8>) -> Vec<u8> {
     path
 }
 
-fn is_in_bin(name: Vec<u8>) -> bool needs { Cpu, Place } { read_file(path_of(name)).problem.len() == 0 }
+fn is_in_bin(name: Vec<u8>) -> bool needs { Cpu, Place } { look_at_file(path_of(name)).problem.len() == 0 }
 
 /// Reads a program from its file. Returns what's wrong, or nothing.
 fn load_from_disk(program: u64, path: Vec<u8>, mut start: u64) -> str needs { Cpu, Place } {
-    let contents = read_file(path)
-    if contents.problem.len() > 0 { return contents.problem }
-    if contents.data.len() == 0 || contents.data.len() > LARGEST_PROGRAM { return "That isn't a program.\n" }
-    let file = take_memory(contents.data.len())
-    if file.size == 0 { return NO_ROOM_FOR_PROGRAM }
-    for i: u64 in 0..file.size { set8(file, i, contents.data[i].to_u64()) }
-    let problem = load_program(program, file, mut start)
-    return_memory(file)
+    let found = look_at_file(path)
+    if found.problem.len() > 0 { return found.problem }
+    if found.size > LARGEST_PROGRAM * 2 { return "That program is too big.\n" }
+    let file = load_file(path)
+    if file.problem.len() > 0 { return file.problem }
+    let problem = load_program(program, file.data, mut start)
+    return_memory(file.data)
     problem
 }
 
@@ -134,9 +133,7 @@ fn install_programs() needs { Cpu, Place } {
         let i: u64 = 0
         while Cpu.load8(entry + i) != 0 { name.push(Cpu.load8(entry + i).to_u8()); i += 1 }
         let file = Memory { start: Cpu.load64(entry + PROGRAM_NAME_SIZE), size: Cpu.load64(entry + PROGRAM_NAME_SIZE + 8) }
-        let data: Vec<u8> = []
-        for k: u64 in 0..file.size { data.push(get8(file, k).to_u8()) }
-        let problem = save_file(path_of(name), data)
+        let problem = store_file(path_of(name), file)
         if problem.len() > 0 { print(problem); return }
         show_name("  /bin/", name, "\n")
         entry += PROGRAM_ENTRY_SIZE
@@ -173,7 +170,7 @@ fn load_program(program: u64, file: Memory, mut start: u64) -> str needs { Cpu, 
         let whole = (before + size + PAGE_SIZE - 1) / PAGE_SIZE * PAGE_SIZE
         total += whole
         if total > LARGEST_PROGRAM { return "That program is too big.\n" }
-        let memory = Memory { start: memory_for(program, whole), size: whole }
+        let memory = Memory { start: if has_memory_for(whole) { memory_for(program, whole) } else { 0 }, size: whole }
         if memory.start == 0 { return NO_ROOM_FOR_PROGRAM }
         if file_size > 0 { copy_into(memory, before, from) }
         if uses & PART_RUN != 0 { Cpu.finish_code(memory.start, whole) }

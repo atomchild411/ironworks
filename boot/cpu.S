@@ -362,7 +362,7 @@ cpu_program_numbers: .skip 256
 
 // The disk with files. kernel/files/fat32.blood says what's in it.
 .global cpu_files
-cpu_files:          .skip 128
+cpu_files:          .skip 192
 
 // The desktop, then the terminals. See desktop.blood and terminal.blood in kernel/windows.
 .global cpu_screen

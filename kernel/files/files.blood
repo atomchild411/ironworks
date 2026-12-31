@@ -1,4 +1,4 @@
-/// Files, for the rest of BloodOS: read_file, save_file, add_to_file, copy_file, move_file, delete_file, make_folder
+/// Files, for the rest of BloodOS: load_file and store_file for any size, read_file, save_file, add_to_file, copy_file, move_file, delete_file, make_folder
 /// and list_files.
 ///
 /// A path is a name, or folders and a name with / between them, as bytes. It starts at the current folder
@@ -9,14 +9,16 @@
 /// threads take turns.
 namespace bloodos
 
-const LARGEST_FILE: u64 = 0x2000000 // 32 MB, because all of it goes through memory
+const LARGEST_FILE: u64 = 0xffffffff // FAT32's own limit
 
 const DAMAGED: str = "The files on this disk are damaged. Disk Utility on a Mac may be able to repair them.\n"
 const DISK_FAILED: str = "The disk isn't working properly.\n"
 const DISK_FULL: str = "The disk is full.\n"
+const NO_MEMORY_FOR_FILE: str = "There isn't enough memory for a file that big.\n"
 const FILE_NOT_FOUND: str = "There's no file or folder with that name.\n"
 
 struct Contents { problem: str, data: Vec<u8> }
+struct Loaded { problem: str, data: Memory } // give the memory back with return_memory
 struct Listing { problem: str, entries: Vec<Entry>, free: u64, disk: u64 }
 
 /// Where a path leads: the folder's first cluster, and the last name. `through` has every folder on
@@ -27,12 +29,15 @@ struct Path { problem: str, folder: u64, name: Vec<u8>, through: Vec<u64>, full:
 fn begin_files() -> str needs { Cpu, Place } {
     take_turn(Place.files().raw() + FILES_TURN)
     if fact(FILES_READY) == 1 { return "" }
+    set_fact(FILES_NO_MEMORY, 0)
     for pass: u64 in 0..2 {
         for disk: u64 in 0..disk_count() {
             if (disk_info(disk, DISK_KIND) == VIRTIO_SCSI) == (pass == 0) && use_files_on(disk) { return "" }
         }
     }
+    let is_full = fact(FILES_NO_MEMORY) == 1
     end_files()
+    if is_full { return "There isn't enough memory to use the disk with your files.\n" }
     "There's no disk with files yet. Type disks for a list, then format and a disk's number.\n"
 }
 
@@ -125,12 +130,21 @@ fn change_folder(path: Vec<u8>) -> str needs { Cpu, Place } {
 
 fn is_dot(name: Vec<u8>) -> bool { name.len() == 1 && name[0] == 46 }
 
-fn read_file(path: Vec<u8>) -> Contents needs { Cpu, Place } {
-    let result = Contents { problem: begin_files(), data: [] }
+/// Reads a file into memory of its own.
+fn load_file(path: Vec<u8>) -> Loaded needs { Cpu, Place } {
+    let result = Loaded { problem: begin_files(), data: no_memory() }
     if result.problem.len() > 0 { return result }
-    result.problem = read_file_now(path, mut result.data)
+    result = load_now(path, 0)
     end_files()
     result
+}
+
+/// The same as a list. Those are slower and take more memory, so this is for small files.
+fn read_file(path: Vec<u8>) -> Contents needs { Cpu, Place } {
+    let file = load_file(path)
+    let data = list_from(file.data)
+    return_memory(file.data)
+    Contents { problem: file.problem, data: data }
 }
 
 /// `path` is with the names as they are on the disk, because FAT32 files have two names each.
@@ -157,55 +171,82 @@ fn look_at_file(path: Vec<u8>) -> Looked needs { Cpu, Place } {
     result
 }
 
-fn read_file_now(path: Vec<u8>, mut data: Vec<u8>) -> str needs { Cpu, Place } {
+/// A file in the disk's terms.
+struct Found { problem: str, chain: Vec<u64>, size: u64 }
+
+fn find_file(path: Vec<u8>) -> Found needs { Cpu, Place } {
+    let result = Found { problem: "", chain: [], size: 0 }
     let place = follow_path(path)
-    if place.problem.len() > 0 { return place.problem }
+    if place.problem.len() > 0 { result.problem = place.problem.clone(); return result }
     let folder = read_folder(place.folder)
-    if !folder.good { return problem_or(DAMAGED) }
+    if !folder.good { result.problem = problem_or(DAMAGED); return result }
     let number = find_entry(folder, place.name)
-    if number == NOT_FOUND { return FILE_NOT_FOUND }
+    if number == NOT_FOUND { result.problem = FILE_NOT_FOUND; return result }
     let entry = folder.entries[number].clone()
-    if entry.kind & IS_FOLDER != 0 { return "That's a folder. Type files and its name to see what's in it.\n" }
-    if entry.size > LARGEST_FILE { return "That file is too big for BloodOS.\n" }
-    if entry.size == 0 { return "" }
-    let chain = chain_from(entry.cluster, fact(FILES_END))
-    if chain.len() * cluster_size() < entry.size { return DAMAGED }
-    if !read_chain(chain, mut data) { return DISK_FAILED }
-    data.truncate(entry.size)
-    ""
+    if entry.kind & IS_FOLDER != 0 { result.problem = "That's a folder. Type files and its name to see what's in it.\n"; return result }
+    if entry.size == 0 { return result }
+    result.chain = chain_from(entry.cluster, fact(FILES_END))
+    result.size = entry.size
+    if result.chain.len() * cluster_size() < entry.size { result.problem = DAMAGED }
+    result
+}
+
+/// Reads a file, with room for `more` bytes after it. If both are 0, there's no memory to give back.
+fn load_now(path: Vec<u8>, more: u64) -> Loaded needs { Cpu, Place } {
+    let file = find_file(path)
+    let result = Loaded { problem: file.problem.clone(), data: no_memory() }
+    if result.problem.len() > 0 || file.size + more == 0 { return result }
+    if has_memory_for(file.size + more) { result.data = take_memory(file.size + more) }
+    if result.data.size == 0 { result.problem = NO_MEMORY_FOR_FILE; return result }
+    if !load_chain(file.chain, 0, part_of(result.data, 0, file.size)) {
+        return_memory(result.data)
+        result.data = no_memory()
+        result.problem = DISK_FAILED
+    }
+    result
 }
 
 /// Creates a file, or replaces what's in it.
-fn save_file(path: Vec<u8>, data: Vec<u8>) -> str needs { Cpu, Place } {
+fn store_file(path: Vec<u8>, data: Memory) -> str needs { Cpu, Place } {
     let problem = begin_files()
     if problem.len() > 0 { return problem }
-    problem = save_file_now(path, data)
+    problem = save_at(follow_path(path), data, [], data.size, stamp_now())
     end_files()
+    problem
+}
+
+/// The same from a list, for small files.
+fn save_file(path: Vec<u8>, data: Vec<u8>) -> str needs { Cpu, Place } {
+    let memory = memory_from(data)
+    if memory.size != data.len() { return NO_MEMORY_FOR_FILE }
+    let problem = store_file(path, memory)
+    return_memory(memory)
     problem
 }
 
 /// Adds to the end of a file, or creates it.
 fn add_to_file(path: Vec<u8>, new: Vec<u8>) -> str needs { Cpu, Place } {
+    if new.len() == 0 { return "" }
     let problem = begin_files()
     if problem.len() > 0 { return problem }
-    let data: Vec<u8> = []
-    problem = read_file_now(path, mut data)
-    if problem.len() == 0 || problem == FILE_NOT_FOUND {
-        for b in new { data.push(b) }
-        problem = save_file_now(path, data)
+    let file = load_now(path, new.len())
+    if file.problem == FILE_NOT_FOUND { file = Loaded { problem: "", data: take_memory(new.len()) } }
+    problem = file.problem.clone()
+    if problem.len() == 0 && file.data.size == 0 { problem = NO_MEMORY_FOR_FILE }
+    if problem.len() == 0 {
+        for i: u64 in 0..new.len() { set8(file.data, file.data.size - new.len() + i, new[i].to_u64()) }
+        problem = save_at(follow_path(path), file.data, [], file.data.size, stamp_now())
     }
+    return_memory(file.data)
     end_files()
     problem
 }
 
-fn save_file_now(path: Vec<u8>, data: Vec<u8>) -> str needs { Cpu, Place } {
-    save_at(follow_path(path), data, stamp_now())
-}
-
-fn save_at(place: Path, data: Vec<u8>, stamp: u64) -> str needs { Cpu, Place } {
+/// Saves `size` bytes as a file. They come from memory, or from another file's chain if that isn't empty.
+fn save_at(place: Path, data: Memory, source: Vec<u64>, size: u64, stamp: u64) -> str needs { Cpu, Place } {
     if place.problem.len() > 0 { return place.problem.clone() }
     if !is_good_name(place.name) { return "That isn't a name for a file. Names look like notes.txt\n" }
-    if data.len() > LARGEST_FILE { return "That's too big for one file.\n" }
+    if size > LARGEST_FILE { return "That's too big for one file. FAT32 allows up to 4 GB.\n" }
     let folder = read_folder(place.folder)
     if !folder.good { return problem_or(DAMAGED) }
     let number = find_entry(folder, place.name)
@@ -216,15 +257,16 @@ fn save_at(place: Path, data: Vec<u8>, stamp: u64) -> str needs { Cpu, Place } {
 
     // First the data and its chain, which nothing points to yet.
     let chain: Vec<u64> = []
-    if data.len() > 0 {
-        chain = new_chain((data.len() + cluster_size() - 1) / cluster_size())
+    if size > 0 {
+        chain = new_chain((size + cluster_size() - 1) / cluster_size())
         if chain.len() == 0 { return DISK_FULL }
-        if !write_chain(chain, data) || !save_fat() { return DISK_FAILED }
+        let good = if source.len() > 0 { copy_chain(source, chain) } else { store_chain(chain, 0, data) }
+        if !good || !save_fat() { return DISK_FAILED }
     }
     let first = if chain.len() == 0 { 0 } else { chain[0] }
 
     if number == NOT_FOUND {
-        if add_file_entry(mut folder, place.name, 32, first, data.len(), stamp) { return "" }
+        if add_file_entry(mut folder, place.name, 32, first, size, stamp) { return "" }
         free_chain(chain)
         let _ = save_fat()
         return problem_or(DISK_FULL)
@@ -233,7 +275,7 @@ fn save_at(place: Path, data: Vec<u8>, stamp: u64) -> str needs { Cpu, Place } {
     // Then the entry, which is in one sector, so it changes all at once. Then what it had before.
     let at = folder.entries[number].at
     let old = folder.entries[number].cluster
-    set_entry_data(mut folder.data, at, first, data.len(), stamp)
+    set_entry_data(mut folder.data, at, first, size, stamp)
     if !save_folder(folder, at, at + ENTRY_SIZE, false) { return DISK_FAILED }
     if old != 0 { free_chain(chain_from(old, fact(FILES_END))) }
     if save_fat() { "" } else { DISK_FAILED }
@@ -292,9 +334,9 @@ fn copy_or_move(from: Vec<u8>, to: Vec<u8>, is_move: bool) -> str needs { Cpu, P
     // Saving a file over itself and then deleting it would lose it.
     if place.folder == source.folder && find_entry(folder, place.name) == number { return "Those are the same file.\n" }
 
-    let data: Vec<u8> = []
-    let problem = read_file_now(from, mut data)
-    if problem.len() == 0 { problem = save_at(place, data, if is_move { entry.stamp } else { stamp_now() }) }
+    let file = find_file(from)
+    let problem = file.problem.clone()
+    if problem.len() == 0 { problem = save_at(place, no_memory(), file.chain, file.size, if is_move { entry.stamp } else { stamp_now() }) }
     if problem.len() > 0 || !is_move { return problem }
     delete_file_now(from) // last, so a power cut leaves at least one of them
 }
@@ -377,7 +419,7 @@ fn make_folder_now(path: Vec<u8>) -> str needs { Cpu, Place } {
     data[ENTRY_SIZE + 11] = IS_FOLDER.to_u8()
     set_entry_data(mut data, 0, chain[0], 0, stamp_now())
     set_entry_data(mut data, ENTRY_SIZE, if place.folder == fact(FILES_ROOT) { 0 } else { place.folder }, 0, stamp_now())
-    if !write_chain(chain, data) || !save_fat() { return DISK_FAILED }
+    if !write_sectors(fact(FILES_DISK), sector_of(chain[0]), fact(FILES_CLUSTER_SECTORS), data, 0) || !save_fat() { return DISK_FAILED }
     if add_file_entry(mut folder, place.name, IS_FOLDER, chain[0], 0, stamp_now()) { return "" }
     free_chain(chain)
     let _ = save_fat()
@@ -389,7 +431,7 @@ fn list_files(path: Vec<u8>) -> Listing needs { Cpu, Place } {
     let result = Listing { problem: begin_files(), entries: [], free: 0, disk: 0 }
     if result.problem.len() > 0 { return result }
     result.problem = list_files_now(path, mut result.entries)
-    result.free = free_clusters() * cluster_size()
+    result.free = fact(FILES_FREE) * cluster_size()
     result.disk = fact(FILES_DISK)
     end_files()
     result

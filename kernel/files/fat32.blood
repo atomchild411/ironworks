@@ -29,11 +29,13 @@ const FILES_FAT: u64 = 96 // the FAT in memory
 const FILES_CHANGED: u64 = 104 // a byte for each sector of the FAT: 1 if the disk doesn't have it yet
 const FILES_NEXT: u64 = 112 // where to start looking for a free cluster
 const FILES_INFO: u64 = 120 // a sector that says how much is free, or 0
-
 const LAST_CLUSTER: u64 = 0x0fffffff // the end of a chain. So is anything from here:
 const FIRST_LAST: u64 = 0x0ffffff8
-const LARGEST_FAT: u64 = 0x2000000 // 32 MB
-const TRANSFER_SIZE: u64 = 0x10000 // how much to pass to the disk at once
+const FILES_FREE: u64 = 128 // how many clusters are free
+const FILES_NO_MEMORY: u64 = 136 // 1 if there's a disk with files, but too little memory to use it
+
+const LARGEST_FAT: u64 = 0x10000000 // 256 MB, which is enough for the largest FAT32 disks
+const TRANSFER_SIZE: u64 = 0x100000 // how much to copy at once from one file to another
 const NO_ROOM: u64 = 0xffffffff
 
 fn fact(what: u64) -> u64 needs { Cpu, Place } { Cpu.load64(Place.files().raw() + what) }
@@ -70,38 +72,70 @@ fn note(good: bool) -> bool needs { Cpu, Place } {
     good
 }
 
-/// Adds `count` sectors to the end of `data`.
-fn read_sectors(disk: u64, first: u64, count: u64, mut data: Vec<u8>) -> bool needs { Cpu, Place } {
+/// Fills `memory` from the disk. The last sector may be only partly wanted.
+fn read_data(disk: u64, first: u64, memory: Memory) -> bool needs { Cpu, Place } {
     let size = disk_info(disk, DISK_SECTOR_SIZE)
-    let memory = take_memory(TRANSFER_SIZE)
-    let good = memory.size > 0
-    let done: u64 = 0
+    let whole = memory.size / size
+    if whole > 0 && !read_disk(disk, first, whole, memory) { return note(false) }
+    let left = memory.size % size
+    if left == 0 { return true }
+    let sector = take_memory(size)
+    let good = sector.size > 0 && read_disk(disk, first + whole, 1, sector)
+    if good { copy_into(memory, whole * size, part_of(sector, 0, left)) }
+    return_memory(sector)
+    note(good)
+}
+
+/// Writes `memory` to `count` sectors. If it ends early, the rest of them get zeros. This may not survive a
+/// power cut until settle().
+fn write_data(disk: u64, first: u64, count: u64, memory: Memory) -> bool needs { Cpu, Place } {
+    let size = disk_info(disk, DISK_SECTOR_SIZE)
+    let whole = smaller(memory.size / size, count)
+    if whole > 0 && !use_disk(disk, WRITE, first, whole, memory) { return note(false) }
+    if whole == count { return true }
+
+    let most = smaller(count - whole, 0x10000 / size)
+    let rest = take_memory(most * size)
+    let good = rest.size > 0
+    if good {
+        clear(rest)
+        copy_into(rest, 0, part_of(memory, whole * size, memory.size - whole * size))
+    }
+    let done = whole
     while good && done < count {
-        let now = smaller(count - done, TRANSFER_SIZE / size)
-        good = read_disk(disk, first + done, now, memory)
-        if good { for i: u64 in 0..now * size { data.push(get8(memory, i).to_u8()) } }
+        let now = smaller(count - done, most)
+        good = use_disk(disk, WRITE, first + done, now, rest)
+        if done == whole { clear(rest) }
         done += now
     }
+    return_memory(rest)
+    note(good)
+}
+
+/// The same with lists, for small things: folders, and the disk's own notes. This adds to the end of `data`.
+fn read_sectors(disk: u64, first: u64, count: u64, mut data: Vec<u8>) -> bool needs { Cpu, Place } {
+    let memory = take_memory(count * disk_info(disk, DISK_SECTOR_SIZE))
+    let good = memory.size > 0 && read_data(disk, first, memory)
+    if good { for i: u64 in 0..memory.size { data.push(get8(memory, i).to_u8()) } }
     return_memory(memory)
     note(good)
 }
 
-/// Writes part of `data`, from `from` on. If it ends early, the rest of the sectors get zeros. This
-/// may not survive a power cut until settle().
+/// Writes part of `data`, from `from` on.
 fn write_sectors(disk: u64, first: u64, count: u64, data: Vec<u8>, from: u64) -> bool needs { Cpu, Place } {
-    let size = disk_info(disk, DISK_SECTOR_SIZE)
-    let memory = take_memory(TRANSFER_SIZE)
-    let good = memory.size > 0
-    let done: u64 = 0
-    while good && done < count {
-        let now = smaller(count - done, TRANSFER_SIZE / size)
-        let at = from + done * size
-        for i: u64 in 0..now * size { set8(memory, i, if at + i < data.len() { data[at + i].to_u64() } else { 0 }) }
-        good = use_disk(disk, WRITE, first + done, now, memory)
-        done += now
-    }
+    let size = smaller(count * disk_info(disk, DISK_SECTOR_SIZE), if from < data.len() { data.len() - from } else { 0 })
+    if size == 0 { return write_data(disk, first, count, no_memory()) }
+    let memory = take_memory(size)
+    if memory.size > 0 { for i: u64 in 0..size { set8(memory, i, data[from + i].to_u64()) } }
+    let good = memory.size > 0 && write_data(disk, first, count, memory)
     return_memory(memory)
     note(good)
+}
+
+/// Whether there's this much memory, and enough left over for everything else.
+fn has_memory_for(size: u64) -> bool needs { Cpu, Place } {
+    let left = memory_left()
+    left > size && left - size > memory_size() / 16 + MEMORY_FOR_KERNEL
 }
 
 /// Makes sure that everything written so far is really on the disk, before anything that comes later.
@@ -115,7 +149,10 @@ fn next_cluster(cluster: u64) -> u64 needs { Cpu, Place } { get32(fat_memory(), 
 
 fn set_next_cluster(cluster: u64, next: u64) needs { Cpu, Place } {
     let fat = fat_memory()
-    set32(fat, cluster * 4, get32(fat, cluster * 4) & 0xf0000000 | next)
+    let old = get32(fat, cluster * 4)
+    if old & 0x0fffffff == 0 && next != 0 { set_fact(FILES_FREE, fact(FILES_FREE) - 1) }
+    if old & 0x0fffffff != 0 && next == 0 { set_fact(FILES_FREE, fact(FILES_FREE) + 1) }
+    set32(fat, cluster * 4, old & 0xf0000000 | next)
     set8(changed_memory(), cluster * 4 / fact(FILES_SECTOR_SIZE), 1)
 }
 
@@ -135,6 +172,7 @@ fn chain_from(first: u64, most: u64) -> Vec<u64> needs { Cpu, Place } {
 /// Finds free clusters and links them into a chain, in memory. Returns an empty list if there aren't enough.
 fn new_chain(count: u64) -> Vec<u64> needs { Cpu, Place } {
     let chain: Vec<u64> = []
+    if count > fact(FILES_FREE) { return chain }
     let end = fact(FILES_END)
     let at = fact(FILES_NEXT)
     for tries: u64 in 2..end {
@@ -168,13 +206,53 @@ fn read_chain(chain: Vec<u64>, mut data: Vec<u8>) -> bool needs { Cpu, Place } {
     true
 }
 
-fn write_chain(chain: Vec<u64>, data: Vec<u8>) -> bool needs { Cpu, Place } {
-    let at: u64 = 0
-    while at < chain.len() {
+/// Fills `memory` with what's in a chain from its cluster number `from` on. The chain has to be long enough.
+fn load_chain(chain: Vec<u64>, from: u64, memory: Memory) -> bool needs { Cpu, Place } {
+    let at = from
+    let done: u64 = 0
+    while done < memory.size {
         let count = run_length(chain, at)
-        if !write_sectors(fact(FILES_DISK), sector_of(chain[at]), count * fact(FILES_CLUSTER_SECTORS), data, at * cluster_size()) { return false }
+        let now = smaller(count * cluster_size(), memory.size - done)
+        if !read_data(fact(FILES_DISK), sector_of(chain[at]), part_of(memory, done, now)) { return false }
+        done += now
         at += count
     }
+    true
+}
+
+/// Writes `memory` to a chain, from its cluster number `from` on. The rest of the last cluster gets zeros.
+fn store_chain(chain: Vec<u64>, from: u64, memory: Memory) -> bool needs { Cpu, Place } {
+    let at = from
+    let done: u64 = 0
+    while done < memory.size {
+        let needed = (memory.size - done + cluster_size() - 1) / cluster_size()
+        let count = smaller(run_length(chain, at), needed)
+        let now = smaller(count * cluster_size(), memory.size - done)
+        if !write_data(fact(FILES_DISK), sector_of(chain[at]), count * fact(FILES_CLUSTER_SECTORS), part_of(memory, done, now)) { return false }
+        done += now
+        at += count
+    }
+    true
+}
+
+/// Copies what's in one chain to another, a part at a time.
+fn copy_chain(from: Vec<u64>, to: Vec<u64>) -> bool needs { Cpu, Place } {
+    let together = larger(TRANSFER_SIZE / cluster_size(), 1)
+    let memory = take_memory(together * cluster_size())
+    let good = memory.size > 0
+    let at: u64 = 0
+    while good && at < to.len() {
+        let part = part_of(memory, 0, smaller(together, to.len() - at) * cluster_size())
+        good = load_chain(from, at, part) && store_chain(to, at, part)
+        at += together
+    }
+    return_memory(memory)
+    note(good)
+}
+
+/// Writes zeros to every cluster of a chain.
+fn clear_chain(chain: Vec<u64>) -> bool needs { Cpu, Place } {
+    for cluster in chain { if !write_data(fact(FILES_DISK), sector_of(cluster), fact(FILES_CLUSTER_SECTORS), no_memory()) { return false } }
     true
 }
 
@@ -214,7 +292,7 @@ fn forget_free_count() -> bool needs { Cpu, Place } {
     write_sectors(fact(FILES_DISK), sector, 1, data, 0)
 }
 
-fn free_clusters() -> u64 needs { Cpu, Place } {
+fn count_free_clusters() -> u64 needs { Cpu, Place } {
     let count: u64 = 0
     for cluster: u64 in 2..fact(FILES_END) { if next_cluster(cluster) == 0 { count += 1 } }
     count
@@ -248,6 +326,7 @@ fn use_files_on(disk: u64) -> bool needs { Cpu, Place } {
 
     let fat = take_memory(fat_sectors * size)
     let changed = take_memory(fat_sectors)
+    if fat.size == 0 || changed.size == 0 { set_fact(FILES_NO_MEMORY, 1) }
     let good = fat.size > 0 && changed.size > 0 && read_disk(disk, reserved, fat_sectors, fat)
     if !good { return_memory(fat); return_memory(changed); return false }
     clear(changed)
@@ -264,6 +343,7 @@ fn use_files_on(disk: u64) -> bool needs { Cpu, Place } {
     set_fact(FILES_CHANGED, changed.start)
     set_fact(FILES_NEXT, 2)
     set_fact(FILES_INFO, if info < reserved { info } else { 0 })
+    set_fact(FILES_FREE, count_free_clusters())
     set_fact(FILES_READY, 1)
     true
 }
@@ -306,6 +386,7 @@ fn make_file_system(disk: u64) -> str needs { Cpu, Place } {
     let data_start = RESERVED_SECTORS + 2 * fat_sectors
     if (total - data_start) / cluster_sectors < FEWEST_CLUSTERS { return "That disk is too small. FAT32 needs about 34 MB.\n" }
     if fat_sectors * size > LARGEST_FAT { return "That disk is too big for BloodOS.\n" }
+    if !has_memory_for(fat_sectors * (size + 1)) { return "There isn't enough memory to use a disk this big.\n" }
 
     // The first sector goes last. Until then, this isn't a disk with files.
     let failed = "The disk couldn't write that.\n"

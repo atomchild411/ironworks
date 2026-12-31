@@ -66,6 +66,7 @@ const OPEN_NEW: u64 = 4
 const A_FOLDER: u64 = 3
 
 // What went wrong.
+const TOO_BIG: u64 = 4
 const NOT_ALLOWED: u64 = 5
 const WRONG_KIND: u64 = 6
 const NOT_FOUND: u64 = 7
@@ -174,5 +175,5 @@ fn words_from(address: u64, size: u64) -> Vec<Vec<u8>> needs { System } {
 /// Says why opening something didn't work.
 fn print_problem(terminal: u64, name: Vec<u8>, problem: u64) needs { System } {
     print_bytes(terminal, name)
-    print(terminal, if problem == NOT_FOUND { ": there's nothing with that name.\n" } else if problem == BAD_NAME { ": this program can only use what's in the folder you're in.\n" } else if problem == WRONG_KIND { ": that's a folder.\n" } else if problem == NOT_ALLOWED { ": this program isn't allowed to do that.\n" } else { ": that didn't work.\n" })
+    print(terminal, if problem == NOT_FOUND { ": there's nothing with that name.\n" } else if problem == BAD_NAME { ": this program can only use what's in the folder you're in.\n" } else if problem == WRONG_KIND { ": that's a folder.\n" } else if problem == NOT_ALLOWED { ": this program isn't allowed to do that.\n" } else if problem == TOO_BIG { ": there isn't enough memory for a file that big.\n" } else { ": that didn't work.\n" })
 }

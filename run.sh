@@ -66,7 +66,7 @@ if [ $MODE = window ]; then
   [ -f "$FIRMWARE" ] || { echo "BloodOS needs QEMU's UEFI firmware, which isn't at $FIRMWARE" >&2; exit 1; }
   # Two disks to use, which keep what's on them. BloodOS itself starts from a third, made from build/disk.
   mkdir -p disks
-  for d in blk scsi; do [ -f disks/$d.img ] || dd if=/dev/zero of=disks/$d.img bs=1 count=0 seek=64m 2>/dev/null; done
+  for d in blk scsi; do [ -f disks/$d.img ] || dd if=/dev/zero of=disks/$d.img bs=1 count=0 seek=8g 2>/dev/null; done
   # The highmem settings put every device where BloodOS can reach it.
   exec "$QEMU" -M virt,gic-version=3,highmem-ecam=off,highmem-mmio=off -cpu max -smp ${CORES:-4} -m ${MEMORY:-0.5}G -bios "$FIRMWARE" -no-reboot \
     -monitor none -serial stdio -netdev ${NETDEV:-user},id=net -device virtio-net-pci,netdev=net -device virtio-gpu-pci -device qemu-xhci -device usb-kbd -device usb-tablet \

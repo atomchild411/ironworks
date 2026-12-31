@@ -143,8 +143,9 @@ kernel in that test was itself compiled through LLVM.
 What is missing, in order:
 
 1. **Blood's runtime outside the kernel**, with threads. **Done:** this was step 3 above.
-2. **Room for a compiler:** several GB for one program, a data disk bigger than
-   64 MB, files over 32 MB, and programs that start other programs.
+2. **Room for a compiler.** One program can use most of the machine's memory, files
+   can be up to 4 GB, and disks as big as FAT32 allows. Still missing: programs that
+   start other programs.
 3. **ARM code for BloodOS.** Teach the generator to write ELF files. Blood already
    does this for Intel Linux without LLVM, so there is a pattern to follow.
 4. **The runtime and standard library** through Blood's own generator, plus the
@@ -164,7 +165,8 @@ the kernel gets is not measured yet.
   which does nothing in programs yet.
 - A program keeps some memory it has finished with, to use again: tens of MB after it has used a lot. Blood's runtime
   has caches of its own on top of that, up to 64 MB for each thread.
-- A program keeps an open file in memory, up to 32 MB for all of them together, and saves it whole when it closes it. If
+- A program keeps an open file in memory, all in one stretch, and saves it whole when it closes it. So it can't open
+  files that don't fit there, and a file being written can take up to three times its size for a moment. If
   two programs change one file at once, the last to close it wins.
 - A handle for a folder is really its path. If the folder is moved and another takes its name, the handle means that one.
 - In Parallels, programs can read the CPU's cycle counter, though BloodOS forbids it. QEMU does stop them. It gives

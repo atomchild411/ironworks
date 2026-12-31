@@ -223,7 +223,7 @@ fn add_file_entry(mut folder: Folder, name: Vec<u8>, kind: u64, cluster: u64, si
         // Make the folder longer. The new clusters are empty on the disk before they're part of it.
         let more = new_chain((needed - (at - from) + cluster_size() - 1) / cluster_size())
         if more.len() == 0 || folder.data.len() + more.len() * cluster_size() > LARGEST_FOLDER { free_chain(more); return false }
-        if !write_chain(more, []) || !save_fat() { return false }
+        if !clear_chain(more) || !save_fat() { return false }
         set_next_cluster(folder.chain[folder.chain.len() - 1], more[0])
         if !save_fat() { return false }
         for c in more { folder.chain.push(c) }

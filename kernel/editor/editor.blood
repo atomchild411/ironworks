@@ -93,14 +93,16 @@ pub fn blood_edit(memory: u64) needs { Cpu, Place } {
     if path.len() > 0 {
         let full = full_path(path)
         if full[full.len() - 1] == 47 { print("That's a folder, not a file.\n"); return }
+        let found = look_at_file(path)
+        if found.size > LARGEST_EDIT {
+            print("That file is too big to edit.\n")
+            return
+        }
         let file = read_file(path)
         if file.problem == FILE_NOT_FOUND {
             e.message = bytes_of("New file")
         } else if file.problem.len() > 0 {
             print(file.problem)
-            return
-        } else if file.data.len() > LARGEST_EDIT {
-            print("That file is too big to edit.\n")
             return
         } else {
             e.lines = split_lines(file.data)
@@ -332,7 +334,7 @@ fn save_editor(mut e: Editor, name: Vec<u8>, insists: bool) -> bool needs { Cpu,
     let path = if name.len() > 0 { name.clone() } else { e.path.clone() }
     if path.len() == 0 { e.message = bytes_of("It has no name yet. Give it one, like :w notes.txt"); return false }
     if contains_byte(path, 32) { e.message = bytes_of("Names can't have spaces"); return false }
-    if is_other && !insists && read_file(path).problem != FILE_NOT_FOUND {
+    if is_other && !insists && look_at_file(path).problem != FILE_NOT_FOUND {
         e.message = bytes_of("There's something with that name already. :w! and its name replaces it")
         return false
     }

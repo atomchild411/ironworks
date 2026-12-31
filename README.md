@@ -6,6 +6,7 @@ A tiny kernel in Blood and assembly, with no C, that boots on a 64-bit ARM virtu
     ./run.sh window     # in QEMU, in a window with a keyboard, mouse and disks
     ./parallels.sh      # in Parallels Desktop
     CORES=8 MEMORY=4 ./parallels.sh    # with 8 CPU cores and 4 GB of memory (works for all three)
+    ./parallels.sh grow 32    # moves your files to a 32 GB disk, and keeps the old one
 
 BloodOS uses as many cores, disks and gigabytes as it finds. Plain `./run.sh` has at most 8 cores, because QEMU's older
 interrupt controller does. In Parallels the machine keeps its amount of memory until you set another.
@@ -152,7 +153,8 @@ The firmware's ACPI tables then say where the serial port and other hardware are
 `testdisk 0` tests the disk, wiping its first 4 MB. BloodOS won't do either to a disk with files or
 partitions, such as the one it starts from.
 
-In Parallels the disk is an NVMe one, in `parallels/data.hdd`. In a QEMU window there are a virtio-blk
+In Parallels the disk is an NVMe one, in `parallels/data.hdd`. A new one is 8 GB, but on the Mac it
+only takes up what's been written to it. In a QEMU window there are a virtio-blk
 and a virtio-scsi one, in `disks/`. They keep what's on them. `./run.sh` on its own has no disks,
 because without UEFI firmware nothing gives PCI devices their addresses.
 
@@ -305,7 +307,8 @@ programs, which use handles instead. `docs/userland.md` has the plan for what co
 - BloodOS has no source of real randomness, so someone on the same network could forge answers to it.
 - The network is checked 100 times a second, so answers can take up to 10 ms longer than they should.
 - Only one program can draw in 3D at a time.
-- Files can be up to 32 MB.
+- Files can be up to 4 GB, which is FAT32's limit. `cp` and `mv` work for any of them, but other commands and programs
+  need enough free memory for the whole file.
 - No way to stop most commands early. Closing a window hides it at once, but its command carries on until it's done.
 - Terminals don't keep text that scrolls off the top, and there's no copy and paste.
 - If the whole machine stops because of a CPU fault, only the serial port says why.

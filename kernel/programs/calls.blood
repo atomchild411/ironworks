@@ -193,8 +193,7 @@ fn write_to_file(program: u64, thing: Memory, address: u64, size: u64, at: u64) 
     if at > old { return refuse(ANSWER_TOO_BIG) }
     if size == 0 { return fine(0) }
     if at + size > old {
-        if Cpu.load64(program + P_FILE_BYTES) + (at + size - old) > MOST_IN_MEMORY { return refuse(ANSWER_TOO_BIG) }
-        if !make_longer(program, thing, at + size) { return refuse(ANSWER_FAILED) }
+        if at + size > LARGEST_FILE || !make_longer(thing, at + size) { return refuse(ANSWER_TOO_BIG) }
     }
     let to = part_of(data_of(thing), at, size)
     if !copy_from_program(program, address, to) { clear(to); return refuse(ANSWER_BAD_MEMORY) } // another thread took it away
@@ -228,7 +227,6 @@ fn open_for_program(program: u64, path: Vec<u8>, allows: u64, wants: u64) -> Ans
     if open != NO_HANDLE {
         let thing = thing_at(program, open)
         if is_new {
-            count_file_bytes(program, 0, get64(thing, THING_DATA_SIZE))
             set64(thing, THING_DATA_SIZE, 0)
             set64(thing, THING_IS_CHANGED, 1)
         }
@@ -237,11 +235,10 @@ fn open_for_program(program: u64, path: Vec<u8>, allows: u64, wants: u64) -> Ans
 
     let data = no_memory()
     if !is_new {
-        if found.size > MOST_IN_MEMORY || Cpu.load64(program + P_FILE_BYTES) + found.size > MOST_IN_MEMORY { return refuse(ANSWER_TOO_BIG) }
-        let contents = read_file(found.path)
-        if contents.problem.len() > 0 { return fine_unless(contents.problem) }
-        data = memory_from(contents.data)
-        if data.size != contents.data.len() { return refuse(ANSWER_FAILED) }
+        let file = load_file(found.path)
+        if file.problem == NO_MEMORY_FOR_FILE { return refuse(ANSWER_TOO_BIG) }
+        if file.problem.len() > 0 { return fine_unless(file.problem) }
+        data = file.data
     }
     fine_handle(hand_to(program, A_FILE, found.path, data, is_new, may))
 }

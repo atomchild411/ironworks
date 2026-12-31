@@ -2,7 +2,8 @@
 /// with it. A program starts with the few it was handed, and gets others only through those.
 ///
 /// A file is read into memory when it's opened. Changes go there, and to the disk when its last handle is closed or
-/// the program ends. So a file is saved whole or not at all, and a program that crashes changes nothing.
+/// the program ends. So a file is saved whole or not at all, and a program that crashes changes nothing. All of a
+/// file has to fit in memory for that.
 ///
 /// All of a program's threads share its handles. Everything here needs the program's files turn.
 namespace bloodos
@@ -18,7 +19,6 @@ const A_FILE: u64 = 2
 const A_FOLDER: u64 = 3
 
 const MOST_HANDLES: u64 = 64 // at a time
-const MOST_IN_MEMORY: u64 = 0x2000000 // 32 MB, for all of a program's open files together
 const NO_HANDLE: u64 = 0xffffffff
 
 // The program's handles, in one list, and the things they stand for, in another.
@@ -61,7 +61,6 @@ fn hand_to(program: u64, kind: u64, path: Vec<u8>, data: Memory, is_changed: boo
     set64(thing, THING_DATA, data.start)
     set64(thing, THING_DATA_SIZE, data.size)
     set64(thing, THING_ROOM, data.size)
-    count_file_bytes(program, data.size, 0)
     add_handle(program, place, allows)
 }
 
@@ -94,15 +93,14 @@ fn drop_handle(program: u64, at: u64) -> str needs { Cpu, Place } {
     Cpu.store64(program + P_HANDLE_COUNT, last)
     set64(thing, THING_USES, get64(thing, THING_USES) - 1)
     if get64(thing, THING_USES) > 0 { return "" }
-    let problem = if get64(thing, THING_IS_CHANGED) == 1 { save_file(path_of_thing(thing), list_from(data_of(thing))) } else { "" }
-    forget_thing(program, thing)
+    let problem = if get64(thing, THING_IS_CHANGED) == 1 { store_file(path_of_thing(thing), data_of(thing)) } else { "" }
+    forget_thing(thing)
     problem
 }
 
-fn forget_thing(program: u64, thing: Memory) needs { Cpu, Place } {
+fn forget_thing(thing: Memory) needs { Cpu, Place } {
     release(get64(thing, THING_PATH))
     release(get64(thing, THING_DATA))
-    count_file_bytes(program, 0, get64(thing, THING_DATA_SIZE))
     clear(thing)
 }
 
@@ -117,11 +115,7 @@ fn drop_all(program: u64) needs { Cpu, Place } {
 /// Frees what's left, without saving anything.
 fn release_file_memory(program: u64) needs { Cpu, Place } {
     if Cpu.load64(program + P_HANDS) == 0 { return }
-    for i: u64 in 0..MOST_HANDLES { if get64(thing_at(program, i), THING_KIND) != NO_THING { forget_thing(program, thing_at(program, i)) } }
-}
-
-fn count_file_bytes(program: u64, more: u64, less: u64) needs { Cpu } {
-    Cpu.store64(program + P_FILE_BYTES, Cpu.load64(program + P_FILE_BYTES) + more - less)
+    for i: u64 in 0..MOST_HANDLES { if get64(thing_at(program, i), THING_KIND) != NO_THING { forget_thing(thing_at(program, i)) } }
 }
 
 fn path_of_thing(thing: Memory) -> Vec<u8> needs { Cpu } { list_from(Memory { start: get64(thing, THING_PATH), size: get64(thing, THING_PATH_SIZE) }) }
@@ -129,10 +123,14 @@ fn data_of(thing: Memory) -> Memory needs { Cpu } { Memory { start: get64(thing,
 
 /// Makes a file's data this long. What's new in it is whatever was in memory, so the caller must write over that. False
 /// if there isn't enough memory.
-fn make_longer(program: u64, thing: Memory, size: u64) -> bool needs { Cpu, Place } {
+fn make_longer(thing: Memory, size: u64) -> bool needs { Cpu, Place } {
     let old = data_of(thing)
     if size > get64(thing, THING_ROOM) {
-        let bigger = take_memory(larger(size, smaller(old.size * 2, MOST_IN_MEMORY)))
+        // Leave room for more, so that a file written bit by bit isn't copied every time.
+        let room = larger(size, old.size * 2)
+        if !has_memory_for(room) { room = size + size / 8 }
+        if !has_memory_for(room) { return false }
+        let bigger = take_memory(room)
         if bigger.size == 0 { return false }
         copy_into(bigger, 0, old)
         return_memory(old)
@@ -140,7 +138,6 @@ fn make_longer(program: u64, thing: Memory, size: u64) -> bool needs { Cpu, Plac
         set64(thing, THING_ROOM, bigger.size)
     }
     set64(thing, THING_DATA_SIZE, size)
-    count_file_bytes(program, size - old.size, 0)
     true
 }
 

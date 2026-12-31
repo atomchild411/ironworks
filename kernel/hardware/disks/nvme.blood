@@ -30,13 +30,14 @@ const NVME_READ: u64 = 2
 
 // In a controller's record: the two pairs of queues, one after the other.
 const NVME_QUEUES: u64 = CONTROLLER_REST
-const NVME_QUEUE_RECORD: u64 = 48
+const NVME_QUEUE_RECORD: u64 = 56
 const QUEUE_COMMANDS: u64 = 0
 const QUEUE_ANSWERS: u64 = 8
 const QUEUE_NEXT: u64 = 16
 const QUEUE_NEW: u64 = 24
 const QUEUE_COMMAND_BELL: u64 = 32
 const QUEUE_ANSWER_BELL: u64 = 40
+const QUEUE_LIST: u64 = 48 // a list of the pages of the controller's buffer, from its second on
 
 fn nvme_queue(controller: Memory, number: u64) -> Memory { part_of(controller, NVME_QUEUES + number * NVME_QUEUE_RECORD, NVME_QUEUE_RECORD) }
 
@@ -78,19 +79,26 @@ fn start_nvme(device: Memory) needs { Cpu, Place } {
     // A controller can have several disks, which NVMe calls namespaces, numbered from 1.
     let buffer = controller_buffer(controller)
     let units = shared_memory(PAGE_SIZE)
-    if units.size == 0 { return }
+    let list = shared_memory(PAGE_SIZE)
+    if units.size == 0 || list.size == 0 { return }
+    for i: u64 in 1..DISK_BUFFER_SIZE / PAGE_SIZE { set64(list, (i - 1) * 8, buffer.start + i * PAGE_SIZE) }
+    set64(use_it, QUEUE_LIST, list.start)
+    if !nvme_command(manage, DESCRIBE, 0, part_of(buffer, 0, PAGE_SIZE), 1, 0, 0) { return } // 1: the controller itself
+    let limit = get8(buffer, 77) // it takes at most this many times twice a page at once. 0 means there's no limit
+    if limit != 0 && limit < 5 { set64(controller, CONTROLLER_MOST, PAGE_SIZE << limit) }
     if !nvme_command(manage, DESCRIBE, 0, units, 2, 0, 0) { return } // 2: list the ones it has
     for i: u64 in 0..PAGE_SIZE / 4 {
         let unit = get32(units, i * 4)
         if unit == 0 { break }
-        if !nvme_command(manage, DESCRIBE, unit, buffer, 0, 0, 0) { continue }
+        if !nvme_command(manage, DESCRIBE, unit, part_of(buffer, 0, PAGE_SIZE), 0, 0, 0) { continue }
         let format = get32(buffer, 128 + (get8(buffer, 26) & 15) * 4)
         add_disk(NVME, controller, unit, get64(buffer, 0), 1 << (format >> 16 & 31))
     }
     return_memory(units)
 }
 
-/// Sends a command, and waits for the answer. The last three are what the command's own details
+/// Sends a command, and waits for the answer. If `data` is more than a page, it has to be the start of the
+/// controller's buffer, because the disk gets a list of its pages. The last three are what the command's own details
 /// need. Returns whether it worked.
 fn nvme_command(queue: Memory, kind: u64, unit: u64, data: Memory, a: u64, b: u64, c: u64) -> bool needs { Cpu } {
     let next = get64(queue, QUEUE_NEXT)
@@ -101,6 +109,7 @@ fn nvme_command(queue: Memory, kind: u64, unit: u64, data: Memory, a: u64, b: u6
     set32(command, 0, kind | next << 16)
     set32(command, 4, unit)
     set64(command, 24, data.start)
+    if data.size > PAGE_SIZE * 2 { set64(command, 32, get64(queue, QUEUE_LIST)) } else if data.size > PAGE_SIZE { set64(command, 32, data.start + PAGE_SIZE) }
     set32(command, 40, a)
     set32(command, 44, b)
     set32(command, 48, c)

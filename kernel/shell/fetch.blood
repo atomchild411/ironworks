@@ -126,7 +126,7 @@ fn show_page(mut c: Connection, start: u64, saving: bool, mut page: Vec<u8>) -> 
         }
         let shown = smaller(data.len() - at, MOST_SHOWN - smaller(size, MOST_SHOWN))
         if saving {
-            if page.len() + data.len() > LARGEST_FILE { print("That's too big for one file.\n"); return false }
+            if page.len() + data.len() > memory_left() / 4 { print("There isn't enough memory for a page that big.\n"); return false }
             for i: u64 in at..data.len() { page.push(data[i]) }
         } else if shown > 0 {
             let saved = begin_print()

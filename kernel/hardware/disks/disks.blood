@@ -28,8 +28,10 @@ const VIRTIO_SCSI: u64 = 3
 
 // A controller's record is a page of its own. Each driver keeps its own things after these.
 const CONTROLLER_BUSY: u64 = 0
-const CONTROLLER_BUFFER: u64 = 8 // a page that data passes through
-const CONTROLLER_REST: u64 = 16
+const CONTROLLER_BUFFER: u64 = 8 // memory that data passes through
+const DISK_BUFFER_SIZE: u64 = 0x20000 // 128 KiB, so the most for one request
+const CONTROLLER_MOST: u64 = 16 // the most bytes that the controller takes at once
+const CONTROLLER_REST: u64 = 24
 
 const READ: u64 = 0
 const WRITE: u64 = 1
@@ -88,13 +90,14 @@ fn add_disk(kind: u64, controller: Memory, unit: u64, sectors: u64, sector_size:
 /// Memory for a controller's record, or nothing if there's no room.
 fn new_controller() -> Memory needs { Cpu, Place } {
     let controller = shared_memory(PAGE_SIZE)
-    let buffer = shared_memory(PAGE_SIZE)
+    let buffer = shared_memory(DISK_BUFFER_SIZE)
     if controller.size == 0 || buffer.size == 0 { return no_memory() }
     set64(controller, CONTROLLER_BUFFER, buffer.start)
+    set64(controller, CONTROLLER_MOST, DISK_BUFFER_SIZE)
     controller
 }
 
-fn controller_buffer(controller: Memory) -> Memory needs { Cpu } { record_at(get64(controller, CONTROLLER_BUFFER)) }
+fn controller_buffer(controller: Memory) -> Memory needs { Cpu } { Memory { start: get64(controller, CONTROLLER_BUFFER), size: DISK_BUFFER_SIZE } }
 
 fn claim(controller: Memory) needs { Cpu, Place } {
     while true {
@@ -147,12 +150,12 @@ fn use_disk(disk: u64, what: u64, first: u64, count: u64, memory: Memory) -> boo
     let size = disk_info(disk, DISK_SECTOR_SIZE)
     let all = part_of(memory, 0, count * size) // stops here if there isn't room
 
-    // A page at a time.
+    let most = larger(get64(controller, CONTROLLER_MOST) / size, 1)
     claim(controller)
     let good = true
     let done: u64 = 0
     while good && (done < count || what == FLUSH) {
-        let now = smaller(count - done, PAGE_SIZE / size)
+        let now = smaller(count - done, most)
         let data = part_of(buffer, 0, now * size)
         if what == WRITE { copy_into(data, 0, part_of(all, done * size, now * size)) }
         good = ask_controller(disk, controller, what, first + done, now, data)

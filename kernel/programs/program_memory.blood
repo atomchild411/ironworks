@@ -41,7 +41,6 @@ const P_VISITS: u64 = 600 // where the list of its threads is: see program_threa
 const P_HANDS: u64 = 608 // its handles: see handles.blood
 const P_HANDLE_COUNT: u64 = 616
 const P_LAST_HANDLE: u64 = 624
-const P_FILE_BYTES: u64 = 632 // in memory, for all of its open files
 const P_REAL_MEMORY: u64 = 640 // how much `supply` put in its areas
 const MOST_BLOCKS: u64 = 64
 
@@ -50,6 +49,7 @@ const PROGRAM_AREA_SIZE: u64 = 16 // in the list: where it starts, then its size
 const AREA_IS_BLOCKED: u64 = 1 // added to the size, if using it is always a mistake. Below a stack, that catches overflows
 const SUPPLY_TOGETHER: u64 = 0x10000 // 64 KiB. If none of it is in use yet, using a part gets all of it
 const STACK_GUARD: u64 = 0x10000
+const MEMORY_FOR_KERNEL: u64 = 0x1000000 // 16 MiB. Programs and files leave at least this, and 1/16 of all memory
 
 // The CPU tells programs apart by a number up to 255.
 const MOST_PROGRAMS: u64 = 255
@@ -246,7 +246,7 @@ fn supply(program: u64, address: u64) -> u64 needs { Cpu, Place } {
     let area = find_area(program, address)
     if area == MOST_PROGRAM_AREAS { return NOT_IN_AN_AREA }
     if is_blocked(program, area) { return IS_BLOCKED }
-    if memory_left() < memory_size() / 16 + LARGEST_PROGRAM { return NOTHING_LEFT } // leave some for the kernel
+    if memory_left() < memory_size() / 16 + MEMORY_FOR_KERNEL { return NOTHING_LEFT } // leave some for the kernel
     // Going in and out of the kernel takes longer than this, so do what's around it too.
     let start = address / SUPPLY_TOGETHER * SUPPLY_TOGETHER
     let together = start >= area_start(program, area) && start + SUPPLY_TOGETHER <= area_end(program, area) && is_empty(program, start)

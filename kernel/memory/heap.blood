@@ -2,6 +2,9 @@
 ///
 /// Blocks come in fixed sizes: 32 bytes, 48, 64, 96, 128 and so on, each pair twice the last. A
 /// freed block goes on a list for its size, and the next request of that size takes it from there.
+/// Large blocks are areas instead, exactly as big as they need to be, so that all of one can be used for
+/// something else afterwards.
+///
 /// All cores share the heap, so everything that touches it holds a lock.
 ///
 /// The 16 bytes before the memory a caller gets are the block's header: the size asked for, the
@@ -11,6 +14,8 @@ namespace bloodos
 const HEADER: u64 = 16
 const SIZE_BITS: u64 = 48 // the size asked for is this much of its first number, and the size number the rest
 const SMALLEST_BLOCK: u64 = 32
+const LARGE: u64 = 0x100000 // 1 MiB. From here on, a block is an area
+const IS_AREA: u64 = 0xff // instead of a size number
 const MMAP_ALIGNMENT: u64 = 65536
 const OUT_OF_MEMORY: i32 = 12
 const BIGGEST: u64 = 0xffffffffffffffff
@@ -87,6 +92,7 @@ fn allocate(size: u64, alignment: u64) -> u64 needs { Cpu, Place } {
     if size > RAM_LIMIT || alignment > RAM_LIMIT { return 0 }
     let align = if alignment < HEADER { HEADER } else { alignment }
     let needed = if align == HEADER { size + HEADER } else { size + HEADER + align }
+    if needed >= LARGE && align <= PAGE_SIZE { return allocate_area(size, align) }
     let number: u64 = 0
     while block_size(number) < needed { number += 1 }
 
@@ -108,6 +114,21 @@ fn allocate(size: u64, alignment: u64) -> u64 needs { Cpu, Place } {
     memory
 }
 
+/// The header is at the start of the area, or just before the page where the memory starts.
+fn allocate_area(size: u64, align: u64) -> u64 needs { Cpu, Place } {
+    let total = area_total(size, align)
+    let saved = Cpu.lock(Place.heap_lock().raw())
+    let area = take_area(total, PAGE_SIZE)
+    if area != 0 { count_free_areas(0, total) } else { area = take_locked(total, PAGE_SIZE) }
+    Cpu.unlock(Place.heap_lock().raw(), saved)
+    if area == 0 { return 0 }
+    Cpu.store64(area + align - 16, size | (IS_AREA << SIZE_BITS))
+    Cpu.store64(area + align - 8, area)
+    area + align
+}
+
+fn area_total(size: u64, align: u64) -> u64 { (align + size + PAGE_SIZE - 1) / PAGE_SIZE * PAGE_SIZE }
+
 /// Makes blocks out of an area that came back, now that all memory has been used at least once. Returns one of them, or
 /// 0, and puts the others on the list. The heap's lock must be held.
 fn take_from_areas(size: u64, list: u64) -> u64 needs { Cpu, Place } {
@@ -128,6 +149,10 @@ fn release(memory: u64) needs { Cpu, Place } {
     if memory == 0 { return }
     let number = Cpu.load64(memory - 16) >> SIZE_BITS
     let block = Cpu.load64(memory - 8)
+    if number == IS_AREA {
+        let _ = munmap(block, area_total(Cpu.load64(memory - 16) % (1 << SIZE_BITS), memory - block))
+        return
+    }
     let list = Place.free_blocks().raw() + number * 8
     let saved = Cpu.lock(Place.heap_lock().raw())
     Cpu.store64(block, Cpu.load64(list))

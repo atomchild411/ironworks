@@ -7,20 +7,27 @@ pub fn wc(terminal: u64, folder: u64, words: u64, words_size: u64) needs { Syste
     if names.len() == 0 { print(terminal, "Say which file, such as: wc notes.txt\n") }
     for name in names {
         let file = open_in(folder, name, MAY_READ)
-        let contents = if file.problem == 0 { read_all(file.result) } else { Bytes { problem: file.problem, data: [] } }
-        if file.problem == 0 { let _ = close_handle(file.result) }
-        if contents.problem != 0 { print_problem(terminal, name, contents.problem); continue }
-
+        if file.problem != 0 { print_problem(terminal, name, file.problem); continue }
         let lines: u64 = 0
         let count: u64 = 0
+        let size: u64 = 0
         let in_word = false
-        for b in contents.data {
-            if b == 10 { lines += 1 }
-            let is_space = b == 32 || b >= 9 && b <= 13
-            if !is_space && !in_word { count += 1 }
-            in_word = !is_space
+        let problem: u64 = 0
+        while true { // a piece at a time, so that the file can be any size
+            let part = read_bytes(file.result, size, LONGEST_COPY)
+            problem = part.problem
+            if part.data.len() == 0 { break }
+            for b in part.data {
+                if b == 10 { lines += 1 }
+                let is_space = b == 32 || b >= 9 && b <= 13
+                if !is_space && !in_word { count += 1 }
+                in_word = !is_space
+            }
+            size += part.data.len()
         }
-        print(terminal, "  $lines lines, $count words, ${contents.data.len()} bytes  ")
+        let _ = close_handle(file.result)
+        if problem != 0 { print_problem(terminal, name, problem); continue }
+        print(terminal, "  $lines lines, $count words, $size bytes  ")
         print_bytes(terminal, name)
         print(terminal, "\n")
     }

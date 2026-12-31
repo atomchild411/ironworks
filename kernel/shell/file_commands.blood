@@ -44,14 +44,13 @@ pub fn blood_file_command(memory: u64) needs { Cpu, Place } {
     // Save or add the rest of the line.
     let data: Vec<u8> = []
     if command == COMMAND_ADD {
-        let old = read_file(path)
+        let old = look_at_file(path)
         if old.problem.len() > 0 { print(old.problem); return }
-        data = old.data
     }
     if at < line.len() { at += 1 }
     for i: u64 in at..line.len() { data.push((line[i] & 0x7f).to_u8()) }
     data.push(10)
-    print(save_file(path, data))
+    print(if command == COMMAND_ADD { add_to_file(path, data) } else { save_file(path, data) })
 }
 
 /// Prints some text, or puts it in a file with > or adds it to one with >>. Inside quotes, spaces and >
@@ -127,8 +126,9 @@ fn files_command(line: Vec<u64>) needs { Cpu, Place } {
     }
     let saved = begin_print()
     put_text("  ")
-    put_decimal(list.free / 1024)
-    put_text(" KB free on disk ")
+    let is_much = list.free >= 100 << 20
+    put_decimal(if is_much { list.free >> 20 } else { list.free >> 10 })
+    put_text(if is_much { " MB free on disk " } else { " KB free on disk " })
     put_decimal(list.disk)
     put_text("\n")
     end_print(saved)
@@ -177,19 +177,21 @@ fn put_padded(number: u64, width: u64, filler: str) needs { Cpu, Place } {
 }
 
 fn show_file(path: Vec<u8>) needs { Cpu, Place } {
-    let file = read_file(path)
+    let file = load_file(path)
     if file.problem.len() > 0 { print(file.problem); return }
     let at: u64 = 0
     let last: u64 = 10
-    while at < file.data.len() {
-        if key_is_waiting() { let _ = read_key(); print("\nStopped.\n"); return }
-        let end = smaller(at + 256, file.data.len())
+    let stopped = false
+    while at < file.data.size && !stopped {
+        let end = smaller(at + 256, file.data.size)
         let saved = begin_print()
-        for i: u64 in at..end { last = put_page_byte(file.data[i].to_u64(), last) }
+        for i: u64 in at..end { last = put_page_byte(get8(file.data, i), last) }
         end_print(saved)
         at = end
+        stopped = key_is_waiting()
     }
-    if last != 10 { print("\n") }
+    return_memory(file.data)
+    if stopped { let _ = read_key(); print("\nStopped.\n") } else if last != 10 { print("\n") }
 }
 
 fn format_command(line: Vec<u64>) needs { Cpu, Place } {
@@ -212,8 +214,8 @@ fn format_command(line: Vec<u64>) needs { Cpu, Place } {
 
 /// Whether the start of a disk is all zeros.
 fn is_blank(disk: u64) -> bool needs { Cpu, Place } {
-    let count = smaller(disk_info(disk, DISK_SECTORS), TRANSFER_SIZE / disk_info(disk, DISK_SECTOR_SIZE))
-    let memory = take_memory(TRANSFER_SIZE)
+    let count = smaller(disk_info(disk, DISK_SECTORS), PAGE_SIZE * 16 / disk_info(disk, DISK_SECTOR_SIZE))
+    let memory = take_memory(PAGE_SIZE * 16)
     let blank = memory.size > 0 && read_disk(disk, 0, count, memory)
     let at: u64 = 0
     while blank && at < count * disk_info(disk, DISK_SECTOR_SIZE) {
