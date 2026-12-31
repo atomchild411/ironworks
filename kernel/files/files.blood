@@ -1,4 +1,5 @@
-/// Files, for the rest of BloodOS: read_file, save_file, delete_file, make_folder and list_files.
+/// Files, for the rest of BloodOS: read_file, save_file, copy_file, move_file, delete_file, make_folder
+/// and list_files.
 ///
 /// A path is a name, or folders and a name with / between them, as bytes. Each function returns
 /// what went wrong as text to print, or nothing if it worked.
@@ -17,8 +18,8 @@ const FILE_NOT_FOUND: str = "There's no file or folder with that name.\n"
 struct Contents { problem: str, data: Vec<u8> }
 struct Listing { problem: str, entries: Vec<Entry>, free: u64, disk: u64 }
 
-/// Where a path leads: the folder's first cluster, and the last name.
-struct Path { problem: str, folder: u64, name: Vec<u8> }
+/// Where a path leads: the folder's first cluster, and the last name. `through` has every folder on the way.
+struct Path { problem: str, folder: u64, name: Vec<u8>, through: Vec<u64> }
 
 /// Takes a turn and makes sure there's a disk with files. If not, says so, and the turn is over.
 fn begin_files() -> str needs { Cpu, Place } {
@@ -53,19 +54,22 @@ fn folder_cluster(entry: Entry) -> u64 needs { Cpu, Place } { if entry.cluster =
 
 /// Goes through the folders in a path.
 fn follow_path(path: Vec<u8>) -> Path needs { Cpu, Place } {
-    let result = Path { problem: "", folder: fact(FILES_ROOT), name: [] }
+    let result = Path { problem: "", folder: fact(FILES_ROOT), name: [], through: [] }
     for b in path {
         if b != 47 { result.name.push(b); continue }
-        if result.name.len() == 0 { continue } // a / at the start, or two in a row
+        if result.name.len() == 0 || is_dot(result.name) { result.name = []; continue } // a / at the start, or two in a row, or ./
         let folder = read_folder(result.folder)
         if !folder.good { result.problem = problem_or(DAMAGED); return result }
         let number = find_entry(folder, result.name)
         if number == NOT_FOUND || folder.entries[number].kind & IS_FOLDER == 0 { result.problem = "There's no folder with that name.\n"; return result }
         result.folder = folder_cluster(folder.entries[number])
+        result.through.push(result.folder)
         result.name = []
     }
     result
 }
+
+fn is_dot(name: Vec<u8>) -> bool { name.len() == 1 && name[0] == 46 }
 
 fn read_file(path: Vec<u8>) -> Contents needs { Cpu, Place } {
     let result = Contents { problem: begin_files(), data: [] }
@@ -103,8 +107,11 @@ fn save_file(path: Vec<u8>, data: Vec<u8>) -> str needs { Cpu, Place } {
 }
 
 fn save_file_now(path: Vec<u8>, data: Vec<u8>) -> str needs { Cpu, Place } {
-    let place = follow_path(path)
-    if place.problem.len() > 0 { return place.problem }
+    save_at(follow_path(path), data)
+}
+
+fn save_at(place: Path, data: Vec<u8>) -> str needs { Cpu, Place } {
+    if place.problem.len() > 0 { return place.problem.clone() }
     if !is_good_name(place.name) { return "That isn't a name for a file. Names look like notes.txt\n" }
     if data.len() > LARGEST_FILE { return "That's too big for one file.\n" }
     let folder = read_folder(place.folder)
@@ -138,6 +145,90 @@ fn save_file_now(path: Vec<u8>, data: Vec<u8>) -> str needs { Cpu, Place } {
     if !save_folder(folder, at, at + ENTRY_SIZE, false) { return DISK_FAILED }
     if old != 0 { free_chain(chain_from(old, fact(FILES_END))) }
     if save_fat() { "" } else { DISK_FAILED }
+}
+
+/// Where to copy or move something called `name`. If `to` is a folder, that's inside it.
+fn follow_destination(to: Vec<u8>, name: Vec<u8>) -> Path needs { Cpu, Place } {
+    let place = follow_path(to)
+    if place.problem.len() > 0 { return place }
+    if place.name.len() == 0 || is_dot(place.name) { place.name = name.clone(); return place }
+    let folder = read_folder(place.folder)
+    if !folder.good { place.problem = problem_or(DAMAGED); return place }
+    let number = find_entry(folder, place.name)
+    if number != NOT_FOUND && folder.entries[number].kind & IS_FOLDER != 0 {
+        place.folder = folder_cluster(folder.entries[number])
+        place.through.push(place.folder)
+        place.name = name.clone()
+    }
+    place
+}
+
+/// Copies a file. If there's one at `to` already, this replaces it.
+fn copy_file(from: Vec<u8>, to: Vec<u8>) -> str needs { Cpu, Place } {
+    let problem = begin_files()
+    if problem.len() > 0 { return problem }
+    problem = copy_or_move(from, to, false)
+    end_files()
+    problem
+}
+
+/// Moves or renames a file or folder. A file at `to` is replaced, but never a folder.
+fn move_file(from: Vec<u8>, to: Vec<u8>) -> str needs { Cpu, Place } {
+    let problem = begin_files()
+    if problem.len() > 0 { return problem }
+    problem = copy_or_move(from, to, true)
+    end_files()
+    problem
+}
+
+fn copy_or_move(from: Vec<u8>, to: Vec<u8>, is_move: bool) -> str needs { Cpu, Place } {
+    let source = follow_path(from)
+    if source.problem.len() > 0 { return source.problem }
+    let folder = read_folder(source.folder)
+    if !folder.good { return problem_or(DAMAGED) }
+    let number = find_entry(folder, source.name)
+    if number == NOT_FOUND || !is_good_name(source.name) { return FILE_NOT_FOUND }
+    let entry = folder.entries[number].clone()
+    if is_move && entry.kind & IS_READ_ONLY != 0 { return "That file is read-only.\n" }
+
+    let place = follow_destination(to, entry.name)
+    if place.problem.len() > 0 { return place.problem }
+    if entry.kind & IS_FOLDER != 0 {
+        if !is_move { return "That's a folder. Only files can be copied so far.\n" }
+        return move_folder(source, entry, place)
+    }
+    // Saving a file over itself and then deleting it would lose it.
+    if place.folder == source.folder && find_entry(folder, place.name) == number { return "Those are the same file.\n" }
+
+    let data: Vec<u8> = []
+    let problem = read_file_now(from, mut data)
+    if problem.len() == 0 { problem = save_at(place, data) }
+    if problem.len() > 0 || !is_move { return problem }
+    delete_file_now(from) // last, so a power cut leaves at least one of them
+}
+
+/// Gives a folder a new entry, then removes the old one. A power cut in between leaves both, for the
+/// same folder. Nothing is lost then: deleting only works on empty folders.
+fn move_folder(source: Path, entry: Entry, place: Path) -> str needs { Cpu, Place } {
+    for cluster in place.through { if cluster == entry.cluster { return "A folder can't go inside itself.\n" } }
+    if !is_good_name(place.name) { return "That isn't a name for a folder.\n" }
+    let target = read_folder(place.folder)
+    let inside = read_folder(entry.cluster)
+    if !target.good || !inside.good { return problem_or(DAMAGED) }
+    if find_entry(target, place.name) != NOT_FOUND { return "There's something with that name already.\n" }
+    // Every folder has a second entry, .. , for the one it's in.
+    if inside.entries.len() < 2 || inside.entries[1].at != ENTRY_SIZE || inside.entries[1].kind & IS_FOLDER == 0 { return DAMAGED }
+
+    if !add_file_entry(mut target, place.name, entry.kind, entry.cluster, 0) { return problem_or(DISK_FULL) }
+    if place.folder != source.folder {
+        set_entry_data(mut inside.data, ENTRY_SIZE, if place.folder == fact(FILES_ROOT) { 0 } else { place.folder }, 0)
+        if !save_folder(inside, ENTRY_SIZE, ENTRY_SIZE * 2, false) { return DISK_FAILED }
+    }
+    let folder = read_folder(source.folder) // again, because it may be the one that just changed
+    if !folder.good { return problem_or(DAMAGED) }
+    let number = find_entry(folder, source.name)
+    if number == NOT_FOUND || !remove_entry(mut folder, number) { return problem_or(DAMAGED) }
+    ""
 }
 
 /// Deletes a file, or an empty folder.

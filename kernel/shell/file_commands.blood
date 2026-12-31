@@ -9,6 +9,8 @@ const COMMAND_ADD: u64 = 4
 const COMMAND_DELETE: u64 = 5
 const COMMAND_FOLDER: u64 = 6
 const COMMAND_FORMAT: u64 = 7
+const COMMAND_COPY: u64 = 8
+const COMMAND_MOVE: u64 = 9
 
 fn run_file_command(command: u64, line: Vec<u64>, from: u64) needs { Cpu, Place, Command } {
     run_with_line(Command.files(), command, line, from)
@@ -27,6 +29,13 @@ pub fn blood_file_command(memory: u64) needs { Cpu, Place } {
     if command == COMMAND_SHOW { show_file(path); return }
     if command == COMMAND_DELETE { print(delete_file(path)); return }
     if command == COMMAND_FOLDER { print(make_folder(path)); return }
+
+    if command == COMMAND_COPY || command == COMMAND_MOVE {
+        let to = next_word(line, mut at)
+        if to.len() == 0 || next_word(line, mut at).len() > 0 { print("That needs two names: which file, and where to. Names can't have spaces.\n"); return }
+        print(if command == COMMAND_COPY { copy_file(path, to) } else { move_file(path, to) })
+        return
+    }
 
     // Save or add the rest of the line.
     let data: Vec<u8> = []

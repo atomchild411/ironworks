@@ -153,9 +153,12 @@ asks you to type `format 0 erase`.
 | `show notes.txt` | Shows a file |
 | `folder notes` | Makes a folder. A file in it is `notes/today.txt` |
 | `delete notes.txt` | Deletes a file or an empty folder, for good |
+| `copy notes.txt old.txt` | Copies a file, replacing any that's there |
+| `move notes.txt letters` | Renames a file or folder, or moves it into a folder |
 | `fetch example.com > page.html` | Saves a web page |
 
-`ls`, `cat`, `mkdir` and `rm` do the same as `files`, `show`, `folder` and `delete`.
+`ls`, `cat`, `mkdir`, `rm`, `cp` and `mv` do the same as `files`, `show`, `folder`, `delete`, `copy` and
+`move`. They take no options, and there's no current folder: every path starts at the main one.
 
 Files are on the first disk with FAT32, which Macs and Windows understand. To move files in or out, type
 `off` in BloodOS, then run `./parallels.sh files`: its disk opens in Finder. Eject it before you start
@@ -163,7 +166,7 @@ BloodOS again. Macs leave hidden files whose names start with a dot, which `file
 
 If the power goes while a file is being saved, you get the old one or the new one. At worst some space
 is lost, which Disk Utility can get back. To use files in your own code, see the functions in
-`kernel/files/files.blood`: `read_file`, `save_file`, `delete_file`, `make_folder` and `list_files`.
+`kernel/files/files.blood`: `read_file`, `save_file`, `copy_file`, `move_file`, `delete_file`, `make_folder` and `list_files`.
 
 ## Network
 

@@ -127,6 +127,10 @@ fn run_command(line: Vec<u64>) needs { Cpu, Place, Command, DiskCommand } {
         run_file_command(COMMAND_DELETE, line, end)
     } else if is_word(line, start, end, "folder") || is_word(line, start, end, "mkdir") {
         run_file_command(COMMAND_FOLDER, line, end)
+    } else if is_word(line, start, end, "copy") || is_word(line, start, end, "cp") {
+        run_file_command(COMMAND_COPY, line, end)
+    } else if is_word(line, start, end, "move") || is_word(line, start, end, "mv") {
+        run_file_command(COMMAND_MOVE, line, end)
     } else if is_word(line, start, end, "format") {
         run_file_command(COMMAND_FORMAT, line, end)
     } else if is_word(line, start, end, "disks") {
@@ -175,6 +179,8 @@ fn help() needs { Cpu, Place } {
     print("  add F TEXT  add a line to file F\n")
     print("  folder F  make a folder. A file in it is called F/notes.txt. Or mkdir\n")
     print("  delete F  delete a file, or an empty folder. Or rm\n")
+    print("  copy F G  copy a file to G, which can be a folder. Or cp\n")
+    print("  move F G  move or rename a file or folder. Or mv\n")
     print("  format D  make disk D ready for files\n")
     print("  disks     list the disks\n")
     print("  read D S  show sector S of disk D\n")
