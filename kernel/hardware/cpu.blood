@@ -34,7 +34,7 @@ extern service Cpu {
     fn use_tables(tables: u64) = "cpu_use_tables"
     fn forget_tables(tables: u64) = "cpu_forget_tables"
     fn finish_code(address: u64, size: u64) = "cpu_finish_code"
-    fn run_program(start: u64, stack: u64, argument: u64) = "cpu_run_program"
+    fn run_program(registers: u64) = "cpu_run_program"
     fn firmware(request: u64, a: u64, b: u64, c: u64) -> u64 = "cpu_firmware"
     fn start_interrupt_registers() = "cpu_start_interrupt_registers"
     fn take_interrupt() -> u64 = "cpu_take_interrupt"
@@ -77,6 +77,7 @@ extern service Place {
     @c_symbol("k_run_thread") fn run_thread() -> std.ffi.CFn<u64>
     @c_symbol("k_idle") fn idle() -> std.ffi.CFn<u64>
     @c_symbol("cpu_leave_program") fn leave_program() -> std.ffi.CFn<u64>
+    @c_symbol("cpu_program_numbers") fn program_numbers() -> std.ffi.CFn<u64>
     @c_symbol("cpu_programs") fn programs() -> std.ffi.CFn<u64>
     @c_symbol("cpu_console_lock") fn console_lock() -> std.ffi.CFn<u64>
 }

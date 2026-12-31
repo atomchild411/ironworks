@@ -62,7 +62,10 @@ as before.
 | `kernel/network/time_server.blood` | Says what its thread functions are |
 | `kernel/files/fat32.blood` | The record of the disk with files. The rest is checked |
 | `kernel/programs/program_memory.blood` | Page tables of programs, and finding their memory |
-| `kernel/programs/calls.blood` | Programs' registers and text. Every address from a program goes through `find_in_program` |
+| `kernel/programs/events.blood` | Keeps a program's registers when it comes back into the kernel |
+| `kernel/programs/program_threads.blood` | Threads' and programs' records, which every core uses |
+| `kernel/programs/handles.blood` | The program's record. The handles themselves are checked |
+| `kernel/programs/calls.blood` | The program's record |
 | `kernel/programs/run.blood` | The programs that come with BloodOS, for `install`. Program files are checked |
 | `kernel/runtime/format.blood` | C text and arguments from Blood's runtime |
 | `kernel/runtime/system.blood` | What Blood's runtime expects of an operating system |

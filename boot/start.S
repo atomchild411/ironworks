@@ -269,8 +269,8 @@ program_interrupt:
     mov     x1, #0                  // not a request
     b       switch
 
-// A program asked for something, or did something it may not. kernel/programs/calls.blood handles it, on the
-// same thread. By then this is ordinary kernel code, so interrupts can arrive.
+// A program asked for something, or did something it may not. Keep its registers, then carry on in the kernel, on the
+// same thread, as if cpu_run_program had returned.
 program_event:
     sub     sp, sp, #FRAME
     stp     x0, x1, [sp]
@@ -279,13 +279,14 @@ program_event:
     mov     x0, sp
     mrs     x1, esr_el1             // the reason
     mrs     x2, far_el1             // the memory address it was using
+    bl      k_program_event         // it keeps the registers
+    add     sp, sp, #FRAME
     msr     daifclr, #2             // allow interrupts
-    bl      k_program_event
-    msr     daifset, #2
-    b       resume
+    b       cpu_leave_program
 
-// cpu_run_program(start, stack, argument): runs a program outside the kernel, on the calling thread. It returns
-// once the program has ended. Until then, whatever a function must keep for its caller waits on the stack.
+// cpu_run_program(registers): runs a program outside the kernel, on the calling thread, from a frame with all its
+// registers. It returns once the program asks for something, breaks a rule or gets stopped. Until then, whatever a
+// function must keep for its caller waits on the stack.
 .global cpu_run_program, cpu_leave_program
 cpu_run_program:
     sub     sp, sp, #KEPT
@@ -302,22 +303,19 @@ cpu_run_program:
     stp     d12, d13, [sp, #144]
     stp     d14, d15, [sp, #160]
 
-    // Make a frame for it with zeros in every register, so it learns nothing from what the kernel left there.
+    // Copy the frame to where interrupts expect it.
     msr     daifset, #2
     sub     sp, sp, #FRAME
     mov     x3, sp
     add     x4, sp, #FRAME
-1:  stp     xzr, xzr, [x3], #16
+1:  ldp     x1, x2, [x0], #16
+    stp     x1, x2, [x3], #16
     cmp     x3, x4
     b.lo    1b
-    mov     x3, #0x340              // exception level 0, where programs run, with interrupts allowed
-    str     x2, [sp]
-    str     x0, [sp, #248]
-    str     x3, [sp, #256]
-    str     x1, [sp, #FRAME_PROGRAM_STACK]
     b       resume
 
-// When a program ends, its thread carries on here instead: see stop_program in kernel/programs/calls.blood.
+// Where the thread carries on in the kernel. A program that gets stopped comes here too: see
+// kernel/programs/events.blood.
 cpu_leave_program:
     ldr     x3, [sp]
     msr     tpidr_el0, x3

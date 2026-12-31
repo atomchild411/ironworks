@@ -1,0 +1,55 @@
+/// Counts the prime numbers up to a number, first with one thread and then with all of the CPU's cores.
+namespace programs
+
+const PARTS: u64 = 64
+
+@export("program_primes")
+pub fn primes(terminal: u64, _folder: u64, words: u64, words_size: u64) {
+    provide { System, std.tasks.PoolTasks } { count_primes(terminal, words, words_size) } // so it can use tasks
+}
+
+fn count_primes(terminal: u64, words: u64, words_size: u64) needs { System, std.tasks.Tasks } {
+    let typed = words_from(words, words_size)
+    let limit: u64 = 0
+    let good = typed.len() == 1 && typed[0].len() < 9
+    if good { for b in typed[0] { if b >= 48 && b <= 57 { limit = limit * 10 + b.to_u64() - 48 } else { good = false } } }
+    if !good || limit == 0 { print(terminal, "Say how far to count, such as: primes 1000000\n"); return }
+
+    let parts: Vec<u64> = []
+    for i: u64 in 0..PARTS { parts.push(i) }
+    let start = ask_machine(ASK_CLOCK)
+    let alone: u64 = 0
+    for part in parts { alone += primes_in(part, limit) }
+    let middle = ask_machine(ASK_CLOCK)
+    let together = count_on_all_cores(limit)
+    let end = ask_machine(ASK_CLOCK)
+
+    print(terminal, "  $alone primes up to $limit\n  One thread: ${(middle - start) / 1000000} ms\n")
+    print(terminal, "  ${ask_machine(ASK_CORES)} cores: ${(end - middle) / 1000000} ms\n")
+    if alone != together { print(terminal, "  But together they found $together, which is wrong!\n") }
+}
+
+/// A task for each part. Blood spreads them over its threads.
+fn count_on_all_cores(limit: u64) -> u64 needs { std.tasks.Tasks } {
+    let parts: Vec<u64> = []
+    for i: u64 in 0..PARTS { parts.push(i) }
+    let counts = std.tasks.par_map(parts, |part: u64| -> u64 { primes_in(part, limit) })
+    let total: u64 = 0
+    for count in counts { total += count }
+    total
+}
+
+/// Every 64th number, so that each part is as much work as the others.
+fn primes_in(part: u64, limit: u64) -> u64 {
+    let count: u64 = 0
+    let n = part
+    while n <= limit {
+        if n >= 2 {
+            let d: u64 = 2
+            while d * d <= n && n % d != 0 { d += 1 }
+            if d * d > n { count += 1 }
+        }
+        n += PARTS
+    }
+    count
+}

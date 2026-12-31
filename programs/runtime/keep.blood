@@ -1,0 +1,86 @@
+/// Blood leaves out bare functions that nothing in Blood uses. Only start.S and program.ld use these, so this list keeps
+/// them in. Add any new `@c_fn` in this folder here.
+namespace programs
+
+extern service KeepRuntime {
+    @c_symbol("program_snprintf") fn snprintf() -> std.ffi.CFn<u64>
+    @c_symbol("program_dprintf") fn dprintf() -> std.ffi.CFn<u64>
+    @c_symbol("program_malloc") fn malloc() -> std.ffi.CFn<u64>
+    @c_symbol("program_free") fn free() -> std.ffi.CFn<u64>
+    @c_symbol("program_calloc") fn calloc() -> std.ffi.CFn<u64>
+    @c_symbol("program_realloc") fn realloc() -> std.ffi.CFn<u64>
+    @c_symbol("program_posix_memalign") fn posix_memalign() -> std.ffi.CFn<u64>
+    @c_symbol("program_mmap") fn mmap() -> std.ffi.CFn<u64>
+    @c_symbol("program_munmap") fn munmap() -> std.ffi.CFn<u64>
+    @c_symbol("program_run") fn run() -> std.ffi.CFn<u64>
+    @c_symbol("program_errno_location") fn errno_location() -> std.ffi.CFn<u64>
+    @c_symbol("program_write") fn write() -> std.ffi.CFn<u64>
+    @c_symbol("program_read") fn read() -> std.ffi.CFn<u64>
+    @c_symbol("program_no_file") fn no_file() -> std.ffi.CFn<u64>
+    @c_symbol("program_not_supported") fn not_supported() -> std.ffi.CFn<u64>
+    @c_symbol("program_zero") fn zero() -> std.ffi.CFn<u64>
+    @c_symbol("program_one") fn one() -> std.ffi.CFn<u64>
+    @c_symbol("program_clock") fn clock() -> std.ffi.CFn<u64>
+    @c_symbol("program_page_size") fn page_size() -> std.ffi.CFn<u64>
+    @c_symbol("program_sysconf") fn sysconf() -> std.ffi.CFn<u64>
+    @c_symbol("program_cores") fn cores() -> std.ffi.CFn<u64>
+    @c_symbol("program_getauxval") fn getauxval() -> std.ffi.CFn<u64>
+    @c_symbol("program_memchr") fn memchr() -> std.ffi.CFn<u64>
+    @c_symbol("program_at_exit") fn at_exit() -> std.ffi.CFn<u64>
+    @c_symbol("program_exit") fn exit() -> std.ffi.CFn<u64>
+    @c_symbol("program_thread_create") fn thread_create() -> std.ffi.CFn<u64>
+    @c_symbol("program_run_thread") fn run_thread() -> std.ffi.CFn<u64>
+    @c_symbol("program_thread_join") fn thread_join() -> std.ffi.CFn<u64>
+    @c_symbol("program_thread_detach") fn thread_detach() -> std.ffi.CFn<u64>
+    @c_symbol("program_thread_self") fn thread_self() -> std.ffi.CFn<u64>
+    @c_symbol("program_thread_settings") fn thread_settings() -> std.ffi.CFn<u64>
+    @c_symbol("program_thread_stack_size") fn thread_stack_size() -> std.ffi.CFn<u64>
+    @c_symbol("program_key_create") fn key_create() -> std.ffi.CFn<u64>
+    @c_symbol("program_set_key") fn set_key() -> std.ffi.CFn<u64>
+    @c_symbol("program_linux_call") fn linux_call() -> std.ffi.CFn<u64>
+    @c_symbol("program_yield") fn yield() -> std.ffi.CFn<u64>
+    @c_symbol("program_nanosleep") fn nanosleep() -> std.ffi.CFn<u64>
+}
+
+@export("program_keep_runtime")
+pub fn keep_runtime() -> bool {
+    provide { KeepRuntime } {
+        KeepRuntime.snprintf().is_null() ||
+        KeepRuntime.dprintf().is_null() ||
+        KeepRuntime.malloc().is_null() ||
+        KeepRuntime.free().is_null() ||
+        KeepRuntime.calloc().is_null() ||
+        KeepRuntime.realloc().is_null() ||
+        KeepRuntime.posix_memalign().is_null() ||
+        KeepRuntime.mmap().is_null() ||
+        KeepRuntime.munmap().is_null() ||
+        KeepRuntime.run().is_null() ||
+        KeepRuntime.errno_location().is_null() ||
+        KeepRuntime.write().is_null() ||
+        KeepRuntime.read().is_null() ||
+        KeepRuntime.no_file().is_null() ||
+        KeepRuntime.not_supported().is_null() ||
+        KeepRuntime.zero().is_null() ||
+        KeepRuntime.one().is_null() ||
+        KeepRuntime.clock().is_null() ||
+        KeepRuntime.page_size().is_null() ||
+        KeepRuntime.sysconf().is_null() ||
+        KeepRuntime.cores().is_null() ||
+        KeepRuntime.getauxval().is_null() ||
+        KeepRuntime.memchr().is_null() ||
+        KeepRuntime.at_exit().is_null() ||
+        KeepRuntime.exit().is_null() ||
+        KeepRuntime.thread_create().is_null() ||
+        KeepRuntime.run_thread().is_null() ||
+        KeepRuntime.thread_join().is_null() ||
+        KeepRuntime.thread_detach().is_null() ||
+        KeepRuntime.thread_self().is_null() ||
+        KeepRuntime.thread_settings().is_null() ||
+        KeepRuntime.thread_stack_size().is_null() ||
+        KeepRuntime.key_create().is_null() ||
+        KeepRuntime.set_key().is_null() ||
+        KeepRuntime.linux_call().is_null() ||
+        KeepRuntime.yield().is_null() ||
+        KeepRuntime.nanosleep().is_null()
+    }
+}

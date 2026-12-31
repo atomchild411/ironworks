@@ -1,29 +1,176 @@
 /// What a program can ask BloodOS for. kernel/programs/calls.blood answers these.
 ///
-/// Programs can't use Blood's own runtime yet, so everything here and in the programs is "bare": no
-/// lists, and a failed safety check ends the program.
+/// A program is handed four things: the terminal it was started from, the folder you were in, and where the words after
+/// its name are in memory, with their size. The first two are handles. It can use nothing else, except what it opens
+/// through that folder.
+///
+/// Programs are ordinary Blood, with lists, maps and tasks. Each is an `@export` function: copy hello.blood.
 namespace programs
 
 extern service System {
-    fn call(number: u64, a: u64, b: u64, c: u64) -> u64 = "system_call"
+    fn call(number: u64, a: u64, b: u64, c: u64, d: u64) -> u64 = "system_call"
+    /// What this thread's last call gave back, apart from what went wrong.
+    fn result() -> u64 = "system_result"
+
+    // The rest is for runtime/. It uses memory at any address, so programs shouldn't.
     fn load8(address: u64) -> u64 = "system_load8"
+    fn load32(address: u64) -> u64 = "system_load32"
+    fn load64(address: u64) -> u64 = "system_load64"
     fn store8(address: u64, value: u64) = "system_store8"
-    fn space() -> u64 = "system_space"
+    fn store32(address: u64, value: u64) = "system_store32"
+    fn store64(address: u64, value: u64) = "system_store64"
+    fn copy(to: u64, from: u64, size: u64) -> u64 = "memcpy"
+    fn fill(to: u64, byte: u64, size: u64) -> u64 = "memset"
+    fn lock(lock: u64) = "system_lock"
+    fn unlock(lock: u64) = "system_unlock"
+    fn this_thread() -> u64 = "system_this_thread"
+    fn call_function(function: u64, a: u64, b: u64, c: u64, d: u64) -> u64 = "system_call_function"
+    fn program_main() -> u64 = "system_program_main"
+    fn thread_start() -> u64 = "system_thread_start"
+    fn set_up_locals(to: u64) = "system_set_up_locals"
+    fn locals_size() -> u64 = "system_locals_size"
+    fn heap() -> u64 = "system_heap"
+    fn threads() -> u64 = "system_threads"
+    fn at_exit_list() -> u64 = "system_at_exit_list"
+    fn cpu_name() -> u64 = "system_cpu_name"
+    fn crashed_text() -> u64 = "system_crashed_text"
 }
 
 const CALL_END: u64 = 1
 const CALL_WRITE: u64 = 2
-const SPACE_SIZE: u64 = 256
+const CALL_READ: u64 = 3
+const CALL_OPEN: u64 = 4
+const CALL_CLOSE: u64 = 5
+const CALL_LIST: u64 = 8
+const CALL_GET_MEMORY: u64 = 11
+const CALL_RETURN_MEMORY: u64 = 12
+const CALL_START_THREAD: u64 = 13
+const CALL_END_THREAD: u64 = 14
+const CALL_WAIT: u64 = 15
+const CALL_WAKE: u64 = 16
+const CALL_ASK_MACHINE: u64 = 17
+const ASK_CLOCK: u64 = 0
+const ASK_TIME: u64 = 1
+const ASK_CORES: u64 = 2
+const ASK_MEMORY: u64 = 3
+const ANSWER_CHANGED: u64 = 11
+const ANSWER_TIME_UP: u64 = 12
+const LONGEST_COPY: u64 = 65536 // for one read or write
+const THE_TERMINAL: u64 = 1 // the first handle a program gets
 
-/// Prints to a terminal that this program was given.
+const MAY_READ: u64 = 1
+const MAY_WRITE: u64 = 2
+const OPEN_NEW: u64 = 4
+const A_FOLDER: u64 = 3
+
+// What went wrong.
+const NOT_ALLOWED: u64 = 5
+const WRONG_KIND: u64 = 6
+const NOT_FOUND: u64 = 7
+const BAD_NAME: u64 = 8
+
+// ---- For programs ----
+
+fn bytes_at(address: u64, size: u64) -> Vec<u8> needs { System } {
+    let data: Vec<u8> = []
+    for i: u64 in 0..size { data.push(System.load8(address + i).to_u8()) }
+    data
+}
+
+fn memory_with(data: Vec<u8>) -> u64 needs { System } {
+    let memory = allocate(data.len() + 1, HEADER)
+    if memory == 0 { return 0 }
+    for i: u64 in 0..data.len() { System.store8(memory + i, data[i].to_u64()) }
+    memory
+}
+
+/// Prints text or bytes to a terminal.
 fn print(terminal: u64, text: str) needs { System } {
-    let used: u64 = 0
-    for i: u64 in 0..text.len() {
-        System.store8(System.space() + used, text.byte(i).to_u64())
-        used += 1
-        if used == SPACE_SIZE || i + 1 == text.len() {
-            let _ = System.call(CALL_WRITE, terminal, System.space(), used)
-            used = 0
-        }
+    let data: Vec<u8> = []
+    for i: u64 in 0..text.len() { data.push(text.byte(i)) }
+    print_bytes(terminal, data)
+}
+fn print_bytes(terminal: u64, data: Vec<u8>) needs { System } { let _ = write_bytes(terminal, data, 0) }
+
+/// Writes all of `data` to a terminal, or to a file from `at` on. Returns what went wrong, or 0.
+fn write_bytes(handle: u64, data: Vec<u8>, at: u64) -> u64 needs { System } {
+    let memory = memory_with(data)
+    let done: u64 = 0
+    let problem: u64 = 0
+    while done < data.len() && problem == 0 {
+        let count = if data.len() - done > LONGEST_COPY { LONGEST_COPY } else { data.len() - done }
+        problem = System.call(CALL_WRITE, handle, memory + done, count, at + done)
+        done += count
     }
+    release(memory)
+    problem
+}
+
+/// What a call that isn't about data gave back.
+struct Reply { problem: u64, result: u64 }
+struct Bytes { problem: u64, data: Vec<u8> }
+
+/// Opens something in a folder. The result is a handle.
+fn open_in(folder: u64, name: Vec<u8>, how: u64) -> Reply needs { System } {
+    let memory = memory_with(name)
+    let problem = System.call(CALL_OPEN, folder, memory, name.len(), how)
+    let result = System.result()
+    release(memory)
+    Reply { problem: problem, result: result }
+}
+
+/// Lets go of a handle. If that was the last one for a file that changed, this saves it. Returns what went wrong, or 0.
+fn close_handle(handle: u64) -> u64 needs { System } { System.call(CALL_CLOSE, handle, 0, 0, 0) }
+
+/// Reads up to `most` bytes: from a file, from `at` on, or one key from a terminal. None at the end.
+fn read_bytes(handle: u64, at: u64, most: u64) -> Bytes needs { System } {
+    let size = if most > LONGEST_COPY { LONGEST_COPY } else { most }
+    let memory = allocate(size + 1, HEADER)
+    let problem = System.call(CALL_READ, handle, memory, size, at)
+    let data = if problem == 0 { bytes_at(memory, System.result()) } else { [] }
+    release(memory)
+    Bytes { problem: problem, data: data }
+}
+
+/// Reads a whole file.
+fn read_all(file: u64) -> Bytes needs { System } {
+    let all: Vec<u8> = []
+    while true {
+        let part = read_bytes(file, all.len(), LONGEST_COPY)
+        if part.problem != 0 { return part }
+        if part.data.len() == 0 { break }
+        for b in part.data { all.push(b) }
+    }
+    Bytes { problem: 0, data: all }
+}
+
+struct Listed { is_folder: bool, size: u64, name: Vec<u8> }
+
+/// What's in a folder. None if it can't be read.
+fn list_folder(folder: u64) -> Option<Vec<Listed>> needs { System } {
+    let list: Vec<Listed> = []
+    let memory = allocate(1024, HEADER)
+    let problem: u64 = 0
+    while true {
+        problem = System.call(CALL_LIST, folder, memory, 1024, list.len())
+        let size = System.result()
+        if problem != 0 || size == 0 { break }
+        list.push(Listed { is_folder: System.load64(memory) == A_FOLDER, size: System.load64(memory + 8), name: bytes_at(memory + 16, size) })
+    }
+    release(memory)
+    if problem == 0 { .Some(list) } else { .None }
+}
+
+/// The words typed after the program's name.
+fn words_from(address: u64, size: u64) -> Vec<Vec<u8>> needs { System } {
+    let words: Vec<Vec<u8>> = []
+    let word: Vec<u8> = []
+    for b in bytes_at(address, size) { if b == 0 { words.push(word.clone()); word = [] } else { word.push(b) } }
+    words
+}
+
+/// Says why opening something didn't work.
+fn print_problem(terminal: u64, name: Vec<u8>, problem: u64) needs { System } {
+    print_bytes(terminal, name)
+    print(terminal, if problem == NOT_FOUND { ": there's nothing with that name.\n" } else if problem == BAD_NAME { ": this program can only use what's in the folder you're in.\n" } else if problem == WRONG_KIND { ": that's a folder.\n" } else if problem == NOT_ALLOWED { ": this program isn't allowed to do that.\n" } else { ": that didn't work.\n" })
 }

@@ -133,6 +133,30 @@ fn read_file(path: Vec<u8>) -> Contents needs { Cpu, Place } {
     result
 }
 
+/// `path` is with the names as they are on the disk, because FAT32 files have two names each.
+struct Looked { problem: str, is_folder: bool, size: u64, path: Vec<u8> }
+
+/// What a path leads to, without reading it.
+fn look_at_file(path: Vec<u8>) -> Looked needs { Cpu, Place } {
+    let result = Looked { problem: begin_files(), is_folder: false, size: 0, path: [] }
+    if result.problem.len() > 0 { return result }
+    let place = follow_path(path)
+    result.problem = place.problem.clone()
+    if result.problem.len() == 0 {
+        let folder = read_folder(place.folder)
+        let number = if folder.good { find_entry(folder, place.name) } else { NOT_FOUND }
+        if number != NOT_FOUND {
+            result.is_folder = folder.entries[number].kind & IS_FOLDER != 0
+            result.size = folder.entries[number].size
+            result.path = place.full.clone()
+            result.path.push(47)
+            for b in folder.entries[number].name { result.path.push(b) }
+        } else { result.problem = if folder.good { FILE_NOT_FOUND } else { problem_or(DAMAGED) } }
+    }
+    end_files()
+    result
+}
+
 fn read_file_now(path: Vec<u8>, mut data: Vec<u8>) -> str needs { Cpu, Place } {
     let place = follow_path(path)
     if place.problem.len() > 0 { return place.problem }

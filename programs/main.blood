@@ -4,6 +4,10 @@ namespace programs
 
 extern service Keep {
     @c_symbol("program_hello") fn hello() -> std.ffi.CFn<u64>
+    @c_symbol("program_wc") fn wc() -> std.ffi.CFn<u64>
+    @c_symbol("program_tree") fn tree() -> std.ffi.CFn<u64>
+    @c_symbol("program_tee") fn tee() -> std.ffi.CFn<u64>
+    @c_symbol("program_primes") fn primes() -> std.ffi.CFn<u64>
     @c_symbol("program_trespass") fn trespass() -> std.ffi.CFn<u64>
 }
 
@@ -11,6 +15,10 @@ extern service Keep {
 pub fn keep() -> bool {
     provide { Keep } {
         Keep.hello().is_null() ||
+        Keep.wc().is_null() ||
+        Keep.tree().is_null() ||
+        Keep.tee().is_null() ||
+        Keep.primes().is_null() ||
         Keep.trespass().is_null()
     }
 }

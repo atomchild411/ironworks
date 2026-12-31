@@ -1,0 +1,114 @@
+/// The same as kernel/runtime/format.blood, for programs.
+///
+/// The small part of C's printf that Blood's runtime uses for its error messages: %s %c %d %i %u
+/// %x %p and %%, with a precision for %s and the l, z and j sizes. Widths are ignored.
+namespace programs
+
+const PERCENT: u64 = 37
+const STAR: u64 = 42
+const MINUS: u64 = 45
+const DOT: u64 = 46
+const NO_LIMIT: u64 = 0xffffffffffffffff
+
+struct Writer {
+    out: u64
+    capacity: u64
+    length: u64 // what the full text needs, even if it doesn't fit
+}
+
+fn add(mut w: Writer, byte: u64) needs { System } {
+    if w.length + 1 < w.capacity { System.store8(w.out + w.length, byte) }
+    w.length += 1
+}
+
+fn add_text(mut w: Writer, text: u64, limit: u64) needs { System } {
+    let i: u64 = 0
+    while i < limit {
+        let byte = System.load8(text + i)
+        if byte == 0 { break }
+        add(mut w, byte)
+        i += 1
+    }
+}
+
+fn add_number(mut w: Writer, n: u64, base: u64) needs { System } {
+    let place: u64 = 1
+    while n / place >= base { place *= base }
+    while place > 0 {
+        add(mut w, hex_digit(n / place % base))
+        place /= base
+    }
+}
+
+fn hex_digit(n: u64) -> u64 { if n < 10 { 48 + n } else { 87 + n } }
+
+fn is_digit(byte: u64) -> bool { byte >= 48 && byte <= 57 }
+
+/// Writes the text for `spec`. The values to insert are at `values`, 8 bytes each, where
+/// start.S collected them. Returns the full length.
+fn format(out: u64, capacity: u64, spec: u64, values: u64) -> u64 needs { System } {
+    let w = Writer { out, capacity, length: 0 }
+    let next = values
+    let p = spec
+    loop {
+        let byte = System.load8(p)
+        if byte == 0 { break }
+        p += 1
+        if byte != PERCENT { add(mut w, byte); continue }
+
+        while System.load8(p) == MINUS || is_digit(System.load8(p)) { p += 1 } // width
+
+        let limit = NO_LIMIT
+        if System.load8(p) == DOT {
+            p += 1
+            if System.load8(p) == STAR {
+                limit = System.load64(next) & 0xffffffff
+                if limit >= 0x80000000 { limit = NO_LIMIT } // negative means no limit
+                next += 8
+                p += 1
+            } else {
+                limit = 0
+                while is_digit(System.load8(p)) { limit = limit * 10 + System.load8(p) - 48; p += 1 }
+            }
+        }
+
+        let long = false
+        while System.load8(p) == 108 || System.load8(p) == 122 || System.load8(p) == 106 { long = true; p += 1 } // l z j
+
+        let kind = System.load8(p)
+        if kind == 0 { break }
+        p += 1
+        if kind == PERCENT { add(mut w, PERCENT); continue }
+
+        let value = System.load64(next)
+        next += 8
+        if kind == 115 { // s
+            if value == 0 { add(mut w, 48) } else { add_text(mut w, value, limit) } // 0 for missing text
+        } else if kind == 99 { // c
+            add(mut w, value & 0xff)
+        } else if kind == 112 { // p
+            add_number(mut w, value, 16)
+        } else {
+            let n = if long { value } else { value & 0xffffffff }
+            let sign: u64 = if long { 0x8000000000000000 } else { 0x80000000 }
+            if (kind == 100 || kind == 105) && n >= sign { // d i, negative
+                add(mut w, MINUS)
+                n = sign - (n - sign)
+            }
+            add_number(mut w, n, if kind == 120 { 16 } else { 10 }) // x
+        }
+    }
+    if capacity > 0 { System.store8(out + (if w.length < capacity { w.length } else { capacity - 1 }), 0) }
+    w.length
+}
+
+@c_fn("program_snprintf", signal_safe: true)
+pub fn snprintf(out: u64, capacity: u64, spec: u64, values: u64) -> u64 needs { System } { format(out, capacity, spec, values) }
+
+/// `out` is scratch space on the stack, lent by start.S.
+@c_fn("program_dprintf", signal_safe: true)
+pub fn dprintf(out: u64, capacity: u64, spec: u64, values: u64) -> u64 needs { System } {
+    let length = format(out, capacity, spec, values)
+    write_all(out, if length < capacity { length } else { capacity - 1 })
+    length
+}

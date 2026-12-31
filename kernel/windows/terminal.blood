@@ -266,7 +266,7 @@ fn read_key() -> u64 needs { Cpu, Place } {
     let number = this_terminal()
     let t = terminal_at(number)
     while true {
-        if is_closing() { return KEY_CLOSED }
+        if is_closing() || is_program_ending(Cpu.this_thread()) { return KEY_CLOSED }
         if Cpu.load64(t + T_SIZE_WATCH) == SIZE_CHANGED { watch_size(true); return KEY_RESIZED }
         let saved = Cpu.lock(Place.keys_lock().raw())
         let taken = Cpu.load64(t + T_KEYS_TAKEN)

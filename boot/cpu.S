@@ -340,7 +340,7 @@ cpu_memory_areas: .skip 64 * 24     // the machine's free memory: see kernel/mem
 cpu_stack_room: .skip 16            // where the next stack goes: see take_for_stack in kernel/memory/heap.blood
 
 cpu_free_blocks: .skip 8 * 64       // for each block size, the first free block; 0 if none
-cpu_free_areas:  .skip 8            // the first area that munmap gave back; 0 if none
+cpu_free_areas:  .skip 16           // the first area that munmap gave back, or 0 if none, then how much there is in all of them
 
 // Locks: 1 while held. Each has 64 bytes to itself, the unit that cores pass between them, so
 // using one doesn't slow down the other.
@@ -354,6 +354,10 @@ cpu_keys_lock:      .skip 64
 .global cpu_disks, cpu_disks_lock
 cpu_disks:          .skip 64
 cpu_disks_lock:     .skip 64
+
+// Which numbers programs have. The CPU tells their memory apart by these: see kernel/programs/program_memory.blood.
+.global cpu_program_numbers
+cpu_program_numbers: .skip 256
 
 // The disk with files. kernel/files/fat32.blood says what's in it.
 .global cpu_files
@@ -375,7 +379,7 @@ cpu_emergency_stack:
 cpu_first_core:     .skip 64
 
 // The first thread's record. kernel/threads/thread.blood says what's in it.
-cpu_first_thread:   .skip 88
+cpu_first_thread:   .skip 112
 
 // What hardware there is: see kernel/hardware/machine.blood. These are for QEMU's `virt` machine.
 .data
@@ -395,6 +399,7 @@ cpu_machine:
     .quad 1440 + ZONE_MINUTES       // the time zone, which run.sh fills in
     .quad 0, 0, 0                   // no map of memory from firmware
     .quad 0                         // no list of cores
+    .quad 1                         // how many cores are running
 
 // The list of environment variables: empty.
 .balign 8

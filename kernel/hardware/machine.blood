@@ -39,6 +39,7 @@ const MEMORY_MAP: u64 = 216
 const MEMORY_MAP_SIZE: u64 = 224 // bytes
 const MEMORY_MAP_ENTRY: u64 = 232 // bytes in each entry
 const CORE_LIST: u64 = 240 // the firmware's table that lists the CPU's cores, or 0
+const CORE_COUNT: u64 = 248 // how many are running
 
 const ACPI_CORE: u64 = 11 // an entry about a core
 

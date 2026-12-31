@@ -1,7 +1,7 @@
 # Programs outside the kernel: a draft
 
-This is a plan, and its first step is done: `hello` runs outside the kernel, from a file in `/bin`. Every other command is
-still part of the kernel, so any of them could damage anything. This is about programs that can't.
+This is a plan, and its first three steps are done: programs in `/bin` run outside the kernel, use files through
+handles, and are ordinary Blood. Every other command is still part of the kernel, so any of them could damage anything. This is about programs that can't.
 
 ## Decided
 
@@ -66,7 +66,9 @@ They follow [users-and-rights.md](users-and-rights.md): a program can only use w
 The number goes in `x8` and the rest from `x0` on. The answer comes back in two parts: `x0` says what went wrong,
 or 0, and `x1` has the result. So a result can never be mistaken for a problem.
 
-That's about 25. Numbers are never reused, and a call never changes what it means. If one turns out wrong, it
+That's about 25. The 17 that exist are end, write, read, open, close, share, ask, list, make a folder, delete, get memory,
+return memory, start a thread, end a thread, wait for a number to change, wake whoever waits, and ask about the machine:
+`kernel/programs/calls.blood` has their numbers. Numbers are never reused, and a call never changes what it means. If one turns out wrong, it
 gets a replacement with a new number.
 
 ## What personalities need from us
@@ -108,14 +110,63 @@ Each one works on its own and can be tried before the next.
 
 1. **One program outside the kernel. Done.** It has its own memory, prints a line and ends. If it crashes or
    reaches for the kernel's memory, only it stops.
-2. **Handles and files.** Programs live in `/bin` on the disk, and typing a name in a terminal runs one: that part is
-   done. Next, a program gets handles for files and folders.
-3. **Blood programs.** Blood's runtime works outside the kernel, with threads, so programs are ordinary Blood.
+2. **Handles and files. Done.** Programs live in `/bin` on the disk, and typing a name in a terminal runs one. It gets
+   a handle for its terminal and one for the folder you're in, and opens files through that.
+3. **Blood programs. Done.** Blood's runtime works outside the kernel, with threads, so programs are ordinary Blood.
 4. **Move commands out**, one at a time, starting with `cat` and `ls`. The kernel's versions stay until then.
 5. **The first personality.** A small Linux program runs without being changed.
 
+## Building BloodOS and Blood on BloodOS
+
+Decided: BloodOS will build its own kernel and Blood's compiler, with no outside
+tools. That rules out LLVM, clang and lld as the end state. Using them on the Mac
+to get there is fine.
+
+What the Mac needs today, with Blood 0.0.28:
+
+| | Time | Memory |
+|---|---|---|
+| The kernel, all in Blood, one job | 12 s | 1.3 GB |
+| The compiler, through LLVM, six jobs | 97 s | 8 to 11 GB |
+| The compiler, through Blood's own ARM generator, six jobs | 85 s | 9 to 17 GB |
+
+Blood's own ARM generator is further along than expected. It wrote about 44,800 of
+the compiler's functions and turned down 20: 18 with very large stack frames, one
+that takes the address of a C function, and one exported to C. One more function,
+a check for encryption hardware, had to be stubbed out by hand. The compiler it
+made runs, and built a BloodOS kernel that boots and passes `demo`.
+
+That is not yet a build without LLVM. About 28,900 standard library functions and
+the runtime still came from clang, the generator only makes Mac programs, and the
+kernel in that test was itself compiled through LLVM.
+
+What is missing, in order:
+
+1. **Blood's runtime outside the kernel**, with threads. **Done:** this was step 3 above.
+2. **Room for a compiler:** several GB for one program, a data disk bigger than
+   64 MB, files over 32 MB, and programs that start other programs.
+3. **ARM code for BloodOS.** Teach the generator to write ELF files. Blood already
+   does this for Intel Linux without LLVM, so there is a pattern to follow.
+4. **The runtime and standard library** through Blood's own generator, plus the
+   functions it turns down.
+5. **An assembler and a linker in Blood**, for our own assembly files, the kernel
+   image and the UEFI file.
+6. **Build the kernel on BloodOS**, then the compiler. The proof is a compiler
+   that builds itself and gets the same file twice.
+
+Steps 3 to 5 change Blood's compiler, so they need our own copy of it.
+Code from Blood's generator is less optimised than LLVM's. How much slower
+the kernel gets is not measured yet.
+
 ## Known gaps
 
+- Blood's runtime only makes a mistake visible if it uses a blocked address. It asks to block freed memory with `mprotect`,
+  which does nothing in programs yet.
+- Memory that Blood's runtime has finished with mostly stays with the program until it ends, because `madvise` does
+  nothing yet either. A compiler will want that.
+- A program keeps an open file in memory, up to 32 MB for all of them together, and saves it whole when it closes it. If
+  two programs change one file at once, the last to close it wins.
+- A handle for a folder is really its path. If the folder is moved and another takes its name, the handle means that one.
 - In Parallels, programs can read the CPU's cycle counter, though BloodOS forbids it. QEMU does stop them. It gives
   away timing, not memory.
 - Tricks that work out the kernel's memory from timing, like Meltdown, aren't dealt with. On CPUs that have
@@ -126,6 +177,7 @@ Each one works on its own and can be tried before the next.
 - Whether personalities stay in the kernel. Inside is simpler and faster, and is what FreeBSD does for Linux.
   Outside, a mistake in one couldn't hurt the kernel. I'd start inside, in a folder of its own, using only
   the functions our own calls use, so that it can move later.
-- What a program gets when you start it from a terminal: only the files you name, or the whole folder you're in.
+- What a program gets when you start it from a terminal. For now it's the whole folder you're in, to read and change.
+  Only the files you name would be safer, but then the kernel has to know which words are files.
 - Whether the window system and drivers move out of the kernel too, and when.
 - What our programs are called. "ELF file with a BloodOS mark" isn't a name.

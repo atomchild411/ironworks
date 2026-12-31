@@ -1,0 +1,156 @@
+/// Stand-ins for the C library, which Blood's runtime expects. program.ld connects each C name to the function here.
+///
+/// This and the other files in this folder are "bare": they run underneath Blood's runtime, so they can't use it. A
+/// failed safety check in one of them ends the program without a message.
+namespace programs
+
+/// Functions that Blood's own runtime provides.
+extern service Runtime {
+    fn thread_enter() -> i32 = "blood_thread_enter"
+    fn thread_leave() = "blood_thread_leave"
+    /// Why the last `@export` function called on this thread failed a safety check, or 0.
+    fn trap_code() -> i32 = "blood_last_trap_code"
+    fn trap_message() -> u64 = "blood_last_trap_msg"
+}
+
+const NO_SUCH_FILE: u64 = 2
+const WRONG_VALUE: u64 = 22
+const NOT_SUPPORTED: u64 = 38
+
+fn fail_with(error: u64) -> i64 needs { System } {
+    System.store32(System.this_thread() + THREAD_ERROR, error)
+    -1
+}
+
+/// Runs the program, from start.S. Returns 0, or 1 if it failed a safety check.
+@c_fn("program_run", signal_safe: true)
+pub fn run(terminal: u64, folder: u64, words: u64, size: u64) -> u64 needs { System, Runtime } {
+    let _ = Runtime.thread_enter()
+    let _ = System.call_function(System.program_main(), terminal, folder, words, size)
+    let failed = Runtime.trap_code() != 0
+    if failed {
+        let message = Runtime.trap_message()
+        let length: u64 = 0
+        while System.load8(message + length) != 0 { length += 1 }
+        write_all(System.crashed_text(), 21)
+        write_all(message, length)
+        write_all(System.crashed_text() + 21, 1)
+    }
+    run_at_exit()
+    if failed { 1 } else { 0 }
+}
+
+@c_fn("program_errno_location", signal_safe: true)
+pub fn errno_location() -> u64 needs { System } { System.this_thread() + THREAD_ERROR }
+
+/// Prints to the terminal the program was started from.
+fn write_all(address: u64, size: u64) needs { System } {
+    let done: u64 = 0
+    while done < size {
+        let count = if size - done > LONGEST_COPY { LONGEST_COPY } else { size - done }
+        if System.call(CALL_WRITE, THE_TERMINAL, address + done, count, 0) != 0 { return }
+        done += count
+    }
+}
+
+/// Numbers 1 and 2 mean the terminal, as on Unix. Files go through handles instead.
+@c_fn("program_write", signal_safe: true)
+pub fn write(file: i32, address: u64, size: u64) -> i64 needs { System } {
+    if file != 1 && file != 2 { return fail_with(NO_SUCH_FILE) }
+    write_all(address, size)
+    size.to_i64()
+}
+
+/// One key at a time.
+@c_fn("program_read", signal_safe: true)
+pub fn read(file: i32, address: u64, size: u64) -> i64 needs { System } {
+    if file != 0 || size == 0 { return if file == 0 { 0 } else { fail_with(NO_SUCH_FILE) } }
+    if System.call(CALL_READ, THE_TERMINAL, address, 1, 0) != 0 { return fail_with(WRONG_VALUE) }
+    System.result().to_i64()
+}
+
+@c_fn("program_no_file", signal_safe: true)
+pub fn no_file() -> i64 needs { System } { fail_with(NO_SUCH_FILE) }
+
+@c_fn("program_not_supported", signal_safe: true)
+pub fn not_supported() -> i64 needs { System } { fail_with(NOT_SUPPORTED) }
+
+/// For calls that have nothing to do here, where 0 means "fine" or "nothing".
+@c_fn("program_zero", signal_safe: true)
+pub fn zero() -> u64 { 0 }
+
+@c_fn("program_one", signal_safe: true)
+pub fn one() -> u64 { 1 }
+
+/// Clock 0 is the date, and the others count from any moment. We don't know how long each thread has run.
+@c_fn("program_clock", signal_safe: true)
+pub fn clock(kind: u32, time: u64) -> i64 needs { System } {
+    if kind == 2 || kind == 3 || kind > 7 { return fail_with(WRONG_VALUE) }
+    let is_date = kind == 0 || kind == 5
+    let _ = System.call(CALL_ASK_MACHINE, if is_date { ASK_TIME } else { ASK_CLOCK }, 0, 0, 0)
+    let nanoseconds = if is_date { System.result() * 1000 } else { System.result() }
+    System.store64(time, nanoseconds / 1000000000)
+    System.store64(time + 8, nanoseconds % 1000000000)
+    0
+}
+
+fn ask_machine(what: u64) -> u64 needs { System } { let _ = System.call(CALL_ASK_MACHINE, what, 0, 0, 0); System.result() }
+
+@c_fn("program_page_size", signal_safe: true)
+pub fn page_size() -> u64 { PIECE }
+
+@c_fn("program_sysconf", signal_safe: true)
+pub fn sysconf(what: u32) -> i64 needs { System } {
+    if what == 30 { return PIECE.to_i64() }
+    if what == 83 || what == 84 { return ask_machine(ASK_CORES).to_i64() }
+    if what == 85 { return (ask_machine(ASK_MEMORY) / PIECE).to_i64() }
+    fail_with(WRONG_VALUE)
+}
+
+/// Which cores the program may use: all of them. Each is a bit in memory.
+@c_fn("program_cores", signal_safe: true)
+pub fn cores(_program: u32, size: u64, bits: u64) -> i32 needs { System } {
+    let count = ask_machine(ASK_CORES)
+    for i: u64 in 0..size {
+        let left = if count > i * 8 { count - i * 8 } else { 0 }
+        System.store8(bits + i, if left >= 8 { 255 } else { (1 << left) - 1 })
+    }
+    0
+}
+
+@c_fn("program_getauxval", signal_safe: true)
+pub fn getauxval(what: u64) -> u64 needs { System } {
+    if what == 6 { PIECE } else if what == 15 { System.cpu_name() } else { 0 }
+}
+
+@c_fn("program_memchr", signal_safe: true)
+pub fn memchr(start: u64, byte: u64, size: u64) -> u64 needs { System } {
+    for i: u64 in 0..size { if System.load8(start + i) == (byte & 0xff) { return start + i } }
+    0
+}
+
+// ---- Ending ----
+
+const MOST_AT_EXIT: u64 = 32
+
+@c_fn("program_at_exit", signal_safe: true)
+pub fn at_exit(function: u64) -> i32 needs { System } {
+    let list = System.at_exit_list() // how many, then the functions
+    let count = System.load64(list)
+    if count == MOST_AT_EXIT { return 1 }
+    System.store64(list + 8 + count * 8, function)
+    System.store64(list, count + 1)
+    0
+}
+
+fn run_at_exit() needs { System } {
+    let list = System.at_exit_list()
+    while System.load64(list) > 0 {
+        let last = System.load64(list) - 1
+        System.store64(list, last)
+        let _ = System.call_function(System.load64(list + 8 + last * 8), 0, 0, 0, 0)
+    }
+}
+
+@c_fn("program_exit", signal_safe: true)
+pub fn exit(problem: i32) needs { System } { let _ = System.call(CALL_END, if problem == 0 { 0 } else { 1 }, 0, 0, 0) }

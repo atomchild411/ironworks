@@ -1,8 +1,8 @@
-/// What happens when a program asks for something, or does something it may not.
+/// BloodOS's own system calls: what a program can ask for.
 ///
-/// boot/start.S comes here on the program's thread, with interrupts allowed, so this can wait and print like any
-/// other code. It's all bare, so a failed safety check here stops the machine: check every number from a program
-/// before doing arithmetic with it.
+/// This is ordinary Blood code, on a kernel thread for each of the program's threads, so it can wait and print. A failed safety check here ends
+/// the program and nothing else. Still, believe nothing from a program: check every number before doing arithmetic
+/// with it, and reach its memory only through program_memory.blood.
 namespace bloodos
 
 // Personalities: which system a program was made for. That decides what its calls mean, before anything looks at
@@ -12,109 +12,271 @@ const FOR_BLOODOS: u64 = 1
 /// Our own calls use this with `svc`. Linux and FreeBSD use 0, and Darwin 0x80.
 const BLOODOS_SVC: u64 = 0xb10
 
-// Our calls. The number is in x8 and the rest from x0 on. Never change what a number means.
+// The number is in x8 and the rest from x0 on. Never change what a number means. programs/system.blood has the
+// same list, for programs.
 const CALL_END: u64 = 1 // the program is done
-const CALL_WRITE: u64 = 2 // to a handle: an address and a size
-const LONGEST_WRITE: u64 = 4096
+const CALL_WRITE: u64 = 2 // handle, address, size, where in the file
+const CALL_READ: u64 = 3 // the same. The result is how much there was
+const CALL_OPEN: u64 = 4 // folder's handle, address and size of a name, what to do with it. The result is a handle
+const CALL_CLOSE: u64 = 5 // handle
+const CALL_SHARE: u64 = 6 // handle, what the new one allows. The result is a second handle
+const CALL_ASK: u64 = 7 // handle. The result is what it stands for, and its size times 8
+const CALL_LIST: u64 = 8 // folder's handle, address and size of some room, which one. The result is the name's size
+const CALL_MAKE_FOLDER: u64 = 9 // folder's handle, address and size of a name
+const CALL_DELETE: u64 = 10 // the same
+const CALL_GET_MEMORY: u64 = 11 // size, how much at its start must never be used. The result is where it starts. It's all zeros
+const CALL_RETURN_MEMORY: u64 = 12 // address, size: all of what it got, or a part
+const CALL_START_THREAD: u64 = 13 // where it starts running, the top of its stack, a number for it
+const CALL_END_THREAD: u64 = 14 // where to put a 1 to say so, or 0, then address and size of memory to return, or 0
+const CALL_WAIT: u64 = 15 // address of a 32-bit number, or 0, what it was, for how many nanoseconds at most
+const CALL_WAKE: u64 = 16 // address of a number that changed, how many threads to wake. The result is how many it woke
+const CALL_ASK_MACHINE: u64 = 17 // one of these:
+
+const ASK_CLOCK: u64 = 0 // nanoseconds, from any moment. Only differences mean something
+const ASK_TIME: u64 = 1 // microseconds since 1970, or 0 if we don't know
+const ASK_CORES: u64 = 2
+const ASK_MEMORY: u64 = 3 // in bytes, for the whole machine
+
+const OPEN_NEW: u64 = 4 // for CALL_OPEN, with MAY_WRITE: start with an empty file, whether it exists or not
+const LONGEST_COPY: u64 = 65536 // for one read or write
+const LONGEST_PATH: u64 = 512
+const LIST_HEADER: u64 = 16 // before each name: what it is, then its size
 
 // The answer's x0. x1 has the result.
 const ANSWER_FINE: u64 = 0
 const ANSWER_NO_SUCH_CALL: u64 = 1
-const ANSWER_NOT_YOURS: u64 = 2 // a handle it wasn't given
+const ANSWER_NOT_YOURS: u64 = 2 // a handle it doesn't have
 const ANSWER_BAD_MEMORY: u64 = 3
 const ANSWER_TOO_BIG: u64 = 4
+const ANSWER_NOT_ALLOWED: u64 = 5 // the handle doesn't allow that
+const ANSWER_WRONG_KIND: u64 = 6 // such as reading a folder
+const ANSWER_NOT_FOUND: u64 = 7
+const ANSWER_BAD_NAME: u64 = 8 // including any that lead out of the folder
+const ANSWER_FAILED: u64 = 9 // the disk is full, say
+const ANSWER_TOO_MANY: u64 = 10
+const ANSWER_CHANGED: u64 = 11 // CALL_WAIT: the number already changed
+const ANSWER_TIME_UP: u64 = 12
 
-/// The only handle there is so far: the terminal the program was started from.
-const TERMINAL_HANDLE: u64 = 1
+struct Answer { problem: u64, result: u64 }
 
-// Why a program ended.
-const ENDED: u64 = 0
-const BROKE_MEMORY_RULE: u64 = 1
-const BROKE_INSTRUCTION_RULE: u64 = 2
-const BROKE_ALIGNMENT_RULE: u64 = 3
-const FAILED_CHECK: u64 = 4
-const WRONG_SVC: u64 = 5
-const WAS_STOPPED: u64 = 6
-const BROKE_OTHER_RULE: u64 = 7
+fn refuse(problem: u64) -> Answer { Answer { problem: problem, result: 0 } }
+fn fine(result: u64) -> Answer { Answer { problem: ANSWER_FINE, result: result } }
 
-const FRAME_CALL_NUMBER: u64 = 64 // x8
-
-@c_fn("k_program_event", signal_safe: true)
-pub fn program_event(frame: u64, reason: u64, address: u64) needs { Cpu, Place } {
-    let program = Cpu.load64(Cpu.this_thread() + THREAD_PROGRAM)
-    let kind = reason >> 26 & 0x3f
-    if kind != 0x15 { // not svc
-        stop_program(frame, program, rule_for(kind), address)
-        return
+fn answer_call(program: u64, number: u64, a: u64, b: u64, c: u64, d: u64) -> Answer needs { Cpu, Place, VisitThread } {
+    if number == CALL_GET_MEMORY {
+        let start = get_memory_for_program(program, a, b)
+        return if start == 0 { refuse(ANSWER_TOO_BIG) } else { fine(start) }
     }
-    let svc = reason & 0xffff
-    if Cpu.load64(program + P_PERSONALITY) == FOR_BLOODOS && svc == BLOODOS_SVC {
-        answer_call(frame, program)
-    } else {
-        stop_program(frame, program, WRONG_SVC, svc)
+    if number == CALL_RETURN_MEMORY { return if return_memory_of_program(program, a, b) { fine(0) } else { refuse(ANSWER_BAD_MEMORY) } }
+    if number == CALL_START_THREAD { return start_visit(program, a, b, c) }
+    if number == CALL_WAIT { return wait_in_program(program, a, b, c) }
+    if number == CALL_WAKE { return fine(wake_in_program(program, a, b)) }
+    if number == CALL_ASK_MACHINE { return answer_about_machine(a) }
+    if number == 0 || number > CALL_DELETE { return refuse(ANSWER_NO_SUCH_CALL) }
+
+    // The rest is about handles.
+    take_program_turn(program, P_FILES_TURN)
+    let at = find_handle(program, a)
+    let allows = if at == NO_HANDLE { 0 } else { get64(handle_at(program, at), HANDLE_ALLOWS) }
+    let place = if at == NO_HANDLE { 0 } else { get64(handle_at(program, at), HANDLE_THING) }
+    if at != NO_HANDLE && get64(thing_at(program, place), THING_KIND) == A_TERMINAL && (number == CALL_WRITE || number == CALL_READ) {
+        // Terminals can take as long as they like, so don't keep other threads from their files.
+        end_program_turn(program, P_FILES_TURN)
+        if allows & (if number == CALL_WRITE { MAY_WRITE } else { MAY_READ }) == 0 { return refuse(ANSWER_NOT_ALLOWED) }
+        return if number == CALL_WRITE { print_from_program(program, b, c) } else { read_a_key(program, b, c) }
     }
+    let answer = if at == NO_HANDLE { refuse(ANSWER_NOT_YOURS) } else { answer_about_handle(program, number, at, allows, place, b, c, d) }
+    end_program_turn(program, P_FILES_TURN)
+    answer
 }
 
-/// The CPU says what kind of event it was with one of these numbers.
-fn rule_for(kind: u64) -> u64 {
-    if kind == 0x20 || kind == 0x24 { return BROKE_MEMORY_RULE }
-    if kind == 0x22 || kind == 0x26 { return BROKE_ALIGNMENT_RULE }
-    if kind == 0x3c { return FAILED_CHECK }
-    if kind == 0 || kind == 1 || kind == 7 || kind == 0x18 || kind == 0x19 || kind == 0x1d { return BROKE_INSTRUCTION_RULE }
-    BROKE_OTHER_RULE
-}
+fn answer_about_handle(program: u64, number: u64, at: u64, allows: u64, place: u64, b: u64, c: u64, d: u64) -> Answer needs { Cpu, Place } {
+    if number == CALL_CLOSE { return fine_unless(drop_handle(program, at)) }
+    let thing = thing_at(program, place)
+    let kind = get64(thing, THING_KIND)
 
-/// Makes the program end instead of carrying on. When boot/start.S puts its registers back, the thread carries
-/// on after `Cpu.run_program` in the kernel.
-fn stop_program(frame: u64, program: u64, problem: u64, address: u64) needs { Cpu, Place } {
-    Cpu.store64(program + P_PROBLEM, problem)
-    Cpu.store64(program + P_ADDRESS, address)
-    Cpu.store64(frame + FRAME_START_AT, Place.leave_program().raw())
-    Cpu.store64(frame + FRAME_CPU_STATE, INTERRUPTS_ALLOWED)
-}
-
-/// Whether this frame is a program's, not the kernel's.
-fn is_program_frame(frame: u64) -> bool needs { Cpu } { Cpu.load64(frame + FRAME_CPU_STATE) & 0xf == 0 }
-
-/// The scheduler uses this at each interrupt, so that a program that never ends can still be stopped.
-fn stop_if_asked(frame: u64) needs { Cpu, Place } {
-    let thread = Cpu.this_thread()
-    let t = terminal_at(Cpu.load64(thread + THREAD_TERMINAL))
-    if Cpu.load64(t + T_STOP) == 1 || Cpu.load64(t + T_CLOSING) == 1 {
-        stop_program(frame, Cpu.load64(thread + THREAD_PROGRAM), WAS_STOPPED, 0)
+    if number == CALL_SHARE {
+        if b & allows != b { return refuse(ANSWER_NOT_ALLOWED) } // the same or less, never more
+        if handle_count(program) >= MOST_HANDLES { return refuse(ANSWER_TOO_MANY) }
+        return fine(add_handle(program, place, b))
     }
+    if number == CALL_ASK { return fine(kind | get64(thing, THING_DATA_SIZE) << 3) }
+
+    if number == CALL_WRITE {
+        if allows & MAY_WRITE == 0 { return refuse(ANSWER_NOT_ALLOWED) }
+        if c > LONGEST_COPY { return refuse(ANSWER_TOO_BIG) }
+        if !can_use(program, b, c, false) { return refuse(ANSWER_BAD_MEMORY) }
+        if kind == A_FILE { return write_to_file(program, thing, b, c, d) }
+        return refuse(ANSWER_WRONG_KIND)
+    }
+    if number == CALL_READ {
+        if allows & MAY_READ == 0 { return refuse(ANSWER_NOT_ALLOWED) }
+        if c > LONGEST_COPY { return refuse(ANSWER_TOO_BIG) }
+        if !can_use(program, b, c, true) { return refuse(ANSWER_BAD_MEMORY) }
+        if kind != A_FILE { return refuse(ANSWER_WRONG_KIND) }
+        let data = data_of(thing)
+        if d >= data.size { return fine(0) }
+        let count = smaller(c, data.size - d)
+        return if copy_to_program(program, b, part_of(data, d, count)) { fine(count) } else { refuse(ANSWER_BAD_MEMORY) }
+    }
+
+    // The rest is about what's in a folder.
+    if kind != A_FOLDER { return refuse(ANSWER_WRONG_KIND) }
+    if number == CALL_LIST {
+        if allows & MAY_READ == 0 { return refuse(ANSWER_NOT_ALLOWED) }
+        return list_for_program(program, path_of_thing(thing), b, c, d)
+    }
+    if c == 0 || c > LONGEST_PATH { return refuse(ANSWER_BAD_NAME) }
+    let name = take_memory(c)
+    if name.size == 0 { return refuse(ANSWER_FAILED) }
+    let good = copy_from_program(program, b, name)
+    let path = if good { path_inside(path_of_thing(thing), list_from(name)) } else { [] }
+    return_memory(name)
+    if !good { return refuse(ANSWER_BAD_MEMORY) }
+    if path.len() == 0 { return refuse(ANSWER_BAD_NAME) }
+    if number == CALL_OPEN { return open_for_program(program, path, allows, d) }
+    if allows & MAY_WRITE == 0 { return refuse(ANSWER_NOT_ALLOWED) }
+    if number == CALL_MAKE_FOLDER { return fine_unless(make_folder(path)) }
+    let found = look_at_file(path)
+    if find_open_file(program, path) != NO_HANDLE || find_open_file(program, found.path) != NO_HANDLE { return refuse(ANSWER_FAILED) } // close it first
+    fine_unless(delete_file(path))
 }
 
-fn answer_call(frame: u64, program: u64) needs { Cpu, Place } {
-    let number = Cpu.load64(frame + FRAME_CALL_NUMBER)
-    let a = Cpu.load64(frame)
-    let b = Cpu.load64(frame + 8)
-    let c = Cpu.load64(frame + 16)
-    if number == CALL_END { stop_program(frame, program, ENDED, 0); return }
-    let answer = ANSWER_NO_SUCH_CALL
-    if number == CALL_WRITE { answer = write_call(program, a, b, c) }
-    Cpu.store64(frame, answer)
-    Cpu.store64(frame + 8, 0)
+fn answer_about_machine(which: u64) -> Answer needs { Cpu, Place } {
+    if which == ASK_CLOCK { return fine(Cpu.clock() / Cpu.clock_speed() * 1000000000 + Cpu.clock() % Cpu.clock_speed() * 1000000000 / Cpu.clock_speed()) }
+    if which == ASK_TIME { return fine(time_now()) }
+    if which == ASK_CORES { return fine(machine(CORE_COUNT)) }
+    if which == ASK_MEMORY { return fine(memory_size()) }
+    refuse(ANSWER_NO_SUCH_CALL)
 }
 
-fn write_call(program: u64, handle: u64, address: u64, size: u64) -> u64 needs { Cpu, Place } {
-    if handle != TERMINAL_HANDLE { return ANSWER_NOT_YOURS }
-    if size > LONGEST_WRITE { return ANSWER_TOO_BIG }
-    if address >= PROGRAMS_END { return ANSWER_BAD_MEMORY } // so that adding to it is safe
-    // Look at all of it first, so that it prints everything or nothing.
+/// What the file functions say went wrong, as an answer.
+fn fine_unless(problem: str) -> Answer {
+    if problem.len() == 0 { fine(0) } else if problem == FILE_NOT_FOUND { refuse(ANSWER_NOT_FOUND) } else { refuse(ANSWER_FAILED) }
+}
+
+fn print_from_program(program: u64, address: u64, size: u64) -> Answer needs { Cpu, Place } {
+    if size > LONGEST_COPY { return refuse(ANSWER_TOO_BIG) }
+    if size == 0 { return fine(0) }
+    let text = take_memory(size)
+    if text.size == 0 { return refuse(ANSWER_FAILED) }
+    let good = copy_from_program(program, address, text)
     let at: u64 = 0
-    while at < size {
-        if find_in_program(program, address + at) == 0 { return ANSWER_BAD_MEMORY }
-        at += PAGE_SIZE - (address + at) % PAGE_SIZE
-    }
-    at = 0
-    while at < size {
-        let from = find_in_program(program, address + at)
-        let count = smaller(smaller(size - at, PAGE_SIZE - (address + at) % PAGE_SIZE), 256) // don't hold the lock for long
+    while good && at < size && !is_program_ending(Cpu.this_thread()) {
+        let end = smaller(at + 256, size) // don't hold the lock for long
         let saved = begin_print()
-        for i: u64 in 0..count { put_byte(Cpu.load8(from + i)) }
+        for i: u64 in at..end { put_byte(Cpu.load8(text.start + i)) }
         end_print(saved)
-        at += count
+        at = end
     }
-    ANSWER_FINE
+    return_memory(text)
+    if good { fine(size) } else { refuse(ANSWER_BAD_MEMORY) }
 }
+
+/// Waits for one key. The program shows it, if it wants to.
+fn read_a_key(program: u64, address: u64, size: u64) -> Answer needs { Cpu, Place } {
+    if size > LONGEST_COPY { return refuse(ANSWER_TOO_BIG) }
+    if !can_use(program, address, size, true) { return refuse(ANSWER_BAD_MEMORY) }
+    if size == 0 { return fine(0) }
+    let key = read_key()
+    if key > 255 { return fine(0) } // the window was closed
+    if copy_list_to_program(program, address, [key.to_u8()]) { fine(1) } else { refuse(ANSWER_BAD_MEMORY) }
+}
+
+/// Writes over what's there, and can make the file longer, but can't leave a gap.
+fn write_to_file(program: u64, thing: Memory, address: u64, size: u64, at: u64) -> Answer needs { Cpu, Place } {
+    let old = data_of(thing).size
+    if at > old { return refuse(ANSWER_TOO_BIG) }
+    if size == 0 { return fine(0) }
+    if at + size > old {
+        if Cpu.load64(program + P_FILE_BYTES) + (at + size - old) > MOST_IN_MEMORY { return refuse(ANSWER_TOO_BIG) }
+        if !make_longer(program, thing, at + size) { return refuse(ANSWER_FAILED) }
+    }
+    let to = part_of(data_of(thing), at, size)
+    if !copy_from_program(program, address, to) { clear(to); return refuse(ANSWER_BAD_MEMORY) } // another thread took it away
+    set64(thing, THING_IS_CHANGED, 1)
+    fine(size)
+}
+
+fn open_for_program(program: u64, path: Vec<u8>, allows: u64, wants: u64) -> Answer needs { Cpu, Place } {
+    let may = wants & (MAY_READ | MAY_WRITE)
+    if may == 0 || wants > 7 || may & allows != may || wants & OPEN_NEW != 0 && may & MAY_WRITE == 0 { return refuse(ANSWER_NOT_ALLOWED) }
+    if handle_count(program) >= MOST_HANDLES { return refuse(ANSWER_TOO_MANY) }
+    let is_new = wants & OPEN_NEW != 0
+
+    // Opening the same file twice gives two handles for one thing, like CALL_SHARE. Otherwise the last to close would
+    // undo what the other wrote. A new file isn't on the disk yet, so look here first.
+    let open = find_open_file(program, path)
+    let found = Looked { problem: "", is_folder: false, size: 0, path: path.clone() }
+    if open == NO_HANDLE {
+        found = look_at_file(path)
+        if found.problem.len() > 0 && !(is_new && found.problem == FILE_NOT_FOUND) { return fine_unless(found.problem) }
+        if found.problem.len() > 0 {
+            if !is_good_name(last_name(path)) { return refuse(ANSWER_BAD_NAME) }
+            found.path = path.clone()
+        }
+        if found.is_folder {
+            if is_new { return refuse(ANSWER_WRONG_KIND) }
+            return fine_handle(hand_to(program, A_FOLDER, found.path, no_memory(), false, may))
+        }
+        open = find_open_file(program, found.path) // by its other name
+    }
+    if open != NO_HANDLE {
+        let thing = thing_at(program, open)
+        if is_new {
+            count_file_bytes(program, 0, get64(thing, THING_DATA_SIZE))
+            set64(thing, THING_DATA_SIZE, 0)
+            set64(thing, THING_IS_CHANGED, 1)
+        }
+        return fine(add_handle(program, open, may))
+    }
+
+    let data = no_memory()
+    if !is_new {
+        if found.size > MOST_IN_MEMORY || Cpu.load64(program + P_FILE_BYTES) + found.size > MOST_IN_MEMORY { return refuse(ANSWER_TOO_BIG) }
+        let contents = read_file(found.path)
+        if contents.problem.len() > 0 { return fine_unless(contents.problem) }
+        data = memory_from(contents.data)
+        if data.size != contents.data.len() { return refuse(ANSWER_FAILED) }
+    }
+    fine_handle(hand_to(program, A_FILE, found.path, data, is_new, may))
+}
+
+fn fine_handle(number: u64) -> Answer { if number == 0 { refuse(ANSWER_FAILED) } else { fine(number) } }
+
+fn last_name(path: Vec<u8>) -> Vec<u8> {
+    let name: Vec<u8> = []
+    for b in path { if b == 47 { name = [] } else { name.push(b) } }
+    name
+}
+
+/// Which thing is this file, if the program has it open already.
+fn find_open_file(program: u64, path: Vec<u8>) -> u64 needs { Cpu } {
+    for i: u64 in 0..MOST_HANDLES {
+        let thing = thing_at(program, i)
+        if get64(thing, THING_KIND) == A_FILE && is_same_name(path_of_thing(thing), path) { return i }
+    }
+    NO_HANDLE
+}
+
+/// Puts one entry of a folder in the program's memory: what it is, its size, then its name. After the last one, the
+/// name's size is 0.
+fn list_for_program(program: u64, path: Vec<u8>, address: u64, room: u64, which: u64) -> Answer needs { Cpu, Place } {
+    if room < LIST_HEADER { return refuse(ANSWER_TOO_BIG) }
+    if room > LONGEST_COPY { return refuse(ANSWER_TOO_BIG) }
+    if !can_use(program, address, room, true) { return refuse(ANSWER_BAD_MEMORY) }
+    let folder = path.clone()
+    folder.push(47)
+    let listing = list_files(folder)
+    if listing.problem.len() > 0 { return fine_unless(listing.problem) }
+    if which >= listing.entries.len() { return fine(0) }
+    let entry = listing.entries[which].clone()
+    if entry.name.len() > room - LIST_HEADER { return refuse(ANSWER_TOO_BIG) }
+    let data: Vec<u8> = []
+    push_eight(mut data, if entry.kind & IS_FOLDER != 0 { A_FOLDER } else { A_FILE })
+    push_eight(mut data, entry.size)
+    for b in entry.name { data.push(b) }
+    if copy_list_to_program(program, address, data) { fine(entry.name.len()) } else { refuse(ANSWER_BAD_MEMORY) }
+}
+
+fn push_eight(mut data: Vec<u8>, n: u64) { for i: u64 in 0..8 { data.push((n >> (i * 8) & 0xff).to_u8()) } }

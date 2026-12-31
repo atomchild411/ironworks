@@ -1,0 +1,38 @@
+/// Saves what you type in a file, until Ctrl-D.
+namespace programs
+
+const KEY_CTRL_D: u8 = 4
+const KEY_BACKSPACE: u8 = 8
+const KEY_NEW_LINE: u8 = 10
+const KEY_ENTER: u8 = 13
+const KEY_DELETE: u8 = 127
+
+@export("program_tee")
+pub fn tee(terminal: u64, folder: u64, words: u64, words_size: u64) needs { System } {
+    let names = words_from(words, words_size)
+    if names.len() == 0 { print(terminal, "Say which file to save it in, such as: tee notes.txt\n"); return }
+    let file = open_in(folder, names[0], MAY_WRITE | OPEN_NEW)
+    if file.problem != 0 { print_problem(terminal, names[0], file.problem); return }
+    print(terminal, "Type away. Ctrl-D saves it, and Ctrl-C forgets it.\n")
+
+    let line: Vec<u8> = [] // backspace works within this
+    let saved: u64 = 0
+    while true {
+        let typed = read_bytes(terminal, 0, 1)
+        if typed.problem != 0 || typed.data.len() == 0 { break }
+        let key = if typed.data[0] == KEY_ENTER { KEY_NEW_LINE } else { typed.data[0] }
+        if key == KEY_BACKSPACE || key == KEY_DELETE {
+            if line.len() > 0 { let _ = line.pop() ?? 0; print(terminal, "\x08 \x08") }
+            continue
+        }
+        if key < 32 && key != KEY_NEW_LINE && key != KEY_CTRL_D { continue }
+        if key != KEY_CTRL_D { line.push(key); print_bytes(terminal, [key]) }
+        if key == KEY_NEW_LINE || key == KEY_CTRL_D {
+            if write_bytes(file.result, line, saved) != 0 { print(terminal, "\nThere's no room for more.\n"); return }
+            saved += line.len()
+            line = []
+        }
+        if key == KEY_CTRL_D { break }
+    }
+    print(terminal, if close_handle(file.result) == 0 { "\nSaved.\n" } else { "\nIt couldn't be saved.\n" })
+}

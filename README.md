@@ -64,8 +64,11 @@ the commands, `demo` for a tour, and `off` or Ctrl-C to quit. Backspace works, C
 | `tcp.blood` | Connections that lose nothing and keep things in order |
 | **`kernel/programs/`** | **Programs outside the kernel** |
 | `run.blood` | Loads a program from the disk, and says why it stopped. Also `run` and `install` |
-| `calls.blood` | Our system calls, and what happens when a program breaks a rule |
-| `program_memory.blood` | Gives each program memory of its own |
+| `calls.blood` | Our system calls |
+| `handles.blood` | What each program may use |
+| `events.blood` | Where a program comes back into the kernel, and how it gets stopped |
+| `program_memory.blood` | Gives each program memory of its own, and more when it asks |
+| `program_threads.blood` | Threads of a program, and how they wait for each other |
 | **`kernel/threads/`** | **Threads** |
 | `thread.blood` | Starts threads and waits for them |
 | `scheduler.blood` | Decides which thread runs next |
@@ -80,7 +83,7 @@ the commands, `demo` for a tour, and `off` or Ctrl-C to quit. Backspace works, C
 | `system.blood` | Stand-ins for operating system calls |
 | `format.blood` | A small `printf` for Blood's error messages |
 | `keep.blood` | Stops Blood leaving out functions that only its runtime calls |
-| **`programs/`** | **The programs themselves.** `hello.blood` is the one to copy |
+| **`programs/`** | **The programs themselves.** `hello.blood` is the one to copy, and `system.blood` has what they can ask for. `runtime/` is what Blood itself needs there |
 | **`boot/`** | **Assembly** |
 | `boot/start.S` | First instructions, and switching between threads |
 | `boot/uefi.S` | Starts from UEFI firmware, as in Parallels |
@@ -267,14 +270,31 @@ Programs are files in `/bin` on the disk. `install` makes that folder and puts t
 there, and after that you run one by typing its name. `run` lists them. A program somewhere else needs its path,
 such as `./hello` or `/notes/hello`.
 
-`hello` is the smallest there is. `trespass` tries to read the kernel's memory, and gets stopped: programs have
-memory of their own, and can only ask the kernel for things. Ctrl-C in a window stops a program that never ends,
-and so does closing the window.
+| Program | What it does |
+|---|---|
+| `wc notes.txt` | Counts the lines, words and bytes in files |
+| `tree` | Shows what's in the folder you're in, and in the folders inside it. `tree work` starts there |
+| `tee notes.txt` | Saves what you type, until Ctrl-D |
+| `primes 1000000` | Counts prime numbers with one thread, then on all cores, and says how long each took |
+| `hello` | The smallest there is |
+| `trespass` | Tries to read the kernel's memory, and gets stopped |
 
-To write one, copy `programs/hello.blood`, then add its name to the lists in `programs/main.blood` and
-`boot/programs.S`. Start the new BloodOS and type `install` again. Or copy it from `build/programs/hello.elf` to the
-disk yourself, with `./parallels.sh files`. For now a program can only print, and can't use lists or anything else
-that needs Blood's runtime. `docs/userland.md` has the plan for the rest.
+A program has memory of its own, and can only ask the kernel for things. When it starts it's handed two: its terminal,
+and the folder you're in with everything below that. It can't get at anything else, so in `work`, `wc ../notes.txt`
+doesn't work. Go to the main folder and it can use everything on the disk.
+
+Programs are ordinary Blood, with lists, maps and tasks. If one fails a safety check, it says where, and ends. It can have
+64 threads, and ask for as much memory as there is. Memory only counts once it's used, and a little is kept back for the
+kernel.
+
+What a program writes is saved when it closes the file or ends. If it crashes or you stop it first, the file stays as
+it was. Ctrl-C in a window stops a program, and so does closing the window.
+
+To write one, copy `programs/hello.blood`, or `programs/wc.blood` for one that reads files. Then add its name to the
+lists in `programs/main.blood` and `boot/programs.S`. Start the new BloodOS and type `install` again. Or copy it from
+`build/programs/hello.elf` to the disk yourself, with `./parallels.sh files`. A program that uses
+tasks needs a little more: see `programs/primes.blood`. Blood's own functions for files and the network don't work in
+programs, which use handles instead. `docs/userland.md` has the plan for what comes next.
 
 ## Limits
 
@@ -292,4 +312,4 @@ that needs Blood's runtime. `docs/userland.md` has the plan for the rest.
 - USB works only when started through UEFI, so not with plain `./run.sh`, and not for devices behind a hub. Keyboards are treated as US ones.
 - It uses at most 63 GB of memory, one network card and one screen of up to 2560 by 1600, and there can be six terminals.
 - It doesn't look for devices behind PCI bridges, which real computers have.
-- Blood doesn't support bare metal, so a new Blood version may need new stand-ins in `kernel/runtime/system.blood`.
+- Blood doesn't support bare metal, so a new Blood version may need new stand-ins in `kernel/runtime/system.blood` and `programs/program.ld`.

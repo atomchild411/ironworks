@@ -2,27 +2,52 @@
 ///
 /// The kernel is in there too, at the same addresses as always, because it keeps running when a program asks
 /// for something or is interrupted. But the CPU lets only the kernel use that part.
+///
+/// A program can ask for more memory. That only sets addresses aside, in an area. The first time it uses part of an
+/// area, the CPU stops it, and `supply` puts real memory there. So it can ask for far more than it ends up using.
+///
+/// All of a program's threads share its memory, so changing what's there takes the memory turn. So does using it from
+/// the kernel, or another thread could give it back halfway.
 namespace bloodos
 
 // A program's memory is between these, in the last 256 GiB that the page tables can describe.
 const PROGRAMS_START: u64 = 0x4000000000
 const PROGRAMS_END: u64 = 0x8000000000
-const PROGRAM_STACK_SIZE: u64 = 0x10000
+const PROGRAM_AREAS_START: u64 = 0x5000000000 // memory it asks for goes from here
+const PROGRAM_AREAS_END: u64 = 0x7000000000
+const PROGRAM_STACK_SIZE: u64 = 0x800000 // 8 MiB, for its first thread
 const PROGRAM_STACK_TOP: u64 = 0x7fffff0000
 
 const ENTRY_FOR_PROGRAMS: u64 = 0x40 // without this, only the kernel can use it
 const ENTRY_READ_ONLY: u64 = 0x80
 const ENTRY_THIS_PROGRAM_ONLY: u64 = 0x800 // the CPU remembers whose it is, by number
+const ENTRY_SUPPLIED: u64 = 0x80000000000000 // a note for us, which the CPU ignores: `supply` put it there
 const PROGRAM_PAGE: u64 = POINTS_TO | ENTRY_NORMAL_MEMORY | ENTRY_SHARED | ENTRY_ACCESSED | ENTRY_FOR_PROGRAMS | ENTRY_THIS_PROGRAM_ONLY | ENTRY_KERNEL_CANT_RUN
 
 // A program's record, one page.
 const P_TABLES: u64 = 0 // what the CPU needs to use its memory: the first table's address, and its number
 const P_PERSONALITY: u64 = 8
 const P_PROBLEM: u64 = 16 // why it ended
-const P_ADDRESS: u64 = 24 // the address that went with that
-const P_BLOCK_COUNT: u64 = 32 // the memory it was given, to take back when it ends
-const P_BLOCKS: u64 = 40
+const P_ADDRESS: u64 = 24 // and an address that goes with that
+const P_ENDING: u64 = 32 // 1 when all of its threads have to stop
+const P_BLOCK_COUNT: u64 = 40 // the memory for its file and our notes about it, to take back when it ends
+const P_BLOCKS: u64 = 48
+const P_LOCK: u64 = 560 // for the turns below, and for ending it
+const P_MEMORY_TURN: u64 = 568 // held briefly
+const P_FILES_TURN: u64 = 576 // for its handles, and held while the disk works. If you need both, take this one first
+const P_AREAS: u64 = 584 // where the list of its areas is, in order of address, and how many there are
+const P_AREA_COUNT: u64 = 592
+const P_VISITS: u64 = 600 // where the list of its threads is: see program_threads.blood
+const P_HANDS: u64 = 608 // its handles: see handles.blood
+const P_HANDLE_COUNT: u64 = 616
+const P_LAST_HANDLE: u64 = 624
+const P_FILE_BYTES: u64 = 632 // in memory, for all of its open files
 const MOST_BLOCKS: u64 = 64
+
+const MOST_PROGRAM_AREAS: u64 = 1024
+const PROGRAM_AREA_SIZE: u64 = 16 // in the list: where it starts, then its size
+const AREA_IS_BLOCKED: u64 = 1 // added to the size, if using it is always a mistake. Below a stack, that catches overflows
+const PIECE: u64 = 0x10000 // 64 KiB. Areas, and the memory we put there, come in these
 
 // The CPU tells programs apart by a number up to 255.
 const MOST_PROGRAMS: u64 = 255
@@ -30,31 +55,81 @@ const TABLES_NUMBER: u64 = 48 // how far left the number goes
 
 /// Makes a program with nothing in its memory, for the running thread. Returns its record, or 0.
 fn new_program() -> u64 needs { Cpu, Place } {
-    let number = this_thread_number() // nothing else has it, and a thread runs one program at a time
-    if number == 0 || number > MOST_PROGRAMS { return 0 }
+    let number = take_program_number()
+    if number == 0 { return 0 }
     let program = allocate(PAGE_SIZE, PAGE_SIZE)
-    if program == 0 { return 0 }
+    let table = if program == 0 { 0 } else { new_table() }
+    if table == 0 { release(program); give_program_number(number); return 0 }
     let _ = Cpu.fill(program, 0, PAGE_SIZE)
-    let table = memory_for(program, PAGE_SIZE)
-    if table == 0 { release(program); return 0 }
     // The kernel's part. These entries point to the kernel's own tables, so changes there count here too.
     let _ = Cpu.copy(table, Place.page_table().raw(), PROGRAMS_START / 0x40000000 * 8)
     Cpu.store64(program + P_TABLES, table | number << TABLES_NUMBER)
     Cpu.finish_writes()
     Cpu.store64(Cpu.this_thread() + THREAD_PROGRAM, program)
     Cpu.use_tables(table | number << TABLES_NUMBER)
+
+    Cpu.store64(program + P_AREAS, memory_for(program, MOST_PROGRAM_AREAS * PROGRAM_AREA_SIZE))
+    Cpu.store64(program + P_VISITS, memory_for(program, MOST_VISITS * 8))
+    Cpu.store64(program + P_HANDS, memory_for(program, HANDS_SIZE))
+    if Cpu.load64(program + P_HANDS) == 0 || Cpu.load64(program + P_VISITS) == 0 || Cpu.load64(program + P_AREAS) == 0 || first_visit(program) == 0 {
+        end_program_memory()
+        return 0
+    }
+    add_program_area(program, 0, PROGRAM_STACK_TOP - PROGRAM_STACK_SIZE - PIECE, PIECE | AREA_IS_BLOCKED)
+    add_program_area(program, 1, PROGRAM_STACK_TOP - PROGRAM_STACK_SIZE, PROGRAM_STACK_SIZE)
     program
 }
 
-/// Takes back everything the running thread's program had. Does nothing if it has none.
+/// Takes back everything the running thread's program had. No other thread may be running it any more.
 fn end_program_memory() needs { Cpu, Place } {
     let program = Cpu.load64(Cpu.this_thread() + THREAD_PROGRAM)
     if program == 0 { return }
     Cpu.store64(Cpu.this_thread() + THREAD_PROGRAM, 0)
+    Cpu.store64(Cpu.this_thread() + THREAD_VISIT, 0)
     Cpu.use_tables(Place.page_table().raw())
-    Cpu.forget_tables(Cpu.load64(program + P_TABLES)) // before the memory gets another use
+    let tables = Cpu.load64(program + P_TABLES)
+    Cpu.forget_tables(tables) // before the memory gets another use
+    release_file_memory(program)
+    release_tables(tables & ENTRY_ADDRESS)
     for i: u64 in 0..Cpu.load64(program + P_BLOCK_COUNT) { release(Cpu.load64(program + P_BLOCKS + i * 8)) }
     release(program)
+    give_program_number(tables >> TABLES_NUMBER)
+}
+
+/// Gives back a program's tables, and the memory that `supply` put in them.
+fn release_tables(first: u64) needs { Cpu, Place } {
+    for i: u64 in PROGRAMS_START / 0x40000000..512 {
+        let second = Cpu.load64(first + i * 8) & ENTRY_ADDRESS
+        if second == 0 { continue }
+        for j: u64 in 0..512 {
+            let third = Cpu.load64(second + j * 8) & ENTRY_ADDRESS
+            if third == 0 { continue }
+            for k: u64 in 0..512 / PIECE_PAGES {
+                let entry = Cpu.load64(third + k * PIECE_PAGES * 8)
+                if entry & ENTRY_SUPPLIED != 0 { let _ = munmap(entry & ENTRY_ADDRESS, PIECE) }
+            }
+            release(third)
+        }
+        release(second)
+    }
+    release(first)
+}
+const PIECE_PAGES: u64 = 16
+
+fn take_program_number() -> u64 needs { Cpu, Place } {
+    let list = Place.program_numbers().raw()
+    let saved = Cpu.lock(Place.disks_lock().raw())
+    let number: u64 = 1
+    while number <= MOST_PROGRAMS && Cpu.load8(list + number) != 0 { number += 1 }
+    if number > MOST_PROGRAMS { number = 0 } else { Cpu.store8(list + number, 1) }
+    Cpu.unlock(Place.disks_lock().raw(), saved)
+    number
+}
+
+fn give_program_number(number: u64) needs { Cpu, Place } {
+    let saved = Cpu.lock(Place.disks_lock().raw())
+    Cpu.store8(Place.program_numbers().raw() + number, 0)
+    Cpu.unlock(Place.disks_lock().raw(), saved)
 }
 
 /// The tables for a thread to run with. The scheduler uses this.
@@ -63,7 +138,38 @@ fn tables_of(thread: u64) -> u64 needs { Cpu, Place } {
     if program == 0 { Place.page_table().raw() } else { Cpu.load64(program + P_TABLES) }
 }
 
-/// Memory that is taken back when the program ends, starting out as zeros. Returns 0 if there's no room.
+// ---- Turns ----
+//
+// These are like the ones in kernel/threads/turns.blood, but between the threads of one program.
+
+fn take_program_turn(program: u64, turn: u64) needs { Cpu } {
+    while true {
+        let saved = Cpu.lock(program + P_LOCK)
+        let free = Cpu.load64(program + turn) == 0
+        if free { Cpu.store64(program + turn, Cpu.this_thread()) }
+        Cpu.unlock(program + P_LOCK, saved)
+        if free { return }
+        if turn == P_MEMORY_TURN { Cpu.request(REQUEST_TURN_OVER, 0) } else { sleep_ms(1) }
+    }
+}
+
+/// Does nothing if another thread has it.
+fn end_program_turn(program: u64, turn: u64) needs { Cpu } {
+    let saved = Cpu.lock(program + P_LOCK)
+    if Cpu.load64(program + turn) == Cpu.this_thread() { Cpu.store64(program + turn, 0) }
+    Cpu.unlock(program + P_LOCK, saved)
+}
+
+// ---- Page tables ----
+
+fn new_table() -> u64 needs { Cpu, Place } {
+    let table = allocate(PAGE_SIZE, PAGE_SIZE)
+    if table != 0 { let _ = Cpu.fill(table, 0, PAGE_SIZE) }
+    table
+}
+
+/// Memory that is taken back when the program ends, starting out as zeros. Returns 0 if there's no room. Only for
+/// setting a program up, before it has threads.
 fn memory_for(program: u64, size: u64) -> u64 needs { Cpu, Place } {
     let count = Cpu.load64(program + P_BLOCK_COUNT)
     if count == MOST_BLOCKS { return 0 }
@@ -81,9 +187,9 @@ fn map_for_program(program: u64, address: u64, memory: u64, size: u64, kind: u64
     let at: u64 = 0
     while at < size {
         let first = Cpu.load64(program + P_TABLES) & ENTRY_ADDRESS
-        let second = table_below(program, first + ((address + at) >> 30) % 512 * 8)
+        let second = table_below(first + ((address + at) >> 30) % 512 * 8)
         if second == 0 { return false }
-        let third = table_below(program, second + ((address + at) >> 21) % 512 * 8)
+        let third = table_below(second + ((address + at) >> 21) % 512 * 8)
         if third == 0 { return false }
         let entry = third + (address + at) / PAGE_SIZE % 512 * 8
         if Cpu.load64(entry) != 0 { return false }
@@ -95,32 +201,231 @@ fn map_for_program(program: u64, address: u64, memory: u64, size: u64, kind: u64
 }
 
 /// The table that an entry points to, making it if there is none yet. 0 if there's no room.
-fn table_below(program: u64, entry: u64) -> u64 needs { Cpu, Place } {
+fn table_below(entry: u64) -> u64 needs { Cpu, Place } {
     let value = Cpu.load64(entry)
     if value != 0 { return value & ENTRY_ADDRESS }
-    let table = memory_for(program, PAGE_SIZE)
-    if table != 0 { Cpu.store64(entry, table | POINTS_TO) }
+    let table = new_table()
+    if table != 0 { Cpu.finish_writes(); Cpu.store64(entry, table | POINTS_TO) }
     table
 }
 
+/// Where the last entry for an address is, or 0 if there's no table for it yet.
+fn last_entry(program: u64, address: u64) -> u64 needs { Cpu } {
+    let second = Cpu.load64((Cpu.load64(program + P_TABLES) & ENTRY_ADDRESS) + (address >> 30) % 512 * 8) & ENTRY_ADDRESS
+    if second == 0 { return 0 }
+    let third = Cpu.load64(second + (address >> 21) % 512 * 8) & ENTRY_ADDRESS
+    if third == 0 { 0 } else { third + address / PAGE_SIZE % 512 * 8 }
+}
+
 /// Where the kernel finds what the program has at `address`, or 0 if the program can't use that itself. The
-/// answer holds up to the end of the page.
+/// answer holds up to the end of the page, for as long as you have the memory turn.
 ///
 /// The kernel must never use an address from a program directly. It could be the kernel's own, and the kernel
 /// is allowed to use those.
-fn find_in_program(program: u64, address: u64) -> u64 needs { Cpu } {
+fn find_in_program(program: u64, address: u64, to_write: bool) -> u64 needs { Cpu } {
     if address < PROGRAMS_START || address >= PROGRAMS_END { return 0 }
-    let table = Cpu.load64(program + P_TABLES) & ENTRY_ADDRESS
-    let shift: u64 = 30
-    loop {
-        let entry = Cpu.load64(table + (address >> shift) % 512 * 8)
-        if entry & ENTRY_VALID == 0 { return 0 }
-        table = entry & ENTRY_ADDRESS
-        if shift == 12 {
-            if entry & ENTRY_FOR_PROGRAMS == 0 { return 0 }
-            break
-        }
-        shift = shift - 9
+    let place = last_entry(program, address)
+    let entry = if place == 0 { 0 } else { Cpu.load64(place) }
+    if entry & ENTRY_VALID == 0 || entry & ENTRY_FOR_PROGRAMS == 0 || to_write && entry & ENTRY_READ_ONLY != 0 { return 0 }
+    (entry & ENTRY_ADDRESS) + address % PAGE_SIZE
+}
+
+// ---- Areas ----
+
+const SUPPLIED: u64 = 0
+const NOT_IN_AN_AREA: u64 = 1
+const NOTHING_LEFT: u64 = 2
+const IS_BLOCKED: u64 = 3
+
+/// Puts real memory at an address, if that's in one of the program's areas. Needs the memory turn.
+fn supply(program: u64, address: u64) -> u64 needs { Cpu, Place } {
+    let place = if address < PROGRAMS_START || address >= PROGRAMS_END { return NOT_IN_AN_AREA } else { last_entry(program, address) }
+    if place != 0 && Cpu.load64(place) & ENTRY_VALID != 0 { return SUPPLIED } // another thread got here first
+    let area = find_area(program, address)
+    if area == MOST_PROGRAM_AREAS { return NOT_IN_AN_AREA }
+    if is_blocked(program, area) { return IS_BLOCKED }
+    if memory_left() < memory_size() / 16 + LARGEST_PROGRAM { return NOTHING_LEFT } // leave some for the kernel
+    let piece = mmap(0, PIECE) // it's all zeros
+    if piece == BIGGEST { return NOTHING_LEFT }
+    if !map_for_program(program, address / PIECE * PIECE, piece, PIECE, ENTRY_PROGRAMS_CANT_RUN | ENTRY_SUPPLIED) {
+        // There was no room for a table, so nothing is there.
+        let _ = munmap(piece, PIECE)
+        return NOTHING_LEFT
     }
-    table + address % PAGE_SIZE
+    SUPPLIED
+}
+
+fn supply_in_turn(program: u64, address: u64) -> u64 needs { Cpu, Place } {
+    take_program_turn(program, P_MEMORY_TURN)
+    let result = supply(program, address)
+    end_program_turn(program, P_MEMORY_TURN)
+    result
+}
+
+fn area_start(program: u64, i: u64) -> u64 needs { Cpu } { Cpu.load64(Cpu.load64(program + P_AREAS) + i * PROGRAM_AREA_SIZE) }
+fn area_size(program: u64, i: u64) -> u64 needs { Cpu } { Cpu.load64(Cpu.load64(program + P_AREAS) + i * PROGRAM_AREA_SIZE + 8) } // with AREA_IS_BLOCKED
+fn is_blocked(program: u64, i: u64) -> bool needs { Cpu } { area_size(program, i) & AREA_IS_BLOCKED != 0 }
+fn area_end(program: u64, i: u64) -> u64 needs { Cpu } { area_start(program, i) + area_size(program, i) / PIECE * PIECE }
+fn set_area(program: u64, i: u64, start: u64, size: u64) needs { Cpu } {
+    Cpu.store64(Cpu.load64(program + P_AREAS) + i * PROGRAM_AREA_SIZE, start)
+    Cpu.store64(Cpu.load64(program + P_AREAS) + i * PROGRAM_AREA_SIZE + 8, size)
+}
+
+/// Which area an address is in, or MOST_PROGRAM_AREAS.
+fn find_area(program: u64, address: u64) -> u64 needs { Cpu } {
+    let low: u64 = 0
+    let high = Cpu.load64(program + P_AREA_COUNT)
+    while low < high {
+        let middle = (low + high) / 2
+        if address < area_start(program, middle) { high = middle } else if address >= area_end(program, middle) { low = middle + 1 } else { return middle }
+    }
+    MOST_PROGRAM_AREAS
+}
+
+/// Adds an area before number `i`. The caller has checked that there's room in the list.
+fn add_program_area(program: u64, i: u64, start: u64, size: u64) needs { Cpu } {
+    let count = Cpu.load64(program + P_AREA_COUNT)
+    let k = count
+    while k > i { set_area(program, k, area_start(program, k - 1), area_size(program, k - 1)); k -= 1 }
+    set_area(program, i, start, size)
+    Cpu.store64(program + P_AREA_COUNT, count + 1)
+}
+
+fn remove_program_area(program: u64, i: u64) needs { Cpu } {
+    let count = Cpu.load64(program + P_AREA_COUNT)
+    for k: u64 in i..count - 1 { set_area(program, k, area_start(program, k + 1), area_size(program, k + 1)) }
+    Cpu.store64(program + P_AREA_COUNT, count - 1)
+}
+
+/// Sets addresses aside for a program. `blocked` bytes at the start may never be used. Returns where they start, or 0
+/// if there's no room.
+fn get_memory_for_program(program: u64, wanted: u64, blocked: u64) -> u64 needs { Cpu } {
+    if wanted == 0 || wanted > PROGRAM_AREAS_END - PROGRAM_AREAS_START || blocked >= wanted { return 0 }
+    let gap = (blocked + PIECE - 1) / PIECE * PIECE
+    let size = (wanted + PIECE - 1) / PIECE * PIECE
+    if gap >= size { return 0 }
+    take_program_turn(program, P_MEMORY_TURN)
+    let count = Cpu.load64(program + P_AREA_COUNT)
+    let start = PROGRAM_AREAS_START
+    let i: u64 = 0
+    while i < count && area_start(program, i) < start + size { start = larger(start, area_end(program, i)); i += 1 }
+    let fits = start + size <= PROGRAM_AREAS_END
+    if fits && gap == 0 && i > 0 && area_end(program, i - 1) == start && !is_blocked(program, i - 1) {
+        set_area(program, i - 1, area_start(program, i - 1), start + size - area_start(program, i - 1)) // make that one longer
+    } else if fits && count + 2 <= MOST_PROGRAM_AREAS {
+        add_program_area(program, i, start + gap, size - gap)
+        if gap > 0 { add_program_area(program, i, start, gap | AREA_IS_BLOCKED) }
+    } else {
+        start = 0
+    }
+    end_program_turn(program, P_MEMORY_TURN)
+    start
+}
+
+/// Takes memory back that a program got with `get_memory_for_program`, or part of it. False if it isn't that.
+fn return_memory_of_program(program: u64, start: u64, size: u64) -> bool needs { Cpu, Place } {
+    if start % PIECE != 0 || size % PIECE != 0 || size == 0 || start < PROGRAM_AREAS_START || start >= PROGRAM_AREAS_END || size > PROGRAM_AREAS_END - start { return false }
+    take_program_turn(program, P_MEMORY_TURN)
+    let good = return_memory_in_turn(program, start, start + size)
+    end_program_turn(program, P_MEMORY_TURN)
+    good
+}
+
+fn return_memory_in_turn(program: u64, start: u64, end: u64) -> bool needs { Cpu, Place } {
+    // It can be several areas, but there can't be a gap between them.
+    let first = find_area(program, start)
+    if first == MOST_PROGRAM_AREAS { return false }
+    let last = first
+    while area_end(program, last) < end {
+        last += 1
+        if last == Cpu.load64(program + P_AREA_COUNT) || area_start(program, last) != area_end(program, last - 1) { return false }
+    }
+
+    // What's left of the first one and the last one.
+    let before = start - area_start(program, first)
+    let after = area_end(program, last) - end
+    let kind = area_size(program, last) & AREA_IS_BLOCKED
+    if first == last && before > 0 && after > 0 {
+        if Cpu.load64(program + P_AREA_COUNT) == MOST_PROGRAM_AREAS { return false }
+        add_program_area(program, first + 1, end, after | kind)
+        set_area(program, first, area_start(program, first), before | kind)
+    } else {
+        if after > 0 { set_area(program, last, end, after | kind) }
+        if before > 0 { set_area(program, first, area_start(program, first), before | area_size(program, first) & AREA_IS_BLOCKED) }
+        let count = last + 1 - first - (if before > 0 { 1 } else { 0 }) - (if after > 0 { 1 } else { 0 })
+        for _i: u64 in 0..count { remove_program_area(program, if before > 0 { first + 1 } else { first }) }
+    }
+
+    // First take it away from the program, on every core, and only then let anything else have it.
+    for pass: u64 in 0..2 {
+        let at = start
+        while at < end {
+            let entry = last_entry(program, at)
+            if entry == 0 { at = (at / 0x200000 + 1) * 0x200000; continue } // nothing in these 2 MiB
+            let value = Cpu.load64(entry)
+            if value != 0 && pass == 0 { for k: u64 in 0..PIECE_PAGES { Cpu.store64(entry + k * 8, Cpu.load64(entry + k * 8) & (BIGGEST - ENTRY_VALID)) } }
+            if value != 0 && pass == 1 {
+                for k: u64 in 0..PIECE_PAGES { Cpu.store64(entry + k * 8, 0) }
+                let _ = munmap(value & ENTRY_ADDRESS, PIECE)
+            }
+            at += PIECE
+        }
+        if pass == 0 { Cpu.forget_tables(Cpu.load64(program + P_TABLES)) }
+    }
+    true
+}
+
+// ---- Using a program's memory from the kernel ----
+
+/// Whether the program can use all of this itself.
+fn can_use(program: u64, address: u64, size: u64, to_write: bool) -> bool needs { Cpu, Place } {
+    if size == 0 { return true }
+    take_program_turn(program, P_MEMORY_TURN)
+    let at: u64 = 0
+    let good = address < PROGRAMS_END && size <= PROGRAMS_END - address
+    while good && at < size {
+        good = piece_of_program(program, address + at, 1, to_write).size > 0
+        at += PAGE_SIZE - (address + at) % PAGE_SIZE
+    }
+    end_program_turn(program, P_MEMORY_TURN)
+    good
+}
+
+/// A part of the program's memory, up to `size` and the end of its page. Needs the memory turn.
+fn piece_of_program(program: u64, address: u64, size: u64, to_write: bool) -> Memory needs { Cpu, Place } {
+    let start = find_in_program(program, address, to_write)
+    if start == 0 && supply(program, address) == SUPPLIED { start = find_in_program(program, address, to_write) }
+    if start == 0 { return no_memory() }
+    Memory { start: start, size: smaller(size, PAGE_SIZE - address % PAGE_SIZE) }
+}
+
+/// Fills `to` from the program's memory. False if the program couldn't have read all of that itself.
+fn copy_from_program(program: u64, address: u64, to: Memory) -> bool needs { Cpu, Place } { copy_with_program(program, address, to, false) }
+
+/// The other way: puts all of `from` in the program's memory.
+fn copy_to_program(program: u64, address: u64, from: Memory) -> bool needs { Cpu, Place } { copy_with_program(program, address, from, true) }
+
+fn copy_with_program(program: u64, address: u64, ours: Memory, to_program: bool) -> bool needs { Cpu, Place } {
+    if ours.size == 0 { return true }
+    if address >= PROGRAMS_END || ours.size > PROGRAMS_END - address { return false }
+    let done: u64 = 0
+    take_program_turn(program, P_MEMORY_TURN)
+    while done < ours.size {
+        let piece = piece_of_program(program, address + done, ours.size - done, to_program)
+        if piece.size == 0 { break }
+        if to_program { copy_into(piece, 0, part_of(ours, done, piece.size)) } else { copy_into(ours, done, piece) }
+        done += piece.size
+    }
+    end_program_turn(program, P_MEMORY_TURN)
+    done == ours.size
+}
+
+fn copy_list_to_program(program: u64, address: u64, data: Vec<u8>) -> bool needs { Cpu, Place } {
+    if data.len() == 0 { return true }
+    let memory = take_memory(data.len())
+    if memory.size == 0 { return false }
+    for i: u64 in 0..data.len() { set8(memory, i, data[i].to_u64()) }
+    let good = copy_to_program(program, address, memory)
+    return_memory(memory)
+    good
 }

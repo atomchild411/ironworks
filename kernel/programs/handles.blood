@@ -1,0 +1,182 @@
+/// Handles: what a program may use. A handle is a number that stands for one thing, and says what the program may do
+/// with it. A program starts with the few it was handed, and gets others only through those.
+///
+/// A file is read into memory when it's opened. Changes go there, and to the disk when its last handle is closed or
+/// the program ends. So a file is saved whole or not at all, and a program that crashes changes nothing.
+///
+/// All of a program's threads share its handles. Everything here needs the program's files turn.
+namespace bloodos
+
+// What a handle allows.
+const MAY_READ: u64 = 1
+const MAY_WRITE: u64 = 2 // for a folder: make, change and delete what's in it
+
+// What it can stand for.
+const NO_THING: u64 = 0
+const A_TERMINAL: u64 = 1
+const A_FILE: u64 = 2
+const A_FOLDER: u64 = 3
+
+const MOST_HANDLES: u64 = 64 // at a time
+const MOST_IN_MEMORY: u64 = 0x2000000 // 32 MB, for all of a program's open files together
+const NO_HANDLE: u64 = 0xffffffff
+
+// The program's handles, in one list, and the things they stand for, in another.
+const HANDLE_NUMBER: u64 = 0
+const HANDLE_THING: u64 = 8 // which one in the other list
+const HANDLE_ALLOWS: u64 = 16
+const HANDLE_SIZE: u64 = 24
+const THING_KIND: u64 = 0
+const THING_USES: u64 = 8 // how many handles stand for it
+const THING_IS_CHANGED: u64 = 16
+const THING_PATH: u64 = 24 // where that is in memory, and its size. It starts at the main folder, and is empty for that itself
+const THING_PATH_SIZE: u64 = 32
+const THING_DATA: u64 = 40 // what's in the file, how much that is, and how much there's room for
+const THING_DATA_SIZE: u64 = 48
+const THING_ROOM: u64 = 56
+const THING_SIZE: u64 = 64
+const HANDS_SIZE: u64 = MOST_HANDLES * (HANDLE_SIZE + THING_SIZE)
+
+fn hands_of(program: u64) -> Memory needs { Cpu } { Memory { start: Cpu.load64(program + P_HANDS), size: HANDS_SIZE } }
+fn handle_at(program: u64, i: u64) -> Memory needs { Cpu } { part_of(hands_of(program), i * HANDLE_SIZE, HANDLE_SIZE) }
+fn thing_at(program: u64, i: u64) -> Memory needs { Cpu } { part_of(hands_of(program), MOST_HANDLES * HANDLE_SIZE + i * THING_SIZE, THING_SIZE) }
+fn handle_count(program: u64) -> u64 needs { Cpu } { Cpu.load64(program + P_HANDLE_COUNT) }
+
+/// Hands a program something. Returns the handle's number, or 0 if there's no memory for that. `data` is taken over.
+/// The caller has checked that it has fewer than MOST_HANDLES.
+fn hand_to(program: u64, kind: u64, path: Vec<u8>, data: Memory, is_changed: bool, allows: u64) -> u64 needs { Cpu, Place } {
+    let place: u64 = 0
+    while get64(thing_at(program, place), THING_KIND) != NO_THING { place += 1 }
+    let kept = no_memory()
+    if path.len() > 0 {
+        kept = memory_from(path)
+        if kept.size == 0 { return_memory(data); return 0 }
+    }
+    let thing = thing_at(program, place)
+    set64(thing, THING_KIND, kind)
+    set64(thing, THING_USES, 0)
+    set64(thing, THING_IS_CHANGED, if is_changed { 1 } else { 0 })
+    set64(thing, THING_PATH, kept.start)
+    set64(thing, THING_PATH_SIZE, kept.size)
+    set64(thing, THING_DATA, data.start)
+    set64(thing, THING_DATA_SIZE, data.size)
+    set64(thing, THING_ROOM, data.size)
+    count_file_bytes(program, data.size, 0)
+    add_handle(program, place, allows)
+}
+
+/// Numbers are never used twice, so an old one can't come to mean something else.
+fn add_handle(program: u64, place: u64, allows: u64) -> u64 needs { Cpu, Place } {
+    let number = Cpu.load64(program + P_LAST_HANDLE) + 1
+    let handle = handle_at(program, handle_count(program))
+    set64(handle, HANDLE_NUMBER, number)
+    set64(handle, HANDLE_THING, place)
+    set64(handle, HANDLE_ALLOWS, allows)
+    let thing = thing_at(program, place)
+    set64(thing, THING_USES, get64(thing, THING_USES) + 1)
+    Cpu.store64(program + P_LAST_HANDLE, number)
+    Cpu.store64(program + P_HANDLE_COUNT, handle_count(program) + 1)
+    number
+}
+
+/// Where a handle is in the list, or NO_HANDLE if the program doesn't have it.
+fn find_handle(program: u64, number: u64) -> u64 needs { Cpu } {
+    for i: u64 in 0..handle_count(program) { if get64(handle_at(program, i), HANDLE_NUMBER) == number { return i } }
+    NO_HANDLE
+}
+
+/// Lets go of a handle. If it was the last one for a file that changed, that saves it. Returns what went wrong.
+fn drop_handle(program: u64, at: u64) -> str needs { Cpu, Place } {
+    let handle = handle_at(program, at)
+    let thing = thing_at(program, get64(handle, HANDLE_THING))
+    let last = handle_count(program) - 1
+    copy_into(handle, 0, handle_at(program, last))
+    Cpu.store64(program + P_HANDLE_COUNT, last)
+    set64(thing, THING_USES, get64(thing, THING_USES) - 1)
+    if get64(thing, THING_USES) > 0 { return "" }
+    let problem = if get64(thing, THING_IS_CHANGED) == 1 { save_file(path_of_thing(thing), list_from(data_of(thing))) } else { "" }
+    forget_thing(program, thing)
+    problem
+}
+
+fn forget_thing(program: u64, thing: Memory) needs { Cpu, Place } {
+    release(get64(thing, THING_PATH))
+    release(get64(thing, THING_DATA))
+    count_file_bytes(program, 0, get64(thing, THING_DATA_SIZE))
+    clear(thing)
+}
+
+/// For when a program has ended by itself: saves what it left open. Says so if that doesn't work.
+fn drop_all(program: u64) needs { Cpu, Place } {
+    while handle_count(program) > 0 {
+        let problem = drop_handle(program, 0)
+        if problem.len() > 0 { print(problem) }
+    }
+}
+
+/// Frees what's left, without saving anything.
+fn release_file_memory(program: u64) needs { Cpu, Place } {
+    if Cpu.load64(program + P_HANDS) == 0 { return }
+    for i: u64 in 0..MOST_HANDLES { if get64(thing_at(program, i), THING_KIND) != NO_THING { forget_thing(program, thing_at(program, i)) } }
+}
+
+fn count_file_bytes(program: u64, more: u64, less: u64) needs { Cpu } {
+    Cpu.store64(program + P_FILE_BYTES, Cpu.load64(program + P_FILE_BYTES) + more - less)
+}
+
+fn path_of_thing(thing: Memory) -> Vec<u8> needs { Cpu } { list_from(Memory { start: get64(thing, THING_PATH), size: get64(thing, THING_PATH_SIZE) }) }
+fn data_of(thing: Memory) -> Memory needs { Cpu } { Memory { start: get64(thing, THING_DATA), size: get64(thing, THING_DATA_SIZE) } }
+
+/// Makes a file's data this long. What's new in it is whatever was in memory, so the caller must write over that. False
+/// if there isn't enough memory.
+fn make_longer(program: u64, thing: Memory, size: u64) -> bool needs { Cpu, Place } {
+    let old = data_of(thing)
+    if size > get64(thing, THING_ROOM) {
+        let bigger = take_memory(larger(size, smaller(old.size * 2, MOST_IN_MEMORY)))
+        if bigger.size == 0 { return false }
+        copy_into(bigger, 0, old)
+        return_memory(old)
+        set64(thing, THING_DATA, bigger.start)
+        set64(thing, THING_ROOM, bigger.size)
+    }
+    set64(thing, THING_DATA_SIZE, size)
+    count_file_bytes(program, size - old.size, 0)
+    true
+}
+
+/// A list as memory from the heap. If there isn't enough, or the list is empty, its size is 0.
+fn memory_from(list: Vec<u8>) -> Memory needs { Cpu, Place } {
+    if list.len() == 0 { return no_memory() }
+    let memory = take_memory(list.len())
+    if memory.size > 0 { for i: u64 in 0..memory.size { set8(memory, i, list[i].to_u64()) } }
+    memory
+}
+
+fn list_from(memory: Memory) -> Vec<u8> needs { Cpu } {
+    let list: Vec<u8> = []
+    for i: u64 in 0..memory.size { list.push(get8(memory, i).to_u8()) }
+    list
+}
+
+/// The path of something in a folder. Empty if the name could lead anywhere else: names go down from a folder, never
+/// up or back to the main one.
+fn path_inside(folder: Vec<u8>, name: Vec<u8>) -> Vec<u8> {
+    let path = folder.clone()
+    path.push(47)
+    let letters: u64 = 0 // in this part of the name
+    let dots: u64 = 0
+    for i: u64 in 0..name.len() + 1 {
+        let b: u8 = if i < name.len() { name[i] } else { 47 }
+        if b == 0 { return [] }
+        if b == 47 {
+            if letters == dots { return [] } // nothing, or . or .. or more of them
+            letters = 0
+            dots = 0
+        } else {
+            letters += 1
+            if b == 46 { dots += 1 }
+        }
+        if i < name.len() { path.push(b) }
+    }
+    path
+}

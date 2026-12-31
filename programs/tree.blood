@@ -1,0 +1,33 @@
+/// Shows what's in a folder, and in the folders inside it.
+namespace programs
+
+const DEEPEST: u64 = 20
+
+@export("program_tree")
+pub fn tree(terminal: u64, folder: u64, words: u64, words_size: u64) needs { System } {
+    let names = words_from(words, words_size)
+    if names.len() == 0 { show_tree(terminal, folder, 0); return }
+    let opened = open_in(folder, names[0], MAY_READ)
+    if opened.problem != 0 { print_problem(terminal, names[0], opened.problem); return }
+    show_tree(terminal, opened.result, 0)
+}
+
+fn show_tree(terminal: u64, folder: u64, depth: u64) needs { System } {
+    let entries: Vec<Listed> = []
+    match list_folder(folder) {
+        .Some(list) => { entries = list },
+        .None => { print(terminal, "That isn't a folder, or it can't be read.\n"); return },
+    }
+    for entry in entries {
+        if entry.name[0] == 46 { continue } // Macs leave hidden files
+        for _i: u64 in 0..depth + 1 { print(terminal, "  ") }
+        print_bytes(terminal, entry.name)
+        print(terminal, if entry.is_folder { "/\n" } else { "\n" })
+        if entry.is_folder && depth + 1 < DEEPEST {
+            let inside = open_in(folder, entry.name, MAY_READ)
+            if inside.problem != 0 { continue }
+            show_tree(terminal, inside.result, depth + 1)
+            let _ = close_handle(inside.result)
+        }
+    }
+}

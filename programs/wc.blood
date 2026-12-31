@@ -1,0 +1,27 @@
+/// Counts the lines, words and bytes in files.
+namespace programs
+
+@export("program_wc")
+pub fn wc(terminal: u64, folder: u64, words: u64, words_size: u64) needs { System } {
+    let names = words_from(words, words_size)
+    if names.len() == 0 { print(terminal, "Say which file, such as: wc notes.txt\n") }
+    for name in names {
+        let file = open_in(folder, name, MAY_READ)
+        let contents = if file.problem == 0 { read_all(file.result) } else { Bytes { problem: file.problem, data: [] } }
+        if file.problem == 0 { let _ = close_handle(file.result) }
+        if contents.problem != 0 { print_problem(terminal, name, contents.problem); continue }
+
+        let lines: u64 = 0
+        let count: u64 = 0
+        let in_word = false
+        for b in contents.data {
+            if b == 10 { lines += 1 }
+            let is_space = b == 32 || b >= 9 && b <= 13
+            if !is_space && !in_word { count += 1 }
+            in_word = !is_space
+        }
+        print(terminal, "  $lines lines, $count words, ${contents.data.len()} bytes  ")
+        print_bytes(terminal, name)
+        print(terminal, "\n")
+    }
+}

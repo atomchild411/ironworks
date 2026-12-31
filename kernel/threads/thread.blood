@@ -17,7 +17,10 @@ const THREAD_TERMINAL: u64 = 64 // where it prints, and gets its keys from
 const THREAD_OWNER: u64 = 72 // who has the turns and inboxes it takes: its terminal's number, or one of these:
 const OWNER_TIME: u64 = 100 // the threads that ask time servers
 const THREAD_PROGRAM: u64 = 80 // the program it is running outside the kernel, or 0
-const THREAD_RECORD_SIZE: u64 = 88
+const THREAD_VISIT: u64 = 88 // which of the program's threads it is running: see kernel/programs/program_threads.blood
+const THREAD_WAIT_ADDRESS: u64 = 96 // where in the program's memory it's waiting for a change, or 0
+const THREAD_WOKEN: u64 = 104 // 1 once another thread has said that it changed
+const THREAD_RECORD_SIZE: u64 = 112
 
 const RUNNING: u64 = 0
 const READY: u64 = 1
@@ -26,6 +29,7 @@ const WAITING_FOR_THREAD: u64 = 3
 const FINISHED: u64 = 4
 const UNUSED: u64 = 5 // finished and waited for, so its memory can be used again
 const WAITING_FOR_KEY: u64 = 6
+const WAITING_FOR_WAKE: u64 = 7 // or for a clock time, whichever is first
 
 const STACK_SIZE: u64 = 0x20000 // 128 KiB, of which the first page is blocked to catch overflows
 
@@ -133,7 +137,7 @@ pub fn run_thread(function: u64, argument: u64) needs { Cpu, Place, Runtime } {
         put_text("\n")
         end_print(saved)
     }
-    end_program_memory() // in case it crashed with a program loaded
+    leave_program_after_crash() // does nothing if it has no program
     Runtime.thread_leave()
     Cpu.request(REQUEST_FINISH, 0)
 }

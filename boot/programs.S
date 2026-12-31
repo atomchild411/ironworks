@@ -17,5 +17,9 @@
 .global cpu_programs
 cpu_programs:                       // for each: its name, in 32 bytes, then where it is and its size
 program hello
+program wc
+program tree
+program tee
+program primes
 program trespass
     .skip   48                      // no more

@@ -15,6 +15,7 @@ const REQUEST_SLEEP_UNTIL: u64 = 1
 const REQUEST_WAIT_FOR_THREAD: u64 = 2
 const REQUEST_FINISH: u64 = 3
 const REQUEST_WAIT_FOR_KEY: u64 = 4
+const REQUEST_WAIT_FOR_WAKE: u64 = 5 // until this time at the latest: see wait_for_program in kernel/programs/program_threads.blood
 
 /// Turns the code that is already running into the first thread, and gives this core an idle
 /// thread to run when no other can.
@@ -97,7 +98,8 @@ fn can_run(thread: u64, now: u64) -> bool needs { Cpu, Place } {
     if state == READY { return true }
     if state == WAITING_FOR_CLOCK { return now >= waiting_for }
     if state == WAITING_FOR_THREAD { return Cpu.load64(waiting_for + THREAD_STATE) == FINISHED }
-    if state == WAITING_FOR_KEY { return key_waits_for(thread) }
+    if state == WAITING_FOR_KEY { return key_waits_for(thread) || is_program_ending(thread) }
+    if state == WAITING_FOR_WAKE { return Cpu.load64(thread + THREAD_WOKEN) == 1 || now >= waiting_for || is_program_ending(thread) }
     false
 }
 
@@ -128,10 +130,11 @@ pub fn on_interrupt(frame: u64, is_request: u64) -> u64 needs { Cpu, Place } {
         if request == REQUEST_SLEEP_UNTIL { state = WAITING_FOR_CLOCK }
         if request == REQUEST_WAIT_FOR_THREAD { state = WAITING_FOR_THREAD }
         if request == REQUEST_WAIT_FOR_KEY { state = WAITING_FOR_KEY }
+        if request == REQUEST_WAIT_FOR_WAKE { state = WAITING_FOR_WAKE }
         if request == REQUEST_FINISH { state = FINISHED }
     } else {
         handle_device()
-        if is_program_frame(frame) { stop_if_asked(frame) }
+        stop_if_asked(frame)
         Cpu.store64(current + THREAD_INTERRUPTS, Cpu.load64(current + THREAD_INTERRUPTS) + 1)
     }
 

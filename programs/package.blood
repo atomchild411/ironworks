@@ -1,1 +1,1 @@
-Package { name: "programs", ffi: Ffi { symbols: ["system_*", "program_*"] } }
+Package { name: "programs", ffi: Ffi { symbols: ["system_*", "program_*", "blood_*", "memcpy", "memset"] } }

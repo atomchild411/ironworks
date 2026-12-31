@@ -1,0 +1,39 @@
+/// Where a program comes back into the kernel, and how it gets stopped.
+///
+/// boot/start.S calls the first two in the middle of an exception. They're bare, so a failed safety check here stops
+/// the machine. That's why they do so little: `run_visit` in program_threads.blood does the rest, as ordinary code.
+namespace bloodos
+
+const NO_REASON: u64 = 0xffffffffffffffff // it was only interrupted, because it has to stop
+
+/// A program asked for something, or did something it may not. Keep its registers and the reason. After this, the
+/// thread carries on in the kernel, after `Cpu.run_program`.
+@c_fn("k_program_event", signal_safe: true)
+pub fn program_event(frame: u64, reason: u64, address: u64) needs { Cpu } {
+    let visit = Cpu.load64(Cpu.this_thread() + THREAD_VISIT)
+    let _ = Cpu.copy(visit + V_FRAME, frame, FRAME_SIZE)
+    Cpu.store64(visit + V_REASON, reason)
+    Cpu.store64(visit + V_ADDRESS, address)
+}
+
+/// The scheduler uses this at each interrupt, so that a program that never asks for anything can still be stopped.
+fn stop_if_asked(frame: u64) needs { Cpu, Place } {
+    if Cpu.load64(frame + FRAME_CPU_STATE) & 0xf != 0 { return } // it's the kernel that was interrupted
+    let thread = Cpu.this_thread()
+    if !is_program_ending(thread) { return }
+    Cpu.store64(Cpu.load64(thread + THREAD_VISIT) + V_REASON, NO_REASON)
+    Cpu.store64(frame + FRAME_START_AT, Place.leave_program().raw())
+    Cpu.store64(frame + FRAME_CPU_STATE, INTERRUPTS_ALLOWED)
+}
+
+/// Whether someone typed Ctrl-C in this thread's terminal, or closed the window.
+fn is_asked_to_stop(thread: u64) -> bool needs { Cpu, Place } {
+    let t = terminal_at(Cpu.load64(thread + THREAD_TERMINAL))
+    Cpu.load64(t + T_STOP) == 1 || Cpu.load64(t + T_CLOSING) == 1
+}
+
+/// Whether the thread is running a program that has to stop. The scheduler uses this too, so it takes no lock.
+fn is_program_ending(thread: u64) -> bool needs { Cpu, Place } {
+    let program = Cpu.load64(thread + THREAD_PROGRAM)
+    program != 0 && Cpu.load64(thread + THREAD_VISIT) != 0 && (Cpu.load64(program + P_ENDING) == 1 || is_asked_to_stop(thread))
+}

@@ -30,14 +30,13 @@ fn run_program_command(command: u64, line: Vec<u64>, from: u64) needs { Cpu, Pla
 }
 
 @export("blood_run_program")
-pub fn blood_run_program(memory: u64) needs { Cpu, Place } {
+pub fn blood_run_program(memory: u64) needs { Cpu, Place, VisitThread } {
     let command = Cpu.load64(memory)
     let line = passed_line(memory)
     if command == INSTALL_PROGRAMS { install_programs(); return }
     let at: u64 = 0
     let name = next_word(line, mut at)
     if name.len() == 0 { show_programs(); return }
-    let has_more = next_word(line, mut at).len() > 0
 
     let program = new_program()
     if program == 0 { print("Not enough memory for another program.\n"); return }
@@ -47,13 +46,35 @@ pub fn blood_run_program(memory: u64) needs { Cpu, Place } {
         show_name("There's no command called ", name, ". Type help for a list.\n")
     } else if problem.len() > 0 {
         print(problem)
-    } else if has_more {
-        print("Programs can't be told anything yet. Type only the name.\n")
     } else {
-        Cpu.run_program(start, PROGRAM_STACK_TOP, TERMINAL_HANDLE) // until it ends, one way or another
+        let words: Vec<u8> = []
+        while true {
+            let word = next_word(line, mut at)
+            if word.len() == 0 { break }
+            for b in word { words.push(b) }
+            words.push(0)
+        }
+        run_until_it_ends(program, start, words)
         show_ending(name, program)
     }
     end_program_memory()
+}
+
+/// Runs a program until all of its threads have ended. `words` is what was typed after its name, with a 0 after each word.
+///
+/// This decides what a program is handed when it's started from a terminal: the terminal, and the folder you're in with
+/// all that's below it.
+fn run_until_it_ends(program: u64, start: u64, words: Vec<u8>) needs { Cpu, Place, VisitThread } {
+    let terminal = hand_to(program, A_TERMINAL, [], no_memory(), false, MAY_READ | MAY_WRITE)
+    let folder = hand_to(program, A_FOLDER, current_folder(), no_memory(), false, MAY_READ | MAY_WRITE)
+    let stack = PROGRAM_STACK_TOP - (words.len() + 15) / 16 * 16 // the words go at the top of its stack
+    if terminal == 0 || folder == 0 || !copy_list_to_program(program, stack, words) { print(NO_ROOM_FOR_PROGRAM); return }
+
+    let visit = Cpu.load64(Cpu.this_thread() + THREAD_VISIT)
+    prepare_visit(visit, start, stack, [terminal, folder, stack, words.len()])
+    run_visit(program, visit)
+    wait_for_visits(program)
+    if Cpu.load64(program + P_PROBLEM) == ENDED { drop_all(program) } // save what it left open
 }
 
 /// A program's name means a file in /bin. With a / in it, it can be anywhere.
@@ -67,7 +88,7 @@ fn path_of(name: Vec<u8>) -> Vec<u8> {
 
 fn is_in_bin(name: Vec<u8>) -> bool needs { Cpu, Place } { read_file(path_of(name)).problem.len() == 0 }
 
-/// Reads a program from its file and gives it its stack. Returns what's wrong, or nothing.
+/// Reads a program from its file. Returns what's wrong, or nothing.
 fn load_from_disk(program: u64, path: Vec<u8>, mut start: u64) -> str needs { Cpu, Place } {
     let contents = read_file(path)
     if contents.problem.len() > 0 { return contents.problem }
@@ -77,10 +98,7 @@ fn load_from_disk(program: u64, path: Vec<u8>, mut start: u64) -> str needs { Cp
     for i: u64 in 0..file.size { set8(file, i, contents.data[i].to_u64()) }
     let problem = load_program(program, file, mut start)
     return_memory(file)
-    if problem.len() > 0 { return problem }
-    let stack = memory_for(program, PROGRAM_STACK_SIZE)
-    if stack == 0 || !map_for_program(program, PROGRAM_STACK_TOP - PROGRAM_STACK_SIZE, stack, PROGRAM_STACK_SIZE, ENTRY_PROGRAMS_CANT_RUN) { return NO_ROOM_FOR_PROGRAM }
-    ""
+    problem
 }
 
 fn show_programs() needs { Cpu, Place } {
@@ -148,7 +166,7 @@ fn load_program(program: u64, file: Memory, mut start: u64) -> str needs { Cpu, 
         if size == 0 { continue }
         let from = part_or_none(file, get64(part, 8), file_size)
         if from.size != file_size || size < file_size || size > LARGEST_PROGRAM { return broken }
-        if address < PROGRAMS_START || address >= PROGRAMS_END - LARGEST_PROGRAM * 2 { return broken }
+        if address < PROGRAMS_START || address >= PROGRAM_AREAS_START - LARGEST_PROGRAM * 2 { return broken }
         if uses & PART_RUN != 0 && uses & PART_WRITE != 0 { return "That program wants to change its own code, which isn't allowed.\n" }
 
         let before = address % PAGE_SIZE // it may start partway into a page
@@ -169,9 +187,10 @@ fn load_program(program: u64, file: Memory, mut start: u64) -> str needs { Cpu, 
 /// Says why a program stopped, unless it simply ended.
 fn show_ending(name: Vec<u8>, program: u64) needs { Cpu, Place } {
     let problem = Cpu.load64(program + P_PROBLEM)
-    if problem == ENDED { return }
+    if problem == ENDED || problem == SAID_IT_FAILED { return }
     let address = Cpu.load64(program + P_ADDRESS)
     let saved = begin_print()
+    if problem == WAS_STOPPED { put_text("^C\n") }
     put_text("BloodOS stopped ")
     for b in name { put_byte(b.to_u64()) }
     if problem == BROKE_MEMORY_RULE {
@@ -188,6 +207,12 @@ fn show_ending(name: Vec<u8>, program: u64) needs { Cpu, Place } {
         put_hex(address)
     } else if problem == WAS_STOPPED {
         put_text(", as you asked")
+    } else if problem == USED_ALL_MEMORY {
+        put_text(": there's no memory left for it")
+    } else if problem == STACK_OVERFLOWED {
+        put_text(": its stack overflowed. A function may be calling itself without end")
+    } else if problem == KERNEL_FAILED {
+        put_text(": a mistake in BloodOS itself got in its way")
     } else {
         put_text(": it did something that programs can't")
     }

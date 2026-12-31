@@ -1,7 +1,7 @@
 /// The first program that runs outside the kernel.
 namespace programs
 
-@c_fn("program_hello", signal_safe: true)
+@export("program_hello")
 pub fn hello(terminal: u64) needs { System } {
     print(terminal, "Hello from outside the kernel!\n")
 }

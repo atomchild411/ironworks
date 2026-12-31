@@ -1,0 +1,281 @@
+/// The threads of a program. Each one runs on a kernel thread of its own, which goes back and forth: it runs the
+/// program until that asks for something, then does it. We call that a visit.
+///
+/// The first visit is on the thread that started the program. It stays until all the others are gone, then cleans up.
+namespace bloodos
+
+extern service VisitThread { @c_symbol("blood_visit") fn visit() -> std.ffi.CFn<u64> }
+
+const MOST_VISITS: u64 = 64
+
+// A visit's record, one page. It's kept for the program's next thread.
+const V_FRAME: u64 = 0 // the program's registers, while the kernel does something for it
+const V_REASON: u64 = 816 // the CPU's reason for coming back to the kernel, and the address that goes with it
+const V_ADDRESS: u64 = 824
+const V_PROGRAM: u64 = 832
+const V_THREAD: u64 = 840 // the kernel thread, until someone has waited for it. 0 for the first visit
+const V_IS_OVER: u64 = 848
+const V_IS_FIRST: u64 = 856
+
+const FRAME_CALL_NUMBER: u64 = 64 // x8
+const FRAME_PROGRAM_STACK: u64 = 800
+const IN_A_PROGRAM: u64 = 0x340 // outside the kernel, with interrupts allowed
+const FOREVER: u64 = 0xffffffffffffffff
+
+// Why a program ended.
+const ENDED: u64 = 0
+const BROKE_MEMORY_RULE: u64 = 1
+const BROKE_INSTRUCTION_RULE: u64 = 2
+const BROKE_ALIGNMENT_RULE: u64 = 3
+const FAILED_CHECK: u64 = 4
+const WRONG_SVC: u64 = 5
+const WAS_STOPPED: u64 = 6
+const BROKE_OTHER_RULE: u64 = 7
+const USED_ALL_MEMORY: u64 = 8
+const SAID_IT_FAILED: u64 = 9 // it ended by itself, and has said why
+const KERNEL_FAILED: u64 = 10
+const STACK_OVERFLOWED: u64 = 11
+
+/// Makes all of a program's threads stop. Only the first reason counts.
+fn end_program(program: u64, problem: u64, address: u64) needs { Cpu, Place } {
+    let saved = Cpu.lock(program + P_LOCK)
+    if Cpu.load64(program + P_ENDING) == 0 {
+        Cpu.store64(program + P_PROBLEM, problem)
+        Cpu.store64(program + P_ADDRESS, address)
+        Cpu.store64(program + P_ENDING, 1)
+    }
+    Cpu.unlock(program + P_LOCK, saved)
+    wake_other_cores()
+}
+
+/// Sets up the visit of the thread that starts a program.
+fn first_visit(program: u64) -> u64 needs { Cpu, Place } {
+    let visit = memory_for(program, PAGE_SIZE)
+    if visit == 0 { return 0 }
+    Cpu.store64(visit + V_PROGRAM, program)
+    Cpu.store64(visit + V_IS_FIRST, 1)
+    Cpu.store64(Cpu.load64(program + P_VISITS), visit)
+    Cpu.store64(Cpu.this_thread() + THREAD_VISIT, visit)
+    visit
+}
+
+/// Everything else starts at 0, so the program learns nothing from what was there.
+fn prepare_visit(visit: u64, start: u64, stack: u64, arguments: [u64; 4]) needs { Cpu } {
+    let registers = part_of(record_at(visit), V_FRAME, FRAME_SIZE)
+    clear(registers)
+    for i: u64 in 0..4 { set64(registers, i * 8, arguments[i]) }
+    set64(registers, FRAME_START_AT, start)
+    set64(registers, FRAME_CPU_STATE, IN_A_PROGRAM)
+    set64(registers, FRAME_PROGRAM_STACK, stack)
+}
+
+/// Runs one of a program's threads and answers its calls, until that thread or the whole program ends.
+fn run_visit(program: u64, visit: u64) needs { Cpu, Place, VisitThread } {
+    let record = record_at(visit)
+    let registers = part_of(record, V_FRAME, FRAME_SIZE)
+    let thread = Cpu.this_thread()
+    while true {
+        if is_asked_to_stop(thread) { end_program(program, WAS_STOPPED, 0) }
+        if is_program_ending(thread) { return }
+        Cpu.run_program(registers.start)
+        let reason = get64(record, V_REASON)
+        if reason == NO_REASON { continue }
+
+        let kind = reason >> 26 & 0x3f
+        if kind == 0x24 && reason & 0x3c == 4 { // it used an address with nothing there
+            let result = supply_in_turn(program, get64(record, V_ADDRESS))
+            if result == SUPPLIED { continue }
+            if result == IS_BLOCKED { end_program(program, STACK_OVERFLOWED, 0); return }
+            if result == NOTHING_LEFT { end_program(program, USED_ALL_MEMORY, 0); return }
+        }
+        if kind != 0x15 { end_program(program, rule_for(kind), get64(record, V_ADDRESS)); return } // not svc
+        if Cpu.load64(program + P_PERSONALITY) != FOR_BLOODOS || reason & 0xffff != BLOODOS_SVC {
+            end_program(program, WRONG_SVC, reason & 0xffff)
+            return
+        }
+
+        let number = get64(registers, FRAME_CALL_NUMBER)
+        let a = get64(registers, 0)
+        let b = get64(registers, 8)
+        let c = get64(registers, 16)
+        if number == CALL_END { end_program(program, if a == 0 { ENDED } else { SAID_IT_FAILED }, 0); return }
+        if number == CALL_END_THREAD {
+            if a != 0 { say_thread_ended(program, a) }
+            let _ = return_memory_of_program(program, b, c) // its stack, if it wants
+            return
+        }
+        let answer = answer_call(program, number, a, b, c, get64(registers, 24))
+        set64(registers, 0, answer.problem)
+        set64(registers, 8, answer.result)
+    }
+}
+
+/// The CPU says what kind of event it was with one of these numbers.
+fn rule_for(kind: u64) -> u64 {
+    if kind == 0x20 || kind == 0x24 { return BROKE_MEMORY_RULE }
+    if kind == 0x22 || kind == 0x26 { return BROKE_ALIGNMENT_RULE }
+    if kind == 0x3c { return FAILED_CHECK }
+    if kind == 0 || kind == 1 || kind == 7 || kind == 0x18 || kind == 0x19 || kind == 0x1d { return BROKE_INSTRUCTION_RULE }
+    BROKE_OTHER_RULE
+}
+
+/// Starts another thread in a program.
+fn start_visit(program: u64, start: u64, stack: u64, argument: u64) -> Answer needs { Cpu, Place, VisitThread } {
+    take_program_turn(program, P_MEMORY_TURN)
+    let visit = take_visit(program)
+    if visit == 0 { end_program_turn(program, P_MEMORY_TURN); return refuse(ANSWER_TOO_MANY) }
+    prepare_visit(visit, start, stack, [argument, 0, 0, 0])
+    let thread = start_thread(VisitThread.visit(), visit)
+    Cpu.store64(visit + V_THREAD, thread)
+    if thread == 0 { Cpu.store64(visit + V_IS_OVER, 1) }
+    end_program_turn(program, P_MEMORY_TURN)
+    if thread == 0 { refuse(ANSWER_FAILED) } else { fine(0) }
+}
+
+/// A record for a new visit, or one whose thread is over. 0 if there are too many. Needs the memory turn.
+fn take_visit(program: u64) -> u64 needs { Cpu, Place } {
+    let list = Cpu.load64(program + P_VISITS)
+    for i: u64 in 1..MOST_VISITS {
+        let visit = Cpu.load64(list + i * 8)
+        if visit == 0 {
+            visit = allocate(PAGE_SIZE, PAGE_SIZE)
+            if visit == 0 { return 0 }
+            let _ = Cpu.fill(visit, 0, PAGE_SIZE)
+            Cpu.store64(visit + V_PROGRAM, program)
+            Cpu.store64(list + i * 8, visit)
+            return visit
+        }
+        if Cpu.load64(visit + V_IS_OVER) == 1 {
+            wait_for_thread(Cpu.load64(visit + V_THREAD)) // it has nothing left to do
+            Cpu.store64(visit + V_IS_OVER, 0)
+            return visit
+        }
+    }
+    0
+}
+
+@export("blood_visit")
+pub fn blood_visit(visit: u64) needs { Cpu, Place, VisitThread } {
+    let program = Cpu.load64(visit + V_PROGRAM)
+    let thread = Cpu.this_thread()
+    Cpu.store64(thread + THREAD_VISIT, visit)
+    Cpu.store64(thread + THREAD_PROGRAM, program)
+    Cpu.use_tables(tables_of(thread))
+    run_visit(program, visit)
+    end_visit(program, visit)
+}
+
+/// The last thing a visit does with the program, unless it's the first one. The record can get another use after this.
+fn end_visit(program: u64, visit: u64) needs { Cpu, Place } {
+    let thread = Cpu.this_thread()
+    Cpu.use_tables(Place.page_table().raw())
+    take_program_turn(program, P_MEMORY_TURN)
+    Cpu.store64(thread + THREAD_PROGRAM, 0)
+    Cpu.store64(thread + THREAD_VISIT, 0)
+    Cpu.store64(visit + V_IS_OVER, 1)
+    end_program_turn(program, P_MEMORY_TURN)
+}
+
+/// Waits until a program's other threads are gone. A thread can start another while we look, so go round until there
+/// are none.
+fn wait_for_visits(program: u64) needs { Cpu, Place } {
+    let list = Cpu.load64(program + P_VISITS)
+    while true {
+        let found = false
+        for i: u64 in 1..MOST_VISITS {
+            take_program_turn(program, P_MEMORY_TURN)
+            let visit = Cpu.load64(list + i * 8)
+            let thread = if visit == 0 { 0 } else { Cpu.load64(visit + V_THREAD) }
+            if thread != 0 && Cpu.load64(visit + V_IS_OVER) == 1 { // nobody else will wait for it now
+                wait_for_thread(thread)
+                Cpu.store64(visit + V_THREAD, 0)
+                thread = 0
+            }
+            end_program_turn(program, P_MEMORY_TURN)
+            if thread != 0 { found = true }
+        }
+        if !found { break }
+        sleep_ms(1)
+    }
+    for i: u64 in 1..MOST_VISITS { release(Cpu.load64(list + i * 8)); Cpu.store64(list + i * 8, 0) }
+}
+
+/// For a thread that failed a safety check in the kernel while it was running a program. That's our mistake, so end the
+/// program, and leave everything as others expect it.
+fn leave_program_after_crash() needs { Cpu, Place } {
+    let thread = Cpu.this_thread()
+    let program = Cpu.load64(thread + THREAD_PROGRAM)
+    let visit = Cpu.load64(thread + THREAD_VISIT)
+    if program == 0 { return }
+    if Cpu.load64(program + P_FILES_TURN) == thread { clean_up_files() } // otherwise it may be another thread that's using the disk
+    end_program_turn(program, P_MEMORY_TURN)
+    end_program_turn(program, P_FILES_TURN)
+    end_program(program, KERNEL_FAILED, 0)
+    if visit != 0 && Cpu.load64(visit + V_IS_FIRST) == 0 { end_visit(program, visit); return }
+    if visit != 0 { wait_for_visits(program) }
+    end_program_memory()
+}
+
+// ---- Waiting ----
+//
+// Blood's locks and channels are numbers in the program's memory. A thread that has to wait says which number it
+// looked at and what it was. If that's still so, it sleeps until another thread says that the number changed.
+
+fn wait_in_program(program: u64, address: u64, expected: u64, nanoseconds: u64) -> Answer needs { Cpu, Place } {
+    let thread = Cpu.this_thread()
+    let until = FOREVER
+    let speed = Cpu.clock_speed()
+    if nanoseconds / 1000000000 < 0x40000000 { until = Cpu.clock() + nanoseconds / 1000000000 * speed + (nanoseconds % 1000000000 * speed + 999999999) / 1000000000 }
+
+    // Say that we're waiting before looking at the number. Then a change can't slip in between unnoticed.
+    note_wait(thread, address)
+    if address != 0 {
+        let word = take_memory(8)
+        if word.size == 0 { note_wait(thread, 0); return refuse(ANSWER_FAILED) }
+        let good = address % 4 == 0 && copy_from_program(program, address, part_of(word, 0, 4))
+        let value = get32(word, 0)
+        return_memory(word)
+        if !good { note_wait(thread, 0); return refuse(ANSWER_BAD_MEMORY) }
+        if value != expected & 0xffffffff { note_wait(thread, 0); return refuse(ANSWER_CHANGED) }
+    }
+    Cpu.request(REQUEST_WAIT_FOR_WAKE, until)
+    if note_wait(thread, 0) { fine(0) } else { refuse(ANSWER_TIME_UP) }
+}
+
+/// Returns whether the thread had been woken.
+fn note_wait(thread: u64, address: u64) -> bool needs { Cpu, Place } {
+    let saved = Cpu.lock(Place.scheduler_lock().raw())
+    let woken = Cpu.load64(thread + THREAD_WOKEN) == 1
+    Cpu.store64(thread + THREAD_WOKEN, 0)
+    Cpu.store64(thread + THREAD_WAIT_ADDRESS, address)
+    Cpu.unlock(Place.scheduler_lock().raw(), saved)
+    woken
+}
+
+/// Wakes up to `most` threads of the program that are waiting for a change at `address`. Returns how many.
+fn wake_in_program(program: u64, address: u64, most: u64) -> u64 needs { Cpu, Place } {
+    if address == 0 || most == 0 { return 0 }
+    let first = Place.first_thread().raw()
+    let count: u64 = 0
+    let saved = Cpu.lock(Place.scheduler_lock().raw())
+    let thread = Cpu.load64(first + THREAD_NEXT)
+    while thread != first && count < most {
+        if Cpu.load64(thread + THREAD_WAIT_ADDRESS) == address && Cpu.load64(thread + THREAD_PROGRAM) == program && Cpu.load64(thread + THREAD_WOKEN) == 0 {
+            Cpu.store64(thread + THREAD_WOKEN, 1)
+            count += 1
+        }
+        thread = Cpu.load64(thread + THREAD_NEXT)
+    }
+    Cpu.unlock(Place.scheduler_lock().raw(), saved)
+    if count > 0 { wake_other_cores() }
+    count
+}
+
+/// Puts a 1 at `address` and wakes whoever waits for that. The thread won't run in the program again.
+fn say_thread_ended(program: u64, address: u64) needs { Cpu, Place } {
+    let word = take_memory(8)
+    if word.size == 0 { return }
+    set64(word, 0, 1)
+    if address % 4 == 0 && copy_to_program(program, address, part_of(word, 0, 4)) { let _ = wake_in_program(program, address, MOST_VISITS) }
+    return_memory(word)
+}

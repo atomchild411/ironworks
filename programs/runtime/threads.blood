@@ -1,0 +1,163 @@
+/// Threads for programs, under the names that Blood's runtime knows from Unix.
+///
+/// Each thread has one piece of memory: a blocked part that catches overflows, its stack, its thread-local variables,
+/// and at the end its record.
+namespace programs
+
+// A thread's record.
+const T_IS_OVER: u64 = 0 // 32 bits. BloodOS puts a 1 here when the thread won't run again
+const T_STATE: u64 = 8
+const T_MEMORY: u64 = 16 // where its memory starts, and how much there is. 0 for the first thread
+const T_MEMORY_SIZE: u64 = 24
+const T_FUNCTION: u64 = 32
+const T_ARGUMENT: u64 = 40
+const T_RESULT: u64 = 48
+const T_KEYS: u64 = 64 // a number for each key
+const MOST_KEYS: u64 = 16
+const T_SIZE: u64 = 192
+
+// In T_STATE. The threads' lock guards it.
+const CAN_BE_JOINED: u64 = 0
+const IS_DETACHED: u64 = 1 // it returns its memory itself
+const IS_LEAVING: u64 = 2
+
+const THREAD_RECORD: u64 = 16 // from the CPU's thread register: where its record is
+const THREAD_ERROR: u64 = 24 // C's errno
+
+// Shared by all threads, at System.threads().
+const THREADS_LOCK: u64 = 0
+const THREADS_KEYS: u64 = 8 // how many keys there are
+const THREADS_KEY_ENDS: u64 = 16 // for each, what to call when a thread that used it ends
+
+const DEFAULT_STACK: u64 = 0x100000 // 1 MiB
+const GUARD: u64 = 0x10000
+const FOREVER: u64 = 0xffffffffffffffff
+const TRY_AGAIN: i32 = 11
+
+/// `settings` has the stack's size, or is 0.
+@c_fn("program_thread_create", signal_safe: true)
+pub fn thread_create(result: u64, settings: u64, function: u64, argument: u64) -> i32 needs { System } {
+    let wanted = if settings == 0 { 0 } else { System.load64(settings) }
+    let stack = round_up(if wanted == 0 { DEFAULT_STACK } else { wanted }, PIECE)
+    let locals = round_up(System.locals_size() + T_SIZE, PIECE)
+    if stack > BIGGEST >> 20 { return TRY_AGAIN }
+    let size = GUARD + stack + locals
+    if System.call(CALL_GET_MEMORY, size, GUARD, 0, 0) != 0 { return TRY_AGAIN }
+    let memory = System.result()
+    let top = memory + GUARD + stack // the stack grows down from here, and the variables go up
+    let record = memory + size - T_SIZE
+    System.set_up_locals(top)
+    System.store64(top + THREAD_RECORD, record)
+    System.store64(record + T_MEMORY, memory)
+    System.store64(record + T_MEMORY_SIZE, size)
+    System.store64(record + T_FUNCTION, function)
+    System.store64(record + T_ARGUMENT, argument)
+    System.store64(result, record)
+    if System.call(CALL_START_THREAD, System.thread_start(), top, top, 0) == 0 { return 0 }
+    let _ = System.call(CALL_RETURN_MEMORY, memory, size, 0, 0)
+    TRY_AGAIN
+}
+
+/// Where a new thread arrives, from start.S.
+@c_fn("program_run_thread", signal_safe: true)
+pub fn run_thread() needs { System } {
+    let record = System.load64(System.this_thread() + THREAD_RECORD)
+    let result = System.call_function(System.load64(record + T_FUNCTION), System.load64(record + T_ARGUMENT), 0, 0, 0)
+    System.store64(record + T_RESULT, result)
+    let keys = System.load64(System.threads() + THREADS_KEYS)
+    for i: u64 in 0..keys {
+        let value = System.load64(record + T_KEYS + i * 8)
+        let end = System.load64(System.threads() + THREADS_KEY_ENDS + i * 8)
+        System.store64(record + T_KEYS + i * 8, 0)
+        if value != 0 && end != 0 { let _ = System.call_function(end, value, 0, 0, 0) }
+    }
+
+    System.lock(System.threads() + THREADS_LOCK)
+    let is_detached = System.load64(record + T_STATE) == IS_DETACHED
+    if !is_detached { System.store64(record + T_STATE, IS_LEAVING) }
+    System.unlock(System.threads() + THREADS_LOCK)
+    if is_detached { let _ = System.call(CALL_END_THREAD, 0, System.load64(record + T_MEMORY), System.load64(record + T_MEMORY_SIZE), 0) }
+    let _ = System.call(CALL_END_THREAD, record + T_IS_OVER, 0, 0, 0)
+}
+
+@c_fn("program_thread_join", signal_safe: true)
+pub fn thread_join(record: u64, result: u64) -> i32 needs { System } {
+    while System.load32(record + T_IS_OVER) == 0 { let _ = System.call(CALL_WAIT, record + T_IS_OVER, 0, FOREVER, 0) }
+    if result != 0 { System.store64(result, System.load64(record + T_RESULT)) }
+    let _ = System.call(CALL_RETURN_MEMORY, System.load64(record + T_MEMORY), System.load64(record + T_MEMORY_SIZE), 0, 0)
+    0
+}
+
+@c_fn("program_thread_detach", signal_safe: true)
+pub fn thread_detach(record: u64) -> i32 needs { System } {
+    System.lock(System.threads() + THREADS_LOCK)
+    let is_leaving = System.load64(record + T_STATE) == IS_LEAVING
+    if !is_leaving { System.store64(record + T_STATE, IS_DETACHED) }
+    System.unlock(System.threads() + THREADS_LOCK)
+    if is_leaving { thread_join(record, 0) } else { 0 } // it's about to be over
+}
+
+@c_fn("program_thread_self", signal_safe: true)
+pub fn thread_self() -> u64 needs { System } { System.load64(System.this_thread() + THREAD_RECORD) }
+
+/// Settings for new threads: only the stack's size matters.
+@c_fn("program_thread_settings", signal_safe: true)
+pub fn thread_settings(settings: u64) -> i32 needs { System } { System.store64(settings, 0); 0 }
+@c_fn("program_thread_stack_size", signal_safe: true)
+pub fn thread_stack_size(settings: u64, size: u64) -> i32 needs { System } { System.store64(settings, size); 0 }
+
+@c_fn("program_key_create", signal_safe: true)
+pub fn key_create(key: u64, end: u64) -> i32 needs { System } {
+    let shared = System.threads()
+    System.lock(shared + THREADS_LOCK)
+    let number = System.load64(shared + THREADS_KEYS)
+    if number < MOST_KEYS {
+        System.store64(shared + THREADS_KEY_ENDS + number * 8, end)
+        System.store64(shared + THREADS_KEYS, number + 1)
+    }
+    System.unlock(shared + THREADS_LOCK)
+    if number == MOST_KEYS { return TRY_AGAIN }
+    System.store32(key, number)
+    0
+}
+
+@c_fn("program_set_key", signal_safe: true)
+pub fn set_key(key: u32, value: u64) -> i32 needs { System } {
+    if key.to_u64() >= MOST_KEYS { return TRY_AGAIN }
+    System.store64(thread_self() + T_KEYS + key.to_u64() * 8, value)
+    0
+}
+
+// ---- Waiting ----
+
+const LINUX_FUTEX: u64 = 98
+const FUTEX_WAIT: u64 = 0
+const FUTEX_WAKE: u64 = 1
+const TIME_IS_UP: u64 = 110
+const IT_CHANGED: u64 = 11
+
+/// `time` is where two numbers are: seconds and nanoseconds.
+fn nanoseconds_at(time: u64) -> u64 needs { System } {
+    let seconds = System.load64(time)
+    if seconds > 1000000000 { FOREVER } else { seconds * 1000000000 + System.load64(time + 8) % 1000000000 }
+}
+
+/// Blood's runtime makes one Linux call by its number: waiting for a number in memory to change, and saying that it did.
+@c_fn("program_linux_call", signal_safe: true)
+pub fn linux_call(number: u64, address: u64, action: u64, value: u64, time: u64) -> i64 needs { System } {
+    if number != LINUX_FUTEX { return fail_with(NOT_SUPPORTED) }
+    if action & 0x7f == FUTEX_WAKE {
+        let _ = System.call(CALL_WAKE, address, value & 0xffffffff, 0, 0)
+        return System.result().to_i64()
+    }
+    if action & 0x7f != FUTEX_WAIT { return fail_with(NOT_SUPPORTED) }
+    let problem = System.call(CALL_WAIT, address, value & 0xffffffff, if time == 0 { FOREVER } else { nanoseconds_at(time) }, 0)
+    if problem == 0 { return 0 }
+    fail_with(if problem == ANSWER_TIME_UP { TIME_IS_UP } else if problem == ANSWER_CHANGED { IT_CHANGED } else { WRONG_VALUE })
+}
+
+@c_fn("program_yield", signal_safe: true)
+pub fn yield_turn() -> i32 needs { System } { let _ = System.call(CALL_WAIT, 0, 0, 0, 0); 0 }
+
+@c_fn("program_nanosleep", signal_safe: true)
+pub fn nanosleep(time: u64) -> i32 needs { System } { let _ = System.call(CALL_WAIT, 0, 0, nanoseconds_at(time), 0); 0 }

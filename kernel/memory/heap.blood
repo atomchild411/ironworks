@@ -146,7 +146,7 @@ pub fn mmap(_address: u64, wanted: u64) -> u64 needs { Cpu, Place } {
     let size = (wanted + PAGE_SIZE - 1) / PAGE_SIZE * PAGE_SIZE
     let saved = Cpu.lock(Place.heap_lock().raw())
     let start = take_area(size)
-    if start == 0 { start = take_locked(size, MMAP_ALIGNMENT) }
+    if start != 0 { count_free_areas(0, size) } else { start = take_locked(size, MMAP_ALIGNMENT) }
     Cpu.unlock(Place.heap_lock().raw(), saved)
     if start == 0 { return BIGGEST }
     let _ = Cpu.fill(start, 0, size)
@@ -158,9 +158,19 @@ pub fn munmap(start: u64, size: u64) -> i32 needs { Cpu, Place } {
     if size < PAGE_SIZE { return 0 }
     let saved = Cpu.lock(Place.heap_lock().raw())
     add_area(start, size / PAGE_SIZE * PAGE_SIZE)
+    count_free_areas(size / PAGE_SIZE * PAGE_SIZE, 0)
     Cpu.unlock(Place.heap_lock().raw(), saved)
     0
 }
+
+/// Keeps count of how much is in the list of areas. The heap's lock must be held.
+fn count_free_areas(more: u64, less: u64) needs { Cpu, Place } {
+    let total = Place.free_areas().raw() + 8
+    Cpu.store64(total, Cpu.load64(total) + more - less)
+}
+
+/// How much memory is left for big areas. It may be out of date by the time you use it.
+fn memory_left() -> u64 needs { Cpu, Place } { memory_size() - memory_touched() + Cpu.load64(Place.free_areas().raw() + 8) }
 
 /// Takes the first area that's big enough, and puts what's left of it back. Returns 0 if there's
 /// none. The heap's lock must be held, here and in `add_area`.
