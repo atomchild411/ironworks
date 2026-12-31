@@ -115,17 +115,17 @@ fn run_command(line: Vec<u64>) needs { Cpu, Place, Command, DiskCommand } {
             run_thread_and_wait(Command.cube(), 0)
             give_back_screen(DRAWN_BY_PROGRAM) // in case it crashed
         } else { print("This machine has no 3D graphics card that BloodOS can use.\n") }
-    } else if is_word(line, start, end, "files") {
+    } else if is_word(line, start, end, "files") || is_word(line, start, end, "ls") {
         run_file_command(COMMAND_FILES, line, end)
-    } else if is_word(line, start, end, "show") {
+    } else if is_word(line, start, end, "show") || is_word(line, start, end, "cat") {
         run_file_command(COMMAND_SHOW, line, end)
     } else if is_word(line, start, end, "save") {
         run_file_command(COMMAND_SAVE, line, end)
     } else if is_word(line, start, end, "add") {
         run_file_command(COMMAND_ADD, line, end)
-    } else if is_word(line, start, end, "delete") {
+    } else if is_word(line, start, end, "delete") || is_word(line, start, end, "rm") {
         run_file_command(COMMAND_DELETE, line, end)
-    } else if is_word(line, start, end, "folder") {
+    } else if is_word(line, start, end, "folder") || is_word(line, start, end, "mkdir") {
         run_file_command(COMMAND_FOLDER, line, end)
     } else if is_word(line, start, end, "format") {
         run_file_command(COMMAND_FORMAT, line, end)
@@ -169,12 +169,12 @@ fn help() needs { Cpu, Place } {
     print("  cube      spin a cube in 3D. Any key stops it\n")
     print("  threads   list the threads\n")
     print("  devices   show what is plugged in\n")
-    print("  files     list the files. Add a folder's name to see inside it\n")
-    print("  show F    show what's in file F\n")
+    print("  files     list the files. Add a folder's name to see inside it. Or type ls\n")
+    print("  show F    show what's in file F. Or cat\n")
     print("  save F TEXT  put some text in file F, replacing what's there\n")
     print("  add F TEXT  add a line to file F\n")
-    print("  folder F  make a folder. A file in it is called F/notes.txt\n")
-    print("  delete F  delete a file, or an empty folder\n")
+    print("  folder F  make a folder. A file in it is called F/notes.txt. Or mkdir\n")
+    print("  delete F  delete a file, or an empty folder. Or rm\n")
     print("  format D  make disk D ready for files\n")
     print("  disks     list the disks\n")
     print("  read D S  show sector S of disk D\n")

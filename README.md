@@ -155,7 +155,9 @@ asks you to type `format 0 erase`.
 | `delete notes.txt` | Deletes a file or an empty folder, for good |
 | `fetch example.com > page.html` | Saves a web page |
 
-They're on the first disk with FAT32, which Macs and Windows understand. To move files in or out, type
+`ls`, `cat`, `mkdir` and `rm` do the same as `files`, `show`, `folder` and `delete`.
+
+Files are on the first disk with FAT32, which Macs and Windows understand. To move files in or out, type
 `off` in BloodOS, then run `./parallels.sh files`: its disk opens in Finder. Eject it before you start
 BloodOS again. Macs leave hidden files whose names start with a dot, which `files` leaves out.
 
