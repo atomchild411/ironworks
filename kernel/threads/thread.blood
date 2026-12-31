@@ -16,7 +16,8 @@ const THREAD_INTERRUPTS: u64 = 56 // how many times it has been interrupted
 const THREAD_TERMINAL: u64 = 64 // where it prints, and gets its keys from
 const THREAD_OWNER: u64 = 72 // who has the turns and inboxes it takes: its terminal's number, or one of these:
 const OWNER_TIME: u64 = 100 // the threads that ask time servers
-const THREAD_RECORD_SIZE: u64 = 80
+const THREAD_PROGRAM: u64 = 80 // the program it is running outside the kernel, or 0
+const THREAD_RECORD_SIZE: u64 = 88
 
 const RUNNING: u64 = 0
 const READY: u64 = 1
@@ -29,7 +30,7 @@ const WAITING_FOR_KEY: u64 = 6
 const STACK_SIZE: u64 = 0x20000 // 128 KiB, of which the first page is blocked to catch overflows
 
 // Where a new thread's starting values go in the frame that boot/start.S restores.
-const FRAME_SIZE: u64 = 800
+const FRAME_SIZE: u64 = 816
 const FRAME_ARGUMENTS: u64 = 0
 const FRAME_START_AT: u64 = 248
 const FRAME_CPU_STATE: u64 = 256
@@ -132,6 +133,7 @@ pub fn run_thread(function: u64, argument: u64) needs { Cpu, Place, Runtime } {
         put_text("\n")
         end_print(saved)
     }
+    end_program_memory() // in case it crashed with a program loaded
     Runtime.thread_leave()
     Cpu.request(REQUEST_FINISH, 0)
 }

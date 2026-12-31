@@ -44,6 +44,7 @@ const T_FIRST_NUMBER: u64 = T_FOLDER + LONGEST_FOLDER // the numbers in the comm
 const T_NUMBER: u64 = T_FIRST_NUMBER + 8
 const T_SIZE_WATCH: u64 = T_FIRST_NUMBER + 16 // whether a program wants to know when the size changes
 const T_FROM_SERIAL: u64 = T_FIRST_NUMBER + 24 // 1 if its last key came over the serial port, 0 if it was typed in its window
+const T_STOP: u64 = T_FIRST_NUMBER + 32 // 1 after Ctrl-C, which stops a program
 const TERMINAL_SIZE: u64 = 13312
 
 // States.
@@ -225,6 +226,7 @@ fn show_byte(t: u64, byte: u64) needs { Cpu } {
 
 // ---- Keys ----
 
+const KEY_CTRL_C: u64 = 3
 const KEY_CLOSED: u64 = 256 // what read_key returns when the window has been closed
 const KEY_RESIZED: u64 = 257 // and when its size has changed, after watch_size(true)
 
@@ -235,6 +237,7 @@ fn put_key(t: u64, key: u64) needs { Cpu } {
     let added = Cpu.load64(t + T_KEYS_ADDED)
     Cpu.store8(t + T_KEYS + added % KEYS_SIZE, key)
     Cpu.store64(t + T_KEYS_ADDED, added + 1)
+    if key == KEY_CTRL_C { Cpu.store64(t + T_STOP, 1) }
 }
 
 /// Adds a key from a keyboard, for the window in front. If nobody has read the last thousand, it's lost.

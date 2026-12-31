@@ -1,0 +1,1 @@
+Package { name: "programs", ffi: Ffi { symbols: ["system_*", "program_*"] } }

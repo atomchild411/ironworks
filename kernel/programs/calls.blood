@@ -1,0 +1,120 @@
+/// What happens when a program asks for something, or does something it may not.
+///
+/// boot/start.S comes here on the program's thread, with interrupts allowed, so this can wait and print like any
+/// other code. It's all bare, so a failed safety check here stops the machine: check every number from a program
+/// before doing arithmetic with it.
+namespace bloodos
+
+// Personalities: which system a program was made for. That decides what its calls mean, before anything looks at
+// their numbers. See docs/userland.md.
+const FOR_BLOODOS: u64 = 1
+
+/// Our own calls use this with `svc`. Linux and FreeBSD use 0, and Darwin 0x80.
+const BLOODOS_SVC: u64 = 0xb10
+
+// Our calls. The number is in x8 and the rest from x0 on. Never change what a number means.
+const CALL_END: u64 = 1 // the program is done
+const CALL_WRITE: u64 = 2 // to a handle: an address and a size
+const LONGEST_WRITE: u64 = 4096
+
+// The answer's x0. x1 has the result.
+const ANSWER_FINE: u64 = 0
+const ANSWER_NO_SUCH_CALL: u64 = 1
+const ANSWER_NOT_YOURS: u64 = 2 // a handle it wasn't given
+const ANSWER_BAD_MEMORY: u64 = 3
+const ANSWER_TOO_BIG: u64 = 4
+
+/// The only handle there is so far: the terminal the program was started from.
+const TERMINAL_HANDLE: u64 = 1
+
+// Why a program ended.
+const ENDED: u64 = 0
+const BROKE_MEMORY_RULE: u64 = 1
+const BROKE_INSTRUCTION_RULE: u64 = 2
+const BROKE_ALIGNMENT_RULE: u64 = 3
+const FAILED_CHECK: u64 = 4
+const WRONG_SVC: u64 = 5
+const WAS_STOPPED: u64 = 6
+const BROKE_OTHER_RULE: u64 = 7
+
+const FRAME_CALL_NUMBER: u64 = 64 // x8
+
+@c_fn("k_program_event", signal_safe: true)
+pub fn program_event(frame: u64, reason: u64, address: u64) needs { Cpu, Place } {
+    let program = Cpu.load64(Cpu.this_thread() + THREAD_PROGRAM)
+    let kind = reason >> 26 & 0x3f
+    if kind != 0x15 { // not svc
+        stop_program(frame, program, rule_for(kind), address)
+        return
+    }
+    let svc = reason & 0xffff
+    if Cpu.load64(program + P_PERSONALITY) == FOR_BLOODOS && svc == BLOODOS_SVC {
+        answer_call(frame, program)
+    } else {
+        stop_program(frame, program, WRONG_SVC, svc)
+    }
+}
+
+/// The CPU says what kind of event it was with one of these numbers.
+fn rule_for(kind: u64) -> u64 {
+    if kind == 0x20 || kind == 0x24 { return BROKE_MEMORY_RULE }
+    if kind == 0x22 || kind == 0x26 { return BROKE_ALIGNMENT_RULE }
+    if kind == 0x3c { return FAILED_CHECK }
+    if kind == 0 || kind == 1 || kind == 7 || kind == 0x18 || kind == 0x19 || kind == 0x1d { return BROKE_INSTRUCTION_RULE }
+    BROKE_OTHER_RULE
+}
+
+/// Makes the program end instead of carrying on. When boot/start.S puts its registers back, the thread carries
+/// on after `Cpu.run_program` in the kernel.
+fn stop_program(frame: u64, program: u64, problem: u64, address: u64) needs { Cpu, Place } {
+    Cpu.store64(program + P_PROBLEM, problem)
+    Cpu.store64(program + P_ADDRESS, address)
+    Cpu.store64(frame + FRAME_START_AT, Place.leave_program().raw())
+    Cpu.store64(frame + FRAME_CPU_STATE, INTERRUPTS_ALLOWED)
+}
+
+/// Whether this frame is a program's, not the kernel's.
+fn is_program_frame(frame: u64) -> bool needs { Cpu } { Cpu.load64(frame + FRAME_CPU_STATE) & 0xf == 0 }
+
+/// The scheduler uses this at each interrupt, so that a program that never ends can still be stopped.
+fn stop_if_asked(frame: u64) needs { Cpu, Place } {
+    let thread = Cpu.this_thread()
+    let t = terminal_at(Cpu.load64(thread + THREAD_TERMINAL))
+    if Cpu.load64(t + T_STOP) == 1 || Cpu.load64(t + T_CLOSING) == 1 {
+        stop_program(frame, Cpu.load64(thread + THREAD_PROGRAM), WAS_STOPPED, 0)
+    }
+}
+
+fn answer_call(frame: u64, program: u64) needs { Cpu, Place } {
+    let number = Cpu.load64(frame + FRAME_CALL_NUMBER)
+    let a = Cpu.load64(frame)
+    let b = Cpu.load64(frame + 8)
+    let c = Cpu.load64(frame + 16)
+    if number == CALL_END { stop_program(frame, program, ENDED, 0); return }
+    let answer = ANSWER_NO_SUCH_CALL
+    if number == CALL_WRITE { answer = write_call(program, a, b, c) }
+    Cpu.store64(frame, answer)
+    Cpu.store64(frame + 8, 0)
+}
+
+fn write_call(program: u64, handle: u64, address: u64, size: u64) -> u64 needs { Cpu, Place } {
+    if handle != TERMINAL_HANDLE { return ANSWER_NOT_YOURS }
+    if size > LONGEST_WRITE { return ANSWER_TOO_BIG }
+    if address >= PROGRAMS_END { return ANSWER_BAD_MEMORY } // so that adding to it is safe
+    // Look at all of it first, so that it prints everything or nothing.
+    let at: u64 = 0
+    while at < size {
+        if find_in_program(program, address + at) == 0 { return ANSWER_BAD_MEMORY }
+        at += PAGE_SIZE - (address + at) % PAGE_SIZE
+    }
+    at = 0
+    while at < size {
+        let from = find_in_program(program, address + at)
+        let count = smaller(smaller(size - at, PAGE_SIZE - (address + at) % PAGE_SIZE), 256) // don't hold the lock for long
+        let saved = begin_print()
+        for i: u64 in 0..count { put_byte(Cpu.load8(from + i)) }
+        end_print(saved)
+        at += count
+    }
+    ANSWER_FINE
+}

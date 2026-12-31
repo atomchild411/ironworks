@@ -1,0 +1,18 @@
+/// Blood leaves out functions that nothing uses, so this list keeps each program in. To add one, write it
+/// in a file here, then add it to this list and to boot/programs.S.
+namespace programs
+
+extern service Keep {
+    @c_symbol("program_hello") fn hello() -> std.ffi.CFn<u64>
+    @c_symbol("program_trespass") fn trespass() -> std.ffi.CFn<u64>
+}
+
+@export("program_keep")
+pub fn keep() -> bool {
+    provide { Keep } {
+        Keep.hello().is_null() ||
+        Keep.trespass().is_null()
+    }
+}
+
+pub fn main() {}

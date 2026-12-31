@@ -2,7 +2,8 @@
 
 Blood checks ordinary code: a list can't be read past its end, and memory can't be used after it's
 freed. The code below goes around that, by using memory at an address, so a mistake in it can damage
-anything. All of BloodOS shares one memory, so nothing contains the damage.
+anything. The whole kernel shares one memory, so nothing contains the damage. Programs started with `run` are
+the exception: they have memory of their own, and the CPU keeps them in it.
 
 `run.sh` stops if a file has unsafe code and isn't listed here. `./unsafe.sh list` counts the places.
 
@@ -13,7 +14,9 @@ anything. All of BloodOS shares one memory, so nothing contains the damage.
 2. If that can't work, keep the unsafe part small, and add the file here with the reason.
 3. Never trust a number from a device, a disk or the network as an address or a size. `part_or_none` and
    `registers_or_none` check it and give back nothing if it's wrong, so a driver can give up on the device.
-4. Don't use checked memory while holding a lock, unless you're sure it's inside. A thread that stops
+4. Never use an address from a program directly. The kernel may use memory that the program may not, so it would
+   do the program's trespassing for it. `find_in_program` says where the memory is, or that it isn't theirs.
+5. Don't use checked memory while holding a lock, unless you're sure it's inside. A thread that stops
    keeps its locks.
 
 A check compares numbers that the caller already has, and nothing is shared between cores. In
@@ -27,6 +30,7 @@ as before.
 | `boot/start.S` | The first instructions, before Blood can run |
 | `boot/uefi.S` | Starting from the firmware, before Blood can run |
 | `boot/cpu.S` | The helpers that everything below goes through, and controlling the CPU |
+| `boot/programs.S` | Holds the programs that come with BloodOS, as data |
 | `kernel/memory/checked.blood` | **The checks themselves.** Every read and write here goes through `place_in` |
 | `kernel/memory/heap.blood` | Keeps its notes in the memory it hands out |
 | `kernel/memory/map.blood` | Reads the machine's description of its memory, and keeps the list of free areas |
@@ -57,6 +61,9 @@ as before.
 | `kernel/network/packets.blood` | Hands a finished packet to the card |
 | `kernel/network/time_server.blood` | Says what its thread functions are |
 | `kernel/files/fat32.blood` | The record of the disk with files. The rest is checked |
+| `kernel/programs/program_memory.blood` | Page tables of programs, and finding their memory |
+| `kernel/programs/calls.blood` | Programs' registers and text. Every address from a program goes through `find_in_program` |
+| `kernel/programs/run.blood` | The programs that come with BloodOS, for `install`. Program files are checked |
 | `kernel/runtime/format.blood` | C text and arguments from Blood's runtime |
 | `kernel/runtime/system.blood` | What Blood's runtime expects of an operating system |
 | `kernel/start.blood` | Clears memory at startup |

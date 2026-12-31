@@ -33,6 +33,7 @@ extern service Keep {
     @c_symbol("k_core_main") fn core_main() -> std.ffi.CFn<u64>
     @c_symbol("k_idle") fn idle() -> std.ffi.CFn<u64>
     @c_symbol("k_main") fn main() -> std.ffi.CFn<u64>
+    @c_symbol("k_program_event") fn program_event() -> std.ffi.CFn<u64>
     @c_symbol("k_fault") fn fault() -> std.ffi.CFn<u64>
 }
 
@@ -69,6 +70,7 @@ pub fn keep() -> bool {
         Keep.core_main().is_null() ||
         Keep.idle().is_null() ||
         Keep.main().is_null() ||
+        Keep.program_event().is_null() ||
         Keep.fault().is_null()
     }
 }

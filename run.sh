@@ -31,13 +31,24 @@ BUILTINS=$(ls "$RUST"/aarch64-unknown-none/lib/libcompiler_builtins-*.rlib 2>/de
 # Blood has no bare-metal target, so build an ARM Linux library and link it without Linux.
 (cd kernel && "$BLOOD" build bloodos.main ${BLOODFLAGS[@]+"${BLOODFLAGS[@]}"} --emit staticlib \
   --target aarch64-unknown-linux-musl -o ../$OUT/libbloodos.a)
+
+# The programs that run outside the kernel. They're all in one library, and each links its own part of it.
+mkdir -p $OUT/programs
+(cd programs && "$BLOOD" build programs.main --emit staticlib --target aarch64-unknown-linux-musl -o ../$OUT/libprograms.a)
+"$CLANG" --target=aarch64-none-elf -c programs/start.S -o $OUT/programs/start.o
+for p in $(sed -n 's/^program \([a-z]*\)$/\1/p' boot/programs.S); do
+  "$LLD" -flavor gnu -T programs/program.ld --gc-sections --defsym=program_main=program_$p -z max-page-size=4096 \
+    $OUT/programs/start.o $OUT/libprograms.a "$BUILTINS" -o $OUT/programs/$p.elf
+  printf '\xb1' | dd of=$OUT/programs/$p.elf bs=1 seek=7 conv=notrunc 2>/dev/null # the mark that says it's for BloodOS
+done
+
 OBJECTS=()
 # The machine's clock says what time it is in UTC. Tell the kernel how far this Mac is from that, in minutes.
 Z=$(date +%z)
 ZONE_MINUTES=$(( ${Z:0:1}(10#${Z:1:2} * 60 + 10#${Z:3:2}) ))
-for f in "$PWD"/boot/{start,cpu}.S; do
+for f in "$PWD"/boot/{start,cpu,programs}.S; do
   o=$OUT/$(basename "${f%.*}").o
-  "$CLANG" --target=aarch64-none-elf "-DZONE_MINUTES=($ZONE_MINUTES)" -g -c "$f" -o "$o"
+  "$CLANG" --target=aarch64-none-elf "-DZONE_MINUTES=($ZONE_MINUTES)" -Wa,-I,$OUT -g -c "$f" -o "$o"
   OBJECTS+=("$o")
 done
 "$LLD" -flavor gnu -T boot/link.ld --gc-sections "${OBJECTS[@]}" \

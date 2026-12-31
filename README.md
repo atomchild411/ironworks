@@ -62,6 +62,10 @@ the commands, `demo` for a tour, and `off` or Ctrl-C to quit. Backspace works, C
 | `inbox.blood` | Hands packets to the thread that waits for them |
 | `names.blood` | Finds the address that belongs to a name (DNS) |
 | `tcp.blood` | Connections that lose nothing and keep things in order |
+| **`kernel/programs/`** | **Programs outside the kernel** |
+| `run.blood` | Loads a program from the disk, and says why it stopped. Also `run` and `install` |
+| `calls.blood` | Our system calls, and what happens when a program breaks a rule |
+| `program_memory.blood` | Gives each program memory of its own |
 | **`kernel/threads/`** | **Threads** |
 | `thread.blood` | Starts threads and waits for them |
 | `scheduler.blood` | Decides which thread runs next |
@@ -76,10 +80,12 @@ the commands, `demo` for a tour, and `off` or Ctrl-C to quit. Backspace works, C
 | `system.blood` | Stand-ins for operating system calls |
 | `format.blood` | A small `printf` for Blood's error messages |
 | `keep.blood` | Stops Blood leaving out functions that only its runtime calls |
+| **`programs/`** | **The programs themselves.** `hello.blood` is the one to copy |
 | **`boot/`** | **Assembly** |
 | `boot/start.S` | First instructions, and switching between threads |
 | `boot/uefi.S` | Starts from UEFI firmware, as in Parallels |
 | `boot/cpu.S` | Assembly helpers: memory access, CPU and clock control, `printf` arguments |
+| `boot/programs.S` | The list of programs that come with BloodOS |
 | `boot/link.ld` | Memory layout, and which Blood function answers each C library name |
 | `c-version.tar.gz` | The earlier version, with these parts in C |
 | `toolchain/` | Blood 0.0.28 for Apple Silicon Macs (official release) |
@@ -254,6 +260,21 @@ heap, the scheduler and the console) has a lock. The rules are in `kernel/hardwa
 
 [UNSAFE.md](UNSAFE.md) lists every file that uses memory directly, and why, with the rules for it. The
 build stops if a new one isn't listed.
+
+## Programs outside the kernel
+
+Programs are files in `/bin` on the disk. `install` makes that folder and puts the ones that come with BloodOS
+there, and after that you run one by typing its name. `run` lists them. A program somewhere else needs its path,
+such as `./hello` or `/notes/hello`.
+
+`hello` is the smallest there is. `trespass` tries to read the kernel's memory, and gets stopped: programs have
+memory of their own, and can only ask the kernel for things. Ctrl-C in a window stops a program that never ends,
+and so does closing the window.
+
+To write one, copy `programs/hello.blood`, then add its name to the lists in `programs/main.blood` and
+`boot/programs.S`. Start the new BloodOS and type `install` again. Or copy it from `build/programs/hello.elf` to the
+disk yourself, with `./parallels.sh files`. For now a program can only print, and can't use lists or anything else
+that needs Blood's runtime. `docs/userland.md` has the plan for the rest.
 
 ## Limits
 

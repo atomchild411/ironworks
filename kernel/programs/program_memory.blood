@@ -1,0 +1,126 @@
+/// The memory of a program. Each has page tables of its own, so it can only reach what's in them.
+///
+/// The kernel is in there too, at the same addresses as always, because it keeps running when a program asks
+/// for something or is interrupted. But the CPU lets only the kernel use that part.
+namespace bloodos
+
+// A program's memory is between these, in the last 256 GiB that the page tables can describe.
+const PROGRAMS_START: u64 = 0x4000000000
+const PROGRAMS_END: u64 = 0x8000000000
+const PROGRAM_STACK_SIZE: u64 = 0x10000
+const PROGRAM_STACK_TOP: u64 = 0x7fffff0000
+
+const ENTRY_FOR_PROGRAMS: u64 = 0x40 // without this, only the kernel can use it
+const ENTRY_READ_ONLY: u64 = 0x80
+const ENTRY_THIS_PROGRAM_ONLY: u64 = 0x800 // the CPU remembers whose it is, by number
+const PROGRAM_PAGE: u64 = POINTS_TO | ENTRY_NORMAL_MEMORY | ENTRY_SHARED | ENTRY_ACCESSED | ENTRY_FOR_PROGRAMS | ENTRY_THIS_PROGRAM_ONLY | ENTRY_KERNEL_CANT_RUN
+
+// A program's record, one page.
+const P_TABLES: u64 = 0 // what the CPU needs to use its memory: the first table's address, and its number
+const P_PERSONALITY: u64 = 8
+const P_PROBLEM: u64 = 16 // why it ended
+const P_ADDRESS: u64 = 24 // the address that went with that
+const P_BLOCK_COUNT: u64 = 32 // the memory it was given, to take back when it ends
+const P_BLOCKS: u64 = 40
+const MOST_BLOCKS: u64 = 64
+
+// The CPU tells programs apart by a number up to 255.
+const MOST_PROGRAMS: u64 = 255
+const TABLES_NUMBER: u64 = 48 // how far left the number goes
+
+/// Makes a program with nothing in its memory, for the running thread. Returns its record, or 0.
+fn new_program() -> u64 needs { Cpu, Place } {
+    let number = this_thread_number() // nothing else has it, and a thread runs one program at a time
+    if number == 0 || number > MOST_PROGRAMS { return 0 }
+    let program = allocate(PAGE_SIZE, PAGE_SIZE)
+    if program == 0 { return 0 }
+    let _ = Cpu.fill(program, 0, PAGE_SIZE)
+    let table = memory_for(program, PAGE_SIZE)
+    if table == 0 { release(program); return 0 }
+    // The kernel's part. These entries point to the kernel's own tables, so changes there count here too.
+    let _ = Cpu.copy(table, Place.page_table().raw(), PROGRAMS_START / 0x40000000 * 8)
+    Cpu.store64(program + P_TABLES, table | number << TABLES_NUMBER)
+    Cpu.finish_writes()
+    Cpu.store64(Cpu.this_thread() + THREAD_PROGRAM, program)
+    Cpu.use_tables(table | number << TABLES_NUMBER)
+    program
+}
+
+/// Takes back everything the running thread's program had. Does nothing if it has none.
+fn end_program_memory() needs { Cpu, Place } {
+    let program = Cpu.load64(Cpu.this_thread() + THREAD_PROGRAM)
+    if program == 0 { return }
+    Cpu.store64(Cpu.this_thread() + THREAD_PROGRAM, 0)
+    Cpu.use_tables(Place.page_table().raw())
+    Cpu.forget_tables(Cpu.load64(program + P_TABLES)) // before the memory gets another use
+    for i: u64 in 0..Cpu.load64(program + P_BLOCK_COUNT) { release(Cpu.load64(program + P_BLOCKS + i * 8)) }
+    release(program)
+}
+
+/// The tables for a thread to run with. The scheduler uses this.
+fn tables_of(thread: u64) -> u64 needs { Cpu, Place } {
+    let program = Cpu.load64(thread + THREAD_PROGRAM)
+    if program == 0 { Place.page_table().raw() } else { Cpu.load64(program + P_TABLES) }
+}
+
+/// Memory that is taken back when the program ends, starting out as zeros. Returns 0 if there's no room.
+fn memory_for(program: u64, size: u64) -> u64 needs { Cpu, Place } {
+    let count = Cpu.load64(program + P_BLOCK_COUNT)
+    if count == MOST_BLOCKS { return 0 }
+    let block = allocate(size, PAGE_SIZE)
+    if block == 0 { return 0 }
+    let _ = Cpu.fill(block, 0, size)
+    Cpu.store64(program + P_BLOCKS + count * 8, block)
+    Cpu.store64(program + P_BLOCK_COUNT, count + 1)
+    block
+}
+
+/// Puts whole pages of memory at an address in the program. `kind` says what it may do with them. False if
+/// there's something there already, or no room.
+fn map_for_program(program: u64, address: u64, memory: u64, size: u64, kind: u64) -> bool needs { Cpu, Place } {
+    let at: u64 = 0
+    while at < size {
+        let first = Cpu.load64(program + P_TABLES) & ENTRY_ADDRESS
+        let second = table_below(program, first + ((address + at) >> 30) % 512 * 8)
+        if second == 0 { return false }
+        let third = table_below(program, second + ((address + at) >> 21) % 512 * 8)
+        if third == 0 { return false }
+        let entry = third + (address + at) / PAGE_SIZE % 512 * 8
+        if Cpu.load64(entry) != 0 { return false }
+        Cpu.store64(entry, (memory + at) | PROGRAM_PAGE | kind)
+        at += PAGE_SIZE
+    }
+    Cpu.finish_writes()
+    true
+}
+
+/// The table that an entry points to, making it if there is none yet. 0 if there's no room.
+fn table_below(program: u64, entry: u64) -> u64 needs { Cpu, Place } {
+    let value = Cpu.load64(entry)
+    if value != 0 { return value & ENTRY_ADDRESS }
+    let table = memory_for(program, PAGE_SIZE)
+    if table != 0 { Cpu.store64(entry, table | POINTS_TO) }
+    table
+}
+
+/// Where the kernel finds what the program has at `address`, or 0 if the program can't use that itself. The
+/// answer holds up to the end of the page.
+///
+/// The kernel must never use an address from a program directly. It could be the kernel's own, and the kernel
+/// is allowed to use those.
+fn find_in_program(program: u64, address: u64) -> u64 needs { Cpu } {
+    if address < PROGRAMS_START || address >= PROGRAMS_END { return 0 }
+    let table = Cpu.load64(program + P_TABLES) & ENTRY_ADDRESS
+    let shift: u64 = 30
+    loop {
+        let entry = Cpu.load64(table + (address >> shift) % 512 * 8)
+        if entry & ENTRY_VALID == 0 { return 0 }
+        table = entry & ENTRY_ADDRESS
+        if shift == 12 {
+            if entry & ENTRY_FOR_PROGRAMS == 0 { return 0 }
+            break
+        }
+        shift = shift - 9
+    }
+    table + address % PAGE_SIZE
+}

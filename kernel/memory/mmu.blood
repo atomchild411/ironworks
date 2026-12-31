@@ -19,6 +19,8 @@ const ENTRY_TABLE_OR_PAGE: u64 = 2 // points to a table or, in the third level, 
 const ENTRY_NORMAL_MEMORY: u64 = 4 // memory type 1 below; without it, type 0
 const ENTRY_SHARED: u64 = 0x300
 const ENTRY_ACCESSED: u64 = 0x400 // without this, the first access faults
+const ENTRY_KERNEL_CANT_RUN: u64 = 0x20000000000000
+const ENTRY_PROGRAMS_CANT_RUN: u64 = 0x40000000000000 // needed even where programs can't read or write
 
 /// Memory types, one byte each. Type 0 is hardware registers (0x00), type 1 is cached RAM (0xff).
 const MEMORY_TYPES: u64 = 0xff00
@@ -38,7 +40,7 @@ pub fn mmu_on() needs { Cpu, Place } {
 }
 
 const POINTS_TO: u64 = ENTRY_VALID | ENTRY_TABLE_OR_PAGE
-const RAM_BLOCK: u64 = ENTRY_VALID | ENTRY_NORMAL_MEMORY | ENTRY_SHARED | ENTRY_ACCESSED
+const RAM_BLOCK: u64 = ENTRY_VALID | ENTRY_NORMAL_MEMORY | ENTRY_SHARED | ENTRY_ACCESSED | ENTRY_PROGRAMS_CANT_RUN
 const RAM_PAGE: u64 = RAM_BLOCK | ENTRY_TABLE_OR_PAGE
 const ENTRY_ADDRESS: u64 = 0xfffffff000 // the part of an entry that's an address
 
@@ -46,7 +48,7 @@ const ENTRY_ADDRESS: u64 = 0xfffffff000 // the part of an entry that's an addres
 /// RAM_LIMIT, and a third-level one for the block that the first stack ends in.
 fn build_page_tables() needs { Cpu, Place } {
     let first = Place.page_table().raw()
-    Cpu.store64(first, ENTRY_VALID | ENTRY_ACCESSED) // 0 to 1 GiB: devices
+    Cpu.store64(first, ENTRY_VALID | ENTRY_ACCESSED | ENTRY_KERNEL_CANT_RUN | ENTRY_PROGRAMS_CANT_RUN) // 0 to 1 GiB: devices
     find_memory()
     let screen = machine(SCREEN) // the firmware may have put it in memory of its own
     if screen != 0 { map_memory(screen, screen + machine(SCREEN_LINE) * machine(SCREEN_HEIGHT)) }

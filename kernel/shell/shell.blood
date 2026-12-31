@@ -25,7 +25,7 @@ extern service Command {
 }
 
 @export("blood_shell")
-pub fn blood_shell(_unused: u64) needs { Cpu, Place, Command, DiskCommand, EditorThread } {
+pub fn blood_shell(_unused: u64) needs { Cpu, Place, Command, DiskCommand, EditorThread, ProgramThread } {
     end_turn(testing_disks()) // these two are in case an earlier prompt here crashed
     clean_up_files()
     let last: Vec<u64> = []
@@ -97,7 +97,7 @@ fn print_keys(line: Vec<u64>, from: u64, to: u64) needs { Cpu, Place } {
     end_print(saved)
 }
 
-fn run_command(line: Vec<u64>) needs { Cpu, Place, Command, DiskCommand, EditorThread } {
+fn run_command(line: Vec<u64>) needs { Cpu, Place, Command, DiskCommand, EditorThread, ProgramThread } {
     // Find the first word, then what comes after it.
     let start: u64 = 0
     while start < line.len() && line[start] == KEY_SPACE { start += 1 }
@@ -107,6 +107,10 @@ fn run_command(line: Vec<u64>) needs { Cpu, Place, Command, DiskCommand, EditorT
 
     if is_word(line, start, end, "help") {
         help()
+    } else if is_word(line, start, end, "run") {
+        run_program_command(RUN_PROGRAM, line, end)
+    } else if is_word(line, start, end, "install") {
+        run_program_command(INSTALL_PROGRAMS, line, end)
     } else if is_word(line, start, end, "demo") {
         run_thread_and_wait(Command.demo(), 0)
     } else if is_word(line, start, end, "prime") {
@@ -175,13 +179,13 @@ fn run_command(line: Vec<u64>) needs { Cpu, Place, Command, DiskCommand, EditorT
     } else if is_word(line, start, end, "off") {
         exit()
     } else {
-        print("There's no command called ")
-        print_keys(line, start, end)
-        print(". Type help for a list.\n")
+        run_program_command(RUN_UNKNOWN, line, start) // it may be a program
     }
 }
 
 fn help() needs { Cpu, Place } {
+    print("  run       list the programs on the disk, in /bin. Type a name to run one. Ctrl-C stops it\n")
+    print("  install   put the programs that come with BloodOS in /bin\n")
     print("  prime N   find the Nth prime number\n")
     print("  sort N    sort a list of N numbers\n")
     print("  demo      show off timers, threads and cores\n")

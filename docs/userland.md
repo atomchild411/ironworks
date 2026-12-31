@@ -1,0 +1,131 @@
+# Programs outside the kernel: a draft
+
+This is a plan, and its first step is done: `hello` runs outside the kernel, from a file in `/bin`. Every other command is
+still part of the kernel, so any of them could damage anything. This is about programs that can't.
+
+## Decided
+
+- BloodOS has **its own system calls**, designed for it and not copied from Unix.
+- Other systems can be added later as **personalities**: Linux, FreeBSD, Darwin, Solaris, IRIX. Each lets
+  programs made for that system run here.
+- Ours must never conflict with theirs.
+
+Everything below is a proposal.
+
+## How they stay out of each other's way
+
+Different numbers aren't enough. A program makes a system call with one CPU instruction, `svc`, and a number
+in a register. Linux and FreeBSD use the same instruction and the same register, so number 4 from one looks
+exactly like number 4 from the other.
+
+| System | Instruction | Where the number goes |
+|---|---|---|
+| Linux | `svc #0` | `x8` |
+| FreeBSD | `svc #0` | `x8` |
+| Darwin | `svc #0x80` | `x16`; below zero means a Mach call |
+
+So **the process decides, not the number**. Every process has one personality, chosen when it starts from
+what its program file says it is. The kernel looks at that first, then uses that personality's own table.
+Two systems can use the same numbers and never meet.
+
+Ours also gets an `svc` number of its own, `0xb10`, as a second check. A program for another system that ends up
+running as one of ours by mistake is stopped at its first call, instead of doing something random.
+
+```
+program ── svc ──> which personality? ──┬── BloodOS ──────────────┐
+                                        ├── Linux: translate ─────┼──> the same kernel functions,
+                                        └── FreeBSD: translate ───┘    with the same checks
+```
+
+- **A personality only translates.** It has no way round the checks, so it can't do more than one of our own
+  programs could.
+- **A process can't mix them.** A Linux program can't make BloodOS calls. That keeps each one simple to
+  reason about. We can relax it later; taking it away later would break programs.
+
+## Our own calls
+
+They follow [users-and-rights.md](users-and-rights.md): a program can only use what it was handed.
+
+- **Everything is a handle.** A handle is a number that stands for one thing, such as a file, a folder, some
+  memory or another program, along with what you may do with it.
+- **No call takes a name out of nowhere.** To open a file, a program needs a handle for a folder it's in. A
+  program that was given only `/notes` can't even ask about anything else.
+- **Handles can be passed on**, with the same rights or fewer, never more.
+
+| About | Calls |
+|---|---|
+| Handles | close, copy with fewer rights |
+| Memory | make, map, unmap |
+| Programs | start one, stop one, end this one |
+| Threads | start, end |
+| Messages | make a channel, send, receive. Handles can go in a message |
+| Files | open in a folder, read, write, list, make, move, delete |
+| Waiting | wait for any of several things, with a time limit |
+| Time | read the clock |
+
+The number goes in `x8` and the rest from `x0` on. The answer comes back in two parts: `x0` says what went wrong,
+or 0, and `x1` has the result. So a result can never be mistaken for a problem.
+
+That's about 25. Numbers are never reused, and a call never changes what it means. If one turns out wrong, it
+gets a replacement with a new number.
+
+## What personalities need from us
+
+Leaving room for these now is cheap. Adding them afterwards isn't.
+
+| They need | So from the start |
+|---|---|
+| `fork`: copying a running program | Pages of memory can be shared until one side writes to them |
+| Signals: interrupting a program | The kernel can make a thread carry on somewhere else |
+| Their own path names and numbered files | Kept by the personality, on top of handles |
+| 16 KB memory pages, for Darwin | Nothing outside the memory code assumes 4 KB |
+| Low addresses, where many Linux programs insist on being | The kernel is there now, so it has to move to the top first |
+
+Our own programs don't get `fork` or signals. Starting a program and sending messages do the same jobs
+more simply.
+
+## Which ones are realistic
+
+| Personality | On this CPU | Verdict |
+|---|---|---|
+| Linux | Lots of ARM programs, and stable, documented calls | **First.** Blood's own compiler comes as an ARM Linux program, so this could be how Blood runs on BloodOS |
+| FreeBSD | ARM programs exist, and the source is open | Second. Much is shared with Linux |
+| Darwin | ARM programs exist, but they go through Apple's own libraries, which we can't hand out | Command-line programs at most, and hard |
+| Solaris | illumos, its open descendant, is still being moved to ARM | Wait for that |
+| IRIX | Only ever ran on MIPS CPUs | Needs a MIPS emulator as well. A fun project of its own |
+
+A personality is never finished: Linux has hundreds of calls. The way to do it is to pick one program, make
+it run, then pick the next.
+
+## Program files
+
+ELF, the format Linux and the BSDs use. Blood already produces it, and it has a field that says which system
+a file is for. Ours get a mark of their own, and a file without any mark we know doesn't run.
+
+## Steps
+
+Each one works on its own and can be tried before the next.
+
+1. **One program outside the kernel. Done.** It has its own memory, prints a line and ends. If it crashes or
+   reaches for the kernel's memory, only it stops.
+2. **Handles and files.** Programs live in `/bin` on the disk, and typing a name in a terminal runs one: that part is
+   done. Next, a program gets handles for files and folders.
+3. **Blood programs.** Blood's runtime works outside the kernel, with threads, so programs are ordinary Blood.
+4. **Move commands out**, one at a time, starting with `cat` and `ls`. The kernel's versions stay until then.
+5. **The first personality.** A small Linux program runs without being changed.
+
+## Known gaps
+
+- In Parallels, programs can read the CPU's cycle counter, though BloodOS forbids it. QEMU does stop them. It gives
+  away timing, not memory.
+- Tricks that work out the kernel's memory from timing, like Meltdown, aren't dealt with. On CPUs that have
+  that problem, the kernel can't stay in a program's page tables.
+
+## Not decided
+
+- Whether personalities stay in the kernel. Inside is simpler and faster, and is what FreeBSD does for Linux.
+  Outside, a mistake in one couldn't hurt the kernel. I'd start inside, in a folder of its own, using only
+  the functions our own calls use, so that it can move later.
+- What a program gets when you start it from a terminal: only the files you name, or the whole folder you're in.
+- Whether the window system and drivers move out of the kernel too, and when.
+- What our programs are called. "ELF file with a BloodOS mark" isn't a name.

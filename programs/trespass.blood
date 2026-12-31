@@ -1,0 +1,11 @@
+/// Tries to read the kernel's memory. BloodOS stops it, and nothing else notices.
+namespace programs
+
+const SOMEWHERE_IN_THE_KERNEL: u64 = 0x40200000
+
+@c_fn("program_trespass", signal_safe: true)
+pub fn trespass(terminal: u64) needs { System } {
+    print(terminal, "Reading the kernel's memory...\n")
+    let _ = System.load8(SOMEWHERE_IN_THE_KERNEL)
+    print(terminal, "It worked, and it never should!\n")
+}

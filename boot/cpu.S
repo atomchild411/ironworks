@@ -76,7 +76,52 @@ cpu_join_mmu:
     orr     x3, x3, #(1 << 12)      // instruction cache on
     bic     x3, x3, #(1 << 1)       // allow unaligned reads and writes
     bic     x3, x3, #(1 << 19)      // allow running code from memory that can be written
+    bic     x3, x3, #(1 << 9)       // programs can't block interrupts...
+    bic     x3, x3, #(1 << 26)      // ...or work on the caches,
+    orr     x3, x3, #(1 << 14)      // but can clear memory quickly
+    orr     x3, x3, #(1 << 15)      // and ask how big a cache line is
+    msr     cntkctl_el1, xzr        // they can't use the timer, which is what lets us interrupt them
+    mrs     x4, id_aa64dfr0_el1
+    ubfx    x4, x4, #8, #4          // does this CPU have performance counters?
+    cbz     x4, 1f
+    cmp     x4, #15
+    b.eq    1f
+    msr     pmuserenr_el0, xzr      // those aren't for programs either
+1:
     msr     sctlr_el1, x3
+    isb
+    ret
+
+// cpu_use_tables(tables): switches to other page tables. They all have the kernel at the same addresses.
+.global cpu_use_tables, cpu_forget_tables, cpu_finish_code
+cpu_use_tables:
+    mrs     x1, ttbr0_el1
+    cmp     x0, x1
+    b.eq    1f
+    msr     ttbr0_el1, x0
+    isb
+1:  ret
+
+// cpu_forget_tables(tables): makes every core forget what it remembers from these, by their number.
+cpu_forget_tables:
+    and     x0, x0, #0xffff000000000000
+    dsb     ishst
+    tlbi    aside1is, x0
+    dsb     ish
+    isb
+    ret
+
+// cpu_finish_code(address, size): the CPU fetches instructions through a cache of their own. After copying code
+// somewhere, send it on to where that cache looks, and empty that cache.
+cpu_finish_code:
+    add     x1, x0, x1
+1:  dc      cvau, x0
+    add     x0, x0, #16             // no cache line is smaller
+    cmp     x0, x1
+    b.lo    1b
+    dsb     ish
+    ic      ialluis
+    dsb     ish
     isb
     ret
 
@@ -330,7 +375,7 @@ cpu_emergency_stack:
 cpu_first_core:     .skip 64
 
 // The first thread's record. kernel/threads/thread.blood says what's in it.
-cpu_first_thread:   .skip 80
+cpu_first_thread:   .skip 88
 
 // What hardware there is: see kernel/hardware/machine.blood. These are for QEMU's `virt` machine.
 .data

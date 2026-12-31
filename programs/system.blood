@@ -1,0 +1,29 @@
+/// What a program can ask BloodOS for. kernel/programs/calls.blood answers these.
+///
+/// Programs can't use Blood's own runtime yet, so everything here and in the programs is "bare": no
+/// lists, and a failed safety check ends the program.
+namespace programs
+
+extern service System {
+    fn call(number: u64, a: u64, b: u64, c: u64) -> u64 = "system_call"
+    fn load8(address: u64) -> u64 = "system_load8"
+    fn store8(address: u64, value: u64) = "system_store8"
+    fn space() -> u64 = "system_space"
+}
+
+const CALL_END: u64 = 1
+const CALL_WRITE: u64 = 2
+const SPACE_SIZE: u64 = 256
+
+/// Prints to a terminal that this program was given.
+fn print(terminal: u64, text: str) needs { System } {
+    let used: u64 = 0
+    for i: u64 in 0..text.len() {
+        System.store8(System.space() + used, text.byte(i).to_u64())
+        used += 1
+        if used == SPACE_SIZE || i + 1 == text.len() {
+            let _ = System.call(CALL_WRITE, terminal, System.space(), used)
+            used = 0
+        }
+    }
+}
