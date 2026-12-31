@@ -77,13 +77,17 @@ fn start_nvme(device: Memory) needs { Cpu, Place } {
 
     // A controller can have several disks, which NVMe calls namespaces, numbered from 1.
     let buffer = controller_buffer(controller)
-    if !nvme_command(manage, DESCRIBE, 0, buffer, 1, 0, 0) { return }
-    let count = smaller(get32(buffer, 516), MOST_DISKS)
-    for unit: u64 in 1..count + 1 {
+    let units = shared_memory(PAGE_SIZE)
+    if units.size == 0 { return }
+    if !nvme_command(manage, DESCRIBE, 0, units, 2, 0, 0) { return } // 2: list the ones it has
+    for i: u64 in 0..PAGE_SIZE / 4 {
+        let unit = get32(units, i * 4)
+        if unit == 0 { break }
         if !nvme_command(manage, DESCRIBE, unit, buffer, 0, 0, 0) { continue }
         let format = get32(buffer, 128 + (get8(buffer, 26) & 15) * 4)
         add_disk(NVME, controller, unit, get64(buffer, 0), 1 << (format >> 16 & 31))
     }
+    return_memory(units)
 }
 
 /// Sends a command, and waits for the answer. The last three are what the command's own details

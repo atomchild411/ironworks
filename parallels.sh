@@ -1,7 +1,7 @@
 #!/bin/bash
 # Builds BloodOS and boots it in Parallels Desktop, with this terminal as its serial port.
 # Use `./parallels.sh connect` to reconnect to one that's already running.
-# Set CORES=1 (up to 8) to change how many CPU cores it has.
+# Set CORES=1 to change how many CPU cores it has. MEMORY=4 gives it 4 GB of memory, from then on.
 set -euo pipefail
 cd "$(dirname "$0")"
 NAME=${VM_NAME:-BloodOS}
@@ -77,6 +77,7 @@ fi
 is_stopped || prlctl stop "$NAME" --kill >/dev/null
 rm -f "$SERIAL"
 prlctl set "$NAME" --cpus "${CORES:-4}" >/dev/null
+[ -z "${MEMORY:-}" ] || prlctl set "$NAME" --memsize $((MEMORY * 1024)) >/dev/null
 
 # The disk is a plain one, so its one data file has the same layout as a disk image.
 rm -f build/disk.cdr

@@ -53,9 +53,9 @@ fn is_safe_to_write(disk: u64) -> bool needs { Cpu, Place } {
 
 fn read_command(line: Vec<u64>, from: u64) needs { Cpu, Place } {
     let at = from
-    let disk = next_number(line, mut at) ?? MOST_DISKS
+    let disk = next_number(line, mut at) ?? NO_DISK
     let sector = next_number(line, mut at) ?? 0xffffffffffffffff
-    if disk == MOST_DISKS || sector == 0xffffffffffffffff { print("Say which disk and which sector, like: read 0 100\n"); return }
+    if disk == NO_DISK || sector == 0xffffffffffffffff { print("Say which disk and which sector, like: read 0 100\n"); return }
     if !is_good_sector(disk, sector) { return }
     let memory = take_memory(PAGE_SIZE)
     if memory.size > 0 && read_disk(disk, sector, 1, memory) { show_sector(memory) } else { print("The disk couldn't read that.\n") }
@@ -89,9 +89,9 @@ fn show_sector(memory: Memory) needs { Cpu, Place } {
 
 fn write_command(line: Vec<u64>, from: u64) needs { Cpu, Place } {
     let at = from
-    let disk = next_number(line, mut at) ?? MOST_DISKS
+    let disk = next_number(line, mut at) ?? NO_DISK
     let sector = next_number(line, mut at) ?? 0xffffffffffffffff
-    if disk == MOST_DISKS || sector == 0xffffffffffffffff || at + 1 >= line.len() {
+    if disk == NO_DISK || sector == 0xffffffffffffffff || at + 1 >= line.len() {
         print("Say which disk, which sector and what to write, like: write 0 100 hello\n")
         return
     }
@@ -110,8 +110,8 @@ fn testing_disks() -> u64 needs { Place } { Place.disks().raw() + DISKS_TESTING 
 /// Fills the start of a disk with numbers and reads them back, from several threads at once.
 fn test_disk_command(line: Vec<u64>, from: u64) needs { Cpu, Place, DiskCommand } {
     let at = from
-    let disk = next_number(line, mut at) ?? MOST_DISKS
-    if disk == MOST_DISKS { print("Say which disk, like: testdisk 0\n"); return }
+    let disk = next_number(line, mut at) ?? NO_DISK
+    if disk == NO_DISK { print("Say which disk, like: testdisk 0\n"); return }
     if !is_good_sector(disk, 0) || !is_safe_to_write(disk) { return }
     let size = TEST_THREADS * TEST_BLOCKS * TEST_BLOCK_SIZE
     if disk_info(disk, DISK_SECTORS) * disk_info(disk, DISK_SECTOR_SIZE) < size { print("That disk is too small to test.\n"); return }

@@ -88,6 +88,14 @@ cpu_this_core:
     mrs     x0, tpidr_el1
     ret
 
+// What the hardware calls this core.
+.global cpu_core_id
+cpu_core_id:
+    mrs     x0, mpidr_el1
+    and     x0, x0, #0xffffffffff
+    and     x0, x0, #0xffffffff00ffffff
+    ret
+
 // The running thread's record is kept in sp_el0, a register the kernel has no other use for.
 .global cpu_this_thread, cpu_set_this_thread
 cpu_this_thread:
@@ -164,13 +172,15 @@ cpu_wait_for_interrupt:
     wfi                             // sleep until one arrives
     ret
 
-// cpu_clear_page_entry(entry, page): empties a page table entry, and makes every core forget what it
-// said about that page.
-.global cpu_clear_page_entry
-cpu_clear_page_entry:
+// cpu_set_page_entry(entry, page, value): changes a page table entry. The CPU requires emptying it and
+// making every core forget what it said about that page, before giving it a new value.
+.global cpu_set_page_entry
+cpu_set_page_entry:
     str     xzr, [x0]
     dsb     ishst
     tlbi    vaae1is, x1
+    dsb     ish
+    str     x2, [x0]
     dsb     ish
     isb
     ret
@@ -278,10 +288,11 @@ dprintf:
 
 .bss
 .balign 4096
-.global cpu_page_table, cpu_next_free, cpu_free_blocks, cpu_free_areas, cpu_heap_lock, cpu_console_lock, cpu_scheduler_lock, cpu_keys_lock
+.global cpu_page_table, cpu_memory_areas, cpu_stack_room, cpu_free_blocks, cpu_free_areas, cpu_heap_lock, cpu_console_lock, cpu_scheduler_lock, cpu_keys_lock
 .global cpu_first_core, cpu_first_thread
-cpu_page_table: .skip 4096 * 130    // 1 first-level table, 1 second-level, 128 third-level
-cpu_next_free:  .skip 8             // where the next heap block goes; 0 before the first
+cpu_page_table: .skip 4096 * 65     // 1 first-level table, 63 second-level, 1 third-level: see kernel/memory/mmu.blood
+cpu_memory_areas: .skip 64 * 24     // the machine's free memory: see kernel/memory/map.blood
+cpu_stack_room: .skip 16            // where the next stack goes: see take_for_stack in kernel/memory/heap.blood
 
 cpu_free_blocks: .skip 8 * 64       // for each block size, the first free block; 0 if none
 cpu_free_areas:  .skip 8            // the first area that munmap gave back; 0 if none
@@ -296,7 +307,7 @@ cpu_keys_lock:      .skip 64
 
 // The disks. kernel/hardware/disks/disks.blood says what's in it.
 .global cpu_disks, cpu_disks_lock
-cpu_disks:          .skip 64 + 8 * 64
+cpu_disks:          .skip 64
 cpu_disks_lock:     .skip 64
 
 // The disk with files. kernel/files/fat32.blood says what's in it.
@@ -315,8 +326,8 @@ mmu_settings:       .skip 64
                   .skip 4096
 cpu_emergency_stack:
 
-// Each core's own data, for up to 8 cores. kernel/hardware/cpu.blood says what's in it.
-cpu_first_core:     .skip 64 * 8
+// The first core's own data. kernel/hardware/cpu.blood says what's in it.
+cpu_first_core:     .skip 64
 
 // The first thread's record. kernel/threads/thread.blood says what's in it.
 cpu_first_thread:   .skip 80
@@ -337,6 +348,8 @@ cpu_machine:
     .quad 0, 0, 0                   // what the firmware says about the date
     .quad 0, 0, 0, 0                // the date isn't known
     .quad 1440 + ZONE_MINUTES       // the time zone, which run.sh fills in
+    .quad 0, 0, 0                   // no map of memory from firmware
+    .quad 0                         // no list of cores
 
 // The list of environment variables: empty.
 .balign 8

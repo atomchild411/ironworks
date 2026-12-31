@@ -9,6 +9,7 @@
 namespace bloodos
 
 const HEADER: u64 = 16
+const SIZE_BITS: u64 = 48 // the size asked for is this much of its first number, and the size number the rest
 const SMALLEST_BLOCK: u64 = 32
 const MMAP_ALIGNMENT: u64 = 65536
 const OUT_OF_MEMORY: i32 = 12
@@ -25,12 +26,36 @@ fn take(size: u64, alignment: u64) -> u64 needs { Cpu, Place } {
 
 /// `take`, for when the heap's lock is already held.
 fn take_locked(size: u64, alignment: u64) -> u64 needs { Cpu, Place } {
-    if alignment > RAM_END || size > RAM_END { return 0 }
-    let next = Cpu.load64(Place.next_free().raw())
-    if next == 0 { next = Place.stack_top().raw() } // the heap starts where the first stack ends
-    let start = (next + alignment - 1) / alignment * alignment
-    if start > RAM_END || size > RAM_END - start { return 0 }
-    Cpu.store64(Place.next_free().raw(), start + size)
+    if alignment > RAM_LIMIT || size > RAM_LIMIT { return 0 }
+    for i: u64 in 0..MOST_AREAS { // see map.blood
+        let area = area_at(i)
+        let end = Cpu.load64(area + A_END)
+        if end == 0 { return 0 }
+        let next = Cpu.load64(area + A_NEXT)
+        let start = (next + alignment - 1) / alignment * alignment
+        if start + size <= end {
+            Cpu.store64(area + A_NEXT, start + size)
+            return start
+        }
+    }
+    0
+}
+
+/// Memory for a stack, where `block_page` works. This can't be given back either.
+fn take_for_stack(size: u64) -> u64 needs { Cpu, Place } {
+    let room = Place.stack_room().raw() // where the next one goes, then where the room for them ends
+    let saved = Cpu.lock(Place.heap_lock().raw())
+    let start = Cpu.load64(room)
+    if start + size > Cpu.load64(room + 8) {
+        let table = take_locked(TABLE_SIZE, TABLE_SIZE)
+        start = if table == 0 { 0 } else { take_locked(BLOCK_SIZE, BLOCK_SIZE) }
+        if start != 0 {
+            split_block(start, table)
+            Cpu.store64(room + 8, start + BLOCK_SIZE)
+        }
+    }
+    if start != 0 { Cpu.store64(room, (start + size + PAGE_SIZE - 1) / PAGE_SIZE * PAGE_SIZE) }
+    Cpu.unlock(Place.heap_lock().raw(), saved)
     start
 }
 
@@ -41,7 +66,7 @@ fn block_size(number: u64) -> u64 {
 }
 
 fn allocate(size: u64, alignment: u64) -> u64 needs { Cpu, Place } {
-    if size > RAM_END || alignment > RAM_END { return 0 }
+    if size > RAM_LIMIT || alignment > RAM_LIMIT { return 0 }
     let align = if alignment < HEADER { HEADER } else { alignment }
     let needed = if align == HEADER { size + HEADER } else { size + HEADER + align }
     let number: u64 = 0
@@ -59,14 +84,14 @@ fn allocate(size: u64, alignment: u64) -> u64 needs { Cpu, Place } {
     if block == 0 { return 0 }
 
     let memory = (block + HEADER + align - 1) / align * align
-    Cpu.store64(memory - 16, size | (number << 32))
+    Cpu.store64(memory - 16, size | (number << SIZE_BITS))
     Cpu.store64(memory - 8, block)
     memory
 }
 
 fn release(memory: u64) needs { Cpu, Place } {
     if memory == 0 { return }
-    let number = Cpu.load64(memory - 16) >> 32
+    let number = Cpu.load64(memory - 16) >> SIZE_BITS
     let block = Cpu.load64(memory - 8)
     let list = Place.free_blocks().raw() + number * 8
     let saved = Cpu.lock(Place.heap_lock().raw())
@@ -93,7 +118,7 @@ pub fn calloc(count: u64, size: u64) -> u64 needs { Cpu, Place } {
 pub fn realloc(old: u64, size: u64) -> u64 needs { Cpu, Place } {
     let memory = allocate(size, HEADER)
     if old != 0 && memory != 0 {
-        let old_size = Cpu.load64(old - 16) & 0xffffffff
+        let old_size = Cpu.load64(old - 16) % (1 << SIZE_BITS)
         let _ = Cpu.copy(memory, old, if old_size < size { old_size } else { size })
         release(old)
     }
@@ -114,18 +139,17 @@ pub fn posix_memalign(result: u64, alignment: u64, size: u64) -> i32 needs { Cpu
 /// next one, then its size.
 const AREA_SIZE: u64 = 8
 
-/// The memory must be all zeros, even if it was used before.
+/// The memory must be all zeros, even if it was used before, by us or by the firmware.
 @c_fn("k_mmap", signal_safe: true)
 pub fn mmap(_address: u64, wanted: u64) -> u64 needs { Cpu, Place } {
-    if wanted > RAM_END { return BIGGEST } // C's mmap reports failure as -1
+    if wanted > RAM_LIMIT { return BIGGEST } // C's mmap reports failure as -1
     let size = (wanted + PAGE_SIZE - 1) / PAGE_SIZE * PAGE_SIZE
     let saved = Cpu.lock(Place.heap_lock().raw())
     let start = take_area(size)
-    let used_before = start != 0
-    if !used_before { start = take_locked(size, MMAP_ALIGNMENT) }
+    if start == 0 { start = take_locked(size, MMAP_ALIGNMENT) }
     Cpu.unlock(Place.heap_lock().raw(), saved)
     if start == 0 { return BIGGEST }
-    if used_before { let _ = Cpu.fill(start, 0, size) }
+    let _ = Cpu.fill(start, 0, size)
     start
 }
 

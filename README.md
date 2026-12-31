@@ -5,7 +5,10 @@ A tiny kernel in Blood and assembly, with no C, that boots on a 64-bit ARM virtu
     ./run.sh            # in QEMU, in this terminal
     ./run.sh window     # in QEMU, in a window with a keyboard, mouse and disks
     ./parallels.sh      # in Parallels Desktop
-    CORES=1 ./run.sh    # 1 to 8 CPU cores; the default is 4 (works for both)
+    CORES=8 MEMORY=4 ./parallels.sh    # with 8 CPU cores and 4 GB of memory (works for all three)
+
+BloodOS uses as many cores, disks and gigabytes as it finds. Plain `./run.sh` has at most 8 cores, because QEMU's older
+interrupt controller does. In Parallels the machine keeps its amount of memory until you set another.
 
 It starts a command prompt, here and in the first window on its screen: see Windows. Type `help` for
 the commands, `demo` for a tour, and `off` or Ctrl-C to quit. Backspace works, Ctrl-U clears the line, and the up arrow brings back the last command.
@@ -66,6 +69,7 @@ the commands, `demo` for a tour, and `off` or Ctrl-C to quit. Backspace works, C
 | **`kernel/memory/`** | **Memory** |
 | `heap.blood` | Hands out memory and takes it back |
 | `checked.blood` | Memory that knows its size, so mistakes can't reach outside it |
+| `map.blood` | Finds out how much memory there is, and which parts are free |
 | `mmu.blood` | Turns on virtual memory and caches, and blocks off single pages |
 | **`kernel/runtime/`** | **What Blood itself needs to run** |
 | `runtime.blood` | Functions the runtime provides |
@@ -259,11 +263,12 @@ build stops if a new one isn't listed.
 - BloodOS has no source of real randomness, so someone on the same network could forge answers to it.
 - The network is checked 100 times a second, so answers can take up to 10 ms longer than they should.
 - Only one program can draw in 3D at a time.
-- Files can be up to 32 MB, and all get the same date, because BloodOS doesn't know what day it is.
+- Files can be up to 32 MB.
 - No way to stop most commands early. Closing a window hides it at once, but its command carries on until it's done.
 - Terminals don't keep text that scrolls off the top, and there's no copy and paste.
 - If the whole machine stops because of a CPU fault, only the serial port says why.
 - Only tested in QEMU's `virt` machine and in Parallels Desktop 27 on Apple Silicon, not on a real board.
 - USB works only when started through UEFI, so not with plain `./run.sh`, and not for devices behind a hub. Keyboards are treated as US ones.
-- It uses at most 256 MB of memory, however much the machine has.
+- It uses at most 63 GB of memory, one network card and one screen of up to 2560 by 1600, and there can be six terminals.
+- It doesn't look for devices behind PCI bridges, which real computers have.
 - Blood doesn't support bare metal, so a new Blood version may need new stand-ins in `kernel/runtime/system.blood`.

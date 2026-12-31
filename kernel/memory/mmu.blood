@@ -3,16 +3,16 @@
 /// Every address still means the same physical address. There are two points to this. It tells the
 /// CPU which addresses are normal memory: until then it treats all of them like hardware registers,
 /// where unaligned reads and writes fail, and compiled Blood code relies on those. And it lets us
-/// block off single pages of 4 KiB, so that using one by mistake stops the kernel at once.
+/// block off single pages of 4 KiB, so that using one by mistake stops the kernel at once. Only the
+/// places where stacks go are split into pages; the rest is in blocks of 2 MiB, which are quicker.
 ///
 /// The page tables have three levels. An entry in the first covers 1 GiB, in the second 2 MiB, and
 /// in the third one page. An entry either describes memory or points to a table one level down.
 namespace bloodos
 
-const RAM_START: u64 = 0x40000000
-const RAM_END: u64 = 0x50000000 // 256 MiB
 const PAGE_SIZE: u64 = 4096
 const TABLE_SIZE: u64 = 4096 // 512 entries of 8 bytes
+const BLOCK_SIZE: u64 = 0x200000 // 2 MiB: what an entry in the second level covers
 
 const ENTRY_VALID: u64 = 1
 const ENTRY_TABLE_OR_PAGE: u64 = 2 // points to a table or, in the third level, is a page
@@ -37,28 +37,55 @@ pub fn mmu_on() needs { Cpu, Place } {
     Cpu.start_mmu(Place.page_table().raw(), MEMORY_TYPES, ADDRESS_BITS_39 | TABLE_CACHED | TABLE_SHARED | NO_UPPER_ADDRESSES | PHYSICAL_BITS_40)
 }
 
+const POINTS_TO: u64 = ENTRY_VALID | ENTRY_TABLE_OR_PAGE
+const RAM_BLOCK: u64 = ENTRY_VALID | ENTRY_NORMAL_MEMORY | ENTRY_SHARED | ENTRY_ACCESSED
+const RAM_PAGE: u64 = RAM_BLOCK | ENTRY_TABLE_OR_PAGE
+const ENTRY_ADDRESS: u64 = 0xfffffff000 // the part of an entry that's an address
+
+/// The tables are in a row: the first level, a second-level one for each GiB from RAM_START to
+/// RAM_LIMIT, and a third-level one for the block that the first stack ends in.
 fn build_page_tables() needs { Cpu, Place } {
     let first = Place.page_table().raw()
-    let second = first + TABLE_SIZE
-    let third = second + TABLE_SIZE // enough of these for all of RAM, one after another
-    let points_to = ENTRY_VALID | ENTRY_TABLE_OR_PAGE
-    let ram_page = ENTRY_VALID | ENTRY_TABLE_OR_PAGE | ENTRY_NORMAL_MEMORY | ENTRY_SHARED | ENTRY_ACCESSED
+    Cpu.store64(first, ENTRY_VALID | ENTRY_ACCESSED) // 0 to 1 GiB: devices
+    find_memory()
+    let screen = machine(SCREEN) // the firmware may have put it in memory of its own
+    if screen != 0 { map_memory(screen, screen + machine(SCREEN_LINE) * machine(SCREEN_HEIGHT)) }
 
-    // 0 to 1 GiB: devices. 1 to 2 GiB: RAM, in pages where the kernel is. Beyond that, up to 8 GiB,
-    // may be more RAM, where UEFI firmware leaves its tables.
-    let ram_block = ENTRY_VALID | ENTRY_NORMAL_MEMORY | ENTRY_SHARED | ENTRY_ACCESSED
-    for i: u64 in 2..8 { Cpu.store64(first + i * 8, i << 30 | ram_block) }
-    for i: u64 in 128..512 { Cpu.store64(second + i * 8, (RAM_START + i * 0x200000) | ram_block) }
-    Cpu.store64(first, ENTRY_VALID | ENTRY_ACCESSED)
-    Cpu.store64(first + 8, second | points_to)
-
-    let pages = (RAM_END - RAM_START) / PAGE_SIZE
-    for i: u64 in 0..pages / 512 { Cpu.store64(second + i * 8, (third + i * TABLE_SIZE) | points_to) }
-    for i: u64 in 0..pages { Cpu.store64(third + i * 8, (RAM_START + i * PAGE_SIZE) | ram_page) }
+    let block = Place.stack_end().raw() / BLOCK_SIZE * BLOCK_SIZE
+    let pages = first + (RAM_LIMIT / 0x40000000) * TABLE_SIZE
+    fill_with_pages(pages, block)
+    Cpu.store64(block_entry(block), pages | POINTS_TO)
 }
 
-/// Makes any use of the page at `address` a CPU fault, on every core.
+/// Makes these addresses usable as memory, rounded out to whole blocks.
+fn map_memory(start: u64, end: u64) needs { Cpu, Place } {
+    let first = Place.page_table().raw()
+    let at = if start < RAM_START { RAM_START } else { start / BLOCK_SIZE * BLOCK_SIZE }
+    while at < end && at < RAM_LIMIT {
+        Cpu.store64(first + (at >> 30) * 8, (first + (at >> 30) * TABLE_SIZE) | POINTS_TO)
+        Cpu.store64(block_entry(at), at | RAM_BLOCK)
+        at += BLOCK_SIZE
+    }
+}
+
+/// Where the second-level entry for an address is.
+fn block_entry(address: u64) -> u64 needs { Place } {
+    Place.page_table().raw() + (address >> 30) * TABLE_SIZE + (address >> 21) % 512 * 8
+}
+
+fn fill_with_pages(table: u64, block: u64) needs { Cpu } {
+    for i: u64 in 0..512 { Cpu.store64(table + i * 8, (block + i * PAGE_SIZE) | RAM_PAGE) }
+}
+
+/// Splits a block into pages, so that `block_page` works there. Nothing may be using the block: for
+/// a moment it isn't there. `table` is a page for the new table.
+fn split_block(block: u64, table: u64) needs { Cpu, Place } {
+    fill_with_pages(table, block)
+    Cpu.set_page_entry(block_entry(block), block / PAGE_SIZE, table | POINTS_TO)
+}
+
+/// Makes any use of the page at `address` a CPU fault, on every core. Its block must be split.
 fn block_page(address: u64) needs { Cpu, Place } {
-    let third = Place.page_table().raw() + 2 * TABLE_SIZE
-    Cpu.clear_page_entry(third + (address - RAM_START) / PAGE_SIZE * 8, address / PAGE_SIZE)
+    let table = Cpu.load64(block_entry(address)) & ENTRY_ADDRESS
+    Cpu.set_page_entry(table + (address / PAGE_SIZE) % 512 * 8, address / PAGE_SIZE, 0)
 }

@@ -24,15 +24,17 @@ fn start_scheduler() needs { Cpu, Place } {
     Cpu.store64(first + THREAD_STACK_END, Place.stack_end().raw())
     block_page(Place.stack_end().raw())
 
-    give_idle_thread(Place.first_core().raw())
+    let _ = give_idle_thread(Place.first_core().raw())
 }
 
 /// Each core needs an idle thread of its own. It isn't in the ring, but knows where that is.
-fn give_idle_thread(core: u64) needs { Cpu, Place } {
+fn give_idle_thread(core: u64) -> bool needs { Cpu, Place } {
     let idle = new_thread_memory()
+    if idle == 0 { return false }
     prepare_thread(idle, Place.idle().raw(), 0, 0)
     Cpu.store64(idle + THREAD_NEXT, Place.first_thread().raw())
     Cpu.store64(core + CORE_IDLE_THREAD, idle)
+    true
 }
 
 @c_fn("k_idle", signal_safe: true)

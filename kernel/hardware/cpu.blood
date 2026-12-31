@@ -17,6 +17,7 @@ extern service Cpu {
     fn finish_writes() = "cpu_finish_writes"
     fn start_mmu(table: u64, memory_types: u64, settings: u64) = "cpu_start_mmu"
     fn this_core() -> u64 = "cpu_this_core"
+    fn core_id() -> u64 = "cpu_core_id"
     fn this_thread() -> u64 = "cpu_this_thread"
     fn set_this_thread(thread: u64) = "cpu_set_this_thread"
     fn request(request: u64, value: u64) = "cpu_request"
@@ -29,7 +30,7 @@ extern service Cpu {
     fn set_alarm(time: u64) = "cpu_set_alarm"
     fn allow_interrupts() = "cpu_allow_interrupts"
     fn wait_for_interrupt() = "cpu_wait_for_interrupt"
-    fn clear_page_entry(entry: u64, page: u64) = "cpu_clear_page_entry"
+    fn set_page_entry(entry: u64, page: u64, value: u64) = "cpu_set_page_entry"
     fn firmware(request: u64, a: u64, b: u64, c: u64) -> u64 = "cpu_firmware"
     fn start_interrupt_registers() = "cpu_start_interrupt_registers"
     fn take_interrupt() -> u64 = "cpu_take_interrupt"
@@ -52,7 +53,9 @@ extern service Place {
     @c_symbol("__init_start") fn init_start() -> std.ffi.CFn<u64>
     @c_symbol("__init_end") fn init_end() -> std.ffi.CFn<u64>
     @c_symbol("cpu_page_table") fn page_table() -> std.ffi.CFn<u64>
-    @c_symbol("cpu_next_free") fn next_free() -> std.ffi.CFn<u64>
+    @c_symbol("cpu_memory_areas") fn memory_areas() -> std.ffi.CFn<u64>
+    @c_symbol("cpu_stack_room") fn stack_room() -> std.ffi.CFn<u64>
+    @c_symbol("__kernel_start") fn kernel_start() -> std.ffi.CFn<u64>
     @c_symbol("cpu_free_blocks") fn free_blocks() -> std.ffi.CFn<u64>
     @c_symbol("cpu_free_areas") fn free_areas() -> std.ffi.CFn<u64>
     @c_symbol("cpu_keys_lock") fn keys_lock() -> std.ffi.CFn<u64>
@@ -86,7 +89,7 @@ extern service Place {
 const CORE_NUMBER: u64 = 0 // from 0
 const CORE_NEXT_TICK: u64 = 8 // when its next timer interrupt is due
 const CORE_IDLE_THREAD: u64 = 16 // what to run when no other thread can; boot/start.S uses this too
-const CORE_BLOCK_SIZE: u64 = 64
+const CORE_BLOCK_SIZE: u64 = 64 // boot/cpu.S has the first core's
 
 /// Only for code that can't be moved to another core halfway: with interrupts blocked, or before the
 /// scheduler runs.

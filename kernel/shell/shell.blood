@@ -349,12 +349,12 @@ fn show_devices() needs { Cpu, Place } {
 }
 
 fn show_memory() needs { Cpu, Place } {
-    let used = Cpu.load64(Place.next_free().raw()) - RAM_START
+    let touched = memory_touched()
     let saved = begin_print()
     put_text("  ")
-    put_decimal(used / 1024)
+    put_decimal(touched / 1024)
     put_text(" KiB in use or kept for reuse, ")
-    put_decimal((RAM_END - RAM_START - used) / 1024)
+    put_decimal((memory_size() - touched) / 1024)
     put_text(" KiB never touched\n")
     end_print(saved)
 }

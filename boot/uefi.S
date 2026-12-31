@@ -18,8 +18,7 @@
 #define EXIT_BOOT_SERVICES   232
 #define LOCATE_PROTOCOL      320
 
-#define KERNEL_ADDRESS       0x40080000
-#define RAM_END              0x50000000
+#define KERNEL_ADDRESS       0x40200000
 #define MEMORY_MAP_SIZE      0x10000
 
 .text
@@ -109,33 +108,6 @@ efi_main:                           // x0: this program's handle, x1: the system
     blr     x8
     cbnz    x0, no_room
 
-    // The kernel uses everything up to RAM_END, so check the firmware isn't keeping any of it.
-    // Kinds 1 to 4 and 7 are free once it lets go.
-    adrp    x0, memory_map
-    add     x0, x0, :lo12:memory_map
-    ldr     x1, [sp]
-    add     x1, x0, x1              // the end of the map
-    ldr     x2, [sp, #16]
-    ldr     x9, =KERNEL_ADDRESS
-    ldr     x10, =RAM_END
-5:  cmp     x0, x1
-    b.hs    6f
-    ldr     w3, [x0]                // its kind
-    ldr     x4, [x0, #8]            // where it starts
-    ldr     x5, [x0, #24]           // its size in pages
-    add     x5, x4, x5, lsl #12
-    add     x0, x0, x2
-    cmp     x4, x10
-    b.hs    5b
-    cmp     x5, x9
-    b.ls    5b
-    mov     w6, #0x9e               // bits 1 to 4 and 7
-    lsr     w6, w6, w3
-    cmp     w3, #8
-    b.hs    no_room
-    tbz     w6, #0, no_room
-    b       5b
-6:
     mov     x0, x19
     ldr     x1, [sp, #8]
     ldr     x8, [x21, #EXIT_BOOT_SERVICES]
@@ -148,6 +120,12 @@ efi_main:                           // x0: this program's handle, x1: the system
     // The machine is ours. Copy the kernel into place, and make sure it has reached memory itself,
     // not just this core's cache, because instructions are fetched separately.
 7:  msr     daifset, #15
+    adrp    x0, memory_map
+    add     x0, x0, :lo12:memory_map
+    ldr     x1, [sp]                // its size
+    ldr     x2, [sp, #16]           // the size of each entry
+    stp     x0, x1, [x22, #64]
+    str     x2, [x22, #80]
     ldr     x0, =KERNEL_ADDRESS
     mov     x1, x23
     adrp    x2, kernel_end
@@ -187,7 +165,7 @@ no_room_text:   .short 'B','l','o','o','d','O','S',':',' ','t','h','e',' ','m','
 
 // What the kernel is told: see kernel/hardware/machine.blood.
 .balign 8
-boot_info:      .skip 64
+boot_info:      .skip 88
 
 .balign 4096
 kernel:         .incbin "bloodos.bin"

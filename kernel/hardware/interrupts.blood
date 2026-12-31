@@ -24,6 +24,7 @@ const CPU_SIDE_DONE: u64 = 0x10 // writing it back here says we've handled it
 
 // In a core's own collector, for version 3.
 const CORE_COLLECTOR_SIZE: u64 = 0x20000
+const CORE_COLLECTOR_ABOUT: u64 = 8 // bit 1: it's twice that size. Bit 4: it's the last. The top half: whose it is.
 const CORE_COLLECTOR_WAKE: u64 = 0x14
 const CORE_COLLECTOR_INTERRUPTS: u64 = 0x10000 // from here on it's laid out like the main one
 
@@ -36,11 +37,24 @@ fn start_interrupts() needs { Cpu, Place } {
     Cpu.store32(machine(COLLECTOR) + COLLECTOR_ON, if machine(COLLECTOR_VERSION) == 2 { 1 } else { 0x13 })
 }
 
+/// Version 3: this core's own collector. They're in a row, not always in the order of our numbers.
+fn find_core_collector() -> u64 needs { Cpu, Place } {
+    let id = Cpu.core_id()
+    let short_id = id & 0xffffff | id >> 32 << 24
+    let at = machine(CORE_COLLECTORS)
+    while true {
+        let about = Cpu.load64(at + CORE_COLLECTOR_ABOUT)
+        if about >> 32 == short_id || about & 16 != 0 { return at }
+        at += if about & 2 != 0 { 2 * CORE_COLLECTOR_SIZE } else { CORE_COLLECTOR_SIZE }
+    }
+    at
+}
+
 /// Setup that each core does for itself.
 fn start_core_interrupts() needs { Cpu, Place } {
     let collector = machine(COLLECTOR)
     if machine(COLLECTOR_VERSION) != 2 {
-        collector = machine(CORE_COLLECTORS) + this_core_number() * CORE_COLLECTOR_SIZE
+        collector = find_core_collector()
         Cpu.store32(collector + CORE_COLLECTOR_WAKE, 0)
         while Cpu.load32(collector + CORE_COLLECTOR_WAKE) & 4 != 0 {} // it's still asleep
         collector += CORE_COLLECTOR_INTERRUPTS

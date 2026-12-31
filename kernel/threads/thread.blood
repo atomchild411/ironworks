@@ -57,7 +57,7 @@ fn thread_locals_size() -> u64 needs { Place } {
 /// then its record. It is kept for later threads, never given back to the heap.
 /// Returns the record's address, or 0 if there is no room.
 fn new_thread_memory() -> u64 needs { Cpu, Place } {
-    let block = take(STACK_SIZE + thread_locals_size() + THREAD_RECORD_SIZE, PAGE_SIZE)
+    let block = take_for_stack(STACK_SIZE + thread_locals_size() + THREAD_RECORD_SIZE)
     if block == 0 { return 0 }
     let thread = block + STACK_SIZE + thread_locals_size()
     let _ = Cpu.fill(thread, 0, THREAD_RECORD_SIZE)

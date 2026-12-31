@@ -1,0 +1,154 @@
+/// Finds out how much memory the machine has and which parts of it are free.
+///
+/// UEFI firmware gives us a map of all of it: see boot/uefi.S. QEMU, when it starts the kernel
+/// directly, leaves a description of the machine at the start of memory instead, called a device tree.
+///
+/// This runs before the caches are on, so it reads small numbers one byte at a time.
+namespace bloodos
+
+const RAM_START: u64 = 0x40000000 // addresses below this are devices
+const RAM_LIMIT: u64 = 0x1000000000 // 64 GiB, which boot/cpu.S has page tables for. Memory past this isn't used.
+const RAM_IF_UNKNOWN: u64 = 0x10000000 // 256 MiB
+
+// The kernel's list of free areas. Each has where it starts, how far the heap has got, and where it ends.
+const MOST_AREAS: u64 = 64 // boot/cpu.S has space for them. Any others aren't used.
+const A_START: u64 = 0
+const A_NEXT: u64 = 8
+const A_END: u64 = 16 // 0 in the unused part of the list
+const A_SIZE: u64 = 24
+
+// Kinds of memory in the firmware's map.
+const KIND_FREE: u64 = 7
+const KIND_DEVICE: u64 = 11
+const KIND_DEVICE_PORTS: u64 = 12
+
+fn area_at(i: u64) -> u64 needs { Place } { Place.memory_areas().raw() + i * A_SIZE }
+
+/// Fills in the list of free areas, and gives everything that is memory a place in the page tables.
+fn find_memory() needs { Cpu, Place } {
+    let entry = machine(MEMORY_MAP)
+    if entry == 0 {
+        if !read_device_tree() { add_memory(RAM_START, RAM_IF_UNKNOWN) }
+        return
+    }
+    let end = entry + machine(MEMORY_MAP_SIZE)
+    while entry < end {
+        let kind = Cpu.load32(entry)
+        let start = Cpu.load64(entry + 8)
+        let size = Cpu.load64(entry + 24) * PAGE_SIZE
+        if kind != KIND_DEVICE && kind != KIND_DEVICE_PORTS { map_memory(start, start + size) }
+        // Kinds 1 to 4 belonged to the firmware's startup code, and to boot/uefi.S, which have finished.
+        if kind == KIND_FREE || (kind >= 1 && kind <= 4) { add_free_memory(start, start + size) }
+        entry += machine(MEMORY_MAP_ENTRY)
+    }
+}
+
+/// Memory that's all free, apart from the kernel and what comes before it.
+fn add_memory(start: u64, size: u64) needs { Cpu, Place } {
+    map_memory(start, start + size)
+    add_free_memory(if start == RAM_START { Place.stack_top().raw() } else { start }, start + size)
+}
+
+/// Puts these addresses in the list, except for any that the kernel itself is in.
+fn add_free_memory(from: u64, to: u64) needs { Cpu, Place } {
+    let start = if from < RAM_START { RAM_START } else { from }
+    let end = if to > RAM_LIMIT { RAM_LIMIT } else { to }
+    let kernel = Place.kernel_start().raw()
+    let kernel_end = Place.stack_top().raw()
+    if start < kernel_end && end > kernel {
+        if start < kernel { add_memory_area(start, kernel) }
+        if end > kernel_end { add_memory_area(kernel_end, end) }
+    } else if start < end {
+        add_memory_area(start, end)
+    }
+}
+
+fn add_memory_area(start: u64, end: u64) needs { Cpu, Place } {
+    let i: u64 = 0
+    while i < MOST_AREAS {
+        let area = area_at(i)
+        let area_end = Cpu.load64(area + A_END)
+        if area_end == start { // it carries on from this one
+            Cpu.store64(area + A_END, end)
+            return
+        }
+        if area_end == 0 {
+            Cpu.store64(area + A_START, start)
+            Cpu.store64(area + A_NEXT, start)
+            Cpu.store64(area + A_END, end)
+            return
+        }
+        i += 1
+    }
+}
+
+/// Bytes of memory that BloodOS can use, with the kernel itself.
+fn memory_size() -> u64 needs { Cpu, Place } {
+    let size = Place.stack_top().raw() - Place.kernel_start().raw()
+    for i: u64 in 0..MOST_AREAS { size += Cpu.load64(area_at(i) + A_END) - Cpu.load64(area_at(i) + A_START) }
+    size
+}
+
+/// How much of that has ever been handed out.
+fn memory_touched() -> u64 needs { Cpu, Place } {
+    let size = Place.stack_top().raw() - Place.kernel_start().raw()
+    for i: u64 in 0..MOST_AREAS { size += Cpu.load64(area_at(i) + A_NEXT) - Cpu.load64(area_at(i) + A_START) }
+    size
+}
+
+// ---- The device tree ----
+//
+// A list of 4-byte words. A node starts with TREE_NODE and its name, holds properties and other
+// nodes, and ends with TREE_NODE_END. A property has its size, where its name is, then its value.
+// Numbers are big-endian, and everything is padded to 4 bytes.
+
+const TREE_MARK: u64 = 0xd00dfeed
+const TREE_NODE: u64 = 1
+const TREE_NODE_END: u64 = 2
+const TREE_PROPERTY: u64 = 3
+const TREE_NOTHING: u64 = 4
+
+fn load_big(address: u64, size: u64) -> u64 needs { Cpu } {
+    let n: u64 = 0
+    for i: u64 in 0..size { n = n << 8 | Cpu.load8(address + i) }
+    n
+}
+
+/// Adds the memory that the device tree lists. Returns false if it doesn't list any, or isn't there.
+fn read_device_tree() -> bool needs { Cpu, Place } {
+    if load_big(RAM_START, 4) != TREE_MARK { return false }
+    let tree_end = RAM_START + load_big(RAM_START + 4, 4)
+    let at = RAM_START + load_big(RAM_START + 8, 4)
+    let names = RAM_START + load_big(RAM_START + 12, 4)
+    let depth: u64 = 0
+    let is_memory = false
+    let found = false
+    while at + 12 <= tree_end {
+        let word = load_big(at, 4)
+        at += 4
+        if word == TREE_NODE {
+            depth += 1
+            is_memory = depth == 2 && load_big(at, 7) == 0x6d656d6f727940 // "memory@"
+            while Cpu.load8(at) != 0 && at < tree_end { at += 1 }
+            at = (at + 4) / 4 * 4
+        } else if word == TREE_NODE_END {
+            if depth <= 1 { return found }
+            depth -= 1
+            is_memory = false
+        } else if word == TREE_PROPERTY {
+            let size = load_big(at, 4)
+            let name = names + load_big(at + 4, 4)
+            at += 8
+            if is_memory && load_big(name, 4) == 0x72656700 { // "reg": starts and sizes, 8 bytes each on this machine
+                for i: u64 in 0..size / 16 {
+                    add_memory(load_big(at + i * 16, 8), load_big(at + i * 16 + 8, 8))
+                    found = true
+                }
+            }
+            at += (size + 3) / 4 * 4
+        } else if word != TREE_NOTHING {
+            return found
+        }
+    }
+    found
+}

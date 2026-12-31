@@ -4,7 +4,7 @@
 #   ./run.sh build    to build only
 #   ./run.sh debug    to build with debug info and wait for a debugger on port 12399
 # See parallels.sh for running it in Parallels.
-# Set CORES=1 (up to 8) to change how many CPU cores it has.
+# Set CORES=1 (up to 8, or more with `window`) to change how many CPU cores it has, and MEMORY=4 (up to 63) for gigabytes of memory.
 # Set BLOOD=/path/to/blood or LLVM_BIN=/path/to/llvm/bin to override the tools.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -56,8 +56,8 @@ if [ $MODE = window ]; then
   # Two disks to use, which keep what's on them. BloodOS itself starts from a third, made from build/disk.
   mkdir -p disks
   for d in blk scsi; do [ -f disks/$d.img ] || dd if=/dev/zero of=disks/$d.img bs=1 count=0 seek=64m 2>/dev/null; done
-  # highmem=off puts every device where BloodOS can reach it.
-  exec "$QEMU" -M virt,gic-version=3,highmem=off -cpu max -smp ${CORES:-4} -m 512M -bios "$FIRMWARE" -no-reboot \
+  # The highmem settings put every device where BloodOS can reach it.
+  exec "$QEMU" -M virt,gic-version=3,highmem-ecam=off,highmem-mmio=off -cpu max -smp ${CORES:-4} -m ${MEMORY:-0.5}G -bios "$FIRMWARE" -no-reboot \
     -monitor none -serial stdio -netdev ${NETDEV:-user},id=net -device virtio-net-pci,netdev=net -device virtio-gpu-pci -device qemu-xhci -device usb-kbd -device usb-tablet \
     -drive if=none,id=boot,format=raw,file=fat:rw:$OUT/disk -device virtio-blk-pci,drive=boot,bootindex=0 \
     -drive if=none,id=blk,format=raw,file=disks/blk.img -device virtio-blk-pci,drive=blk \
@@ -69,4 +69,4 @@ if [ $MODE = debug ]; then
   EXTRA=(-S -gdb tcp:127.0.0.1:12399)
   (sleep 1; echo "waiting for the debugger on port 12399") &
 fi
-exec "$QEMU" -M virt -cpu max -smp ${CORES:-4} -m 256M -nographic -no-reboot -monitor none -serial stdio -kernel $OUT/bloodos.elf ${EXTRA[@]+"${EXTRA[@]}"}
+exec "$QEMU" -M virt -cpu max -smp ${CORES:-4} -m ${MEMORY:-0.25}G -nographic -no-reboot -monitor none -serial stdio -kernel $OUT/bloodos.elf ${EXTRA[@]+"${EXTRA[@]}"}

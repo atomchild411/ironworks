@@ -1,7 +1,7 @@
 /// Starts the machine's other CPU cores. At power-on only the first one runs.
 namespace bloodos
 
-const MOST_CORES: u64 = 8 // the most this interrupt controller supports; boot/cpu.S has space for them
+const MOST_WITH_VERSION_2: u64 = 8 // the most that version 2 of the interrupt controller supports
 
 // Standard ARM requests to the machine's firmware (PSCI).
 const FIRMWARE_CORE_STATE: u64 = 0xc4000004
@@ -11,15 +11,34 @@ const CORE_IS_OFF: u64 = 1
 /// Starts every other core, and returns how many cores there are in all.
 fn start_cores() -> u64 needs { Cpu, Place } {
     let count: u64 = 1
-    while count < MOST_CORES && Cpu.firmware(FIRMWARE_CORE_STATE, count, 0, 0) == CORE_IS_OFF {
-        let core = Place.first_core().raw() + count * CORE_BLOCK_SIZE
-        Cpu.store64(core + CORE_NUMBER, count)
-        give_idle_thread(core)
-        // The core starts at core_start in boot/start.S, with the address of its block.
-        if Cpu.firmware(FIRMWARE_START_CORE, count, Place.core_start().raw(), core) != 0 { break }
-        count += 1
+    let table = machine(CORE_LIST)
+    if table == 0 { // no firmware, so this is QEMU, which numbers them from 0
+        while count < MOST_WITH_VERSION_2 && start_core(count, count) { count += 1 }
+        return count
+    }
+    let at = table + 44
+    let end = table + load_parts(table + 4, 4)
+    while at < end && Cpu.load8(at + 1) != 0 {
+        if Cpu.load8(at) == ACPI_CORE && load_parts(at + 12, 4) & 1 == 1 { // 1: it can be used
+            let id = load_parts(at + 68, 8)
+            let has_room = machine(COLLECTOR_VERSION) != 2 || count < MOST_WITH_VERSION_2
+            if id != Cpu.core_id() && has_room && start_core(id, count) { count += 1 }
+        }
+        at += Cpu.load8(at + 1)
     }
     count
+}
+
+/// `id` is what the hardware calls it, and `number` is what we do. Returns whether it started.
+fn start_core(id: u64, number: u64) -> bool needs { Cpu, Place } {
+    if Cpu.firmware(FIRMWARE_CORE_STATE, id, 0, 0) != CORE_IS_OFF { return false }
+    let core = take(CORE_BLOCK_SIZE, CORE_BLOCK_SIZE)
+    if core == 0 { return false }
+    let _ = Cpu.fill(core, 0, CORE_BLOCK_SIZE)
+    Cpu.store64(core + CORE_NUMBER, number)
+    if !give_idle_thread(core) { return false }
+    // The core starts at core_start in boot/start.S, with the address of its block.
+    Cpu.firmware(FIRMWARE_START_CORE, id, Place.core_start().raw(), core) == 0
 }
 
 /// The first Blood code that each of the other cores runs, once its memory is set up. It carries on as that core's idle

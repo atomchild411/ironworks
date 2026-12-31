@@ -29,6 +29,7 @@ as before.
 | `boot/cpu.S` | The helpers that everything below goes through, and controlling the CPU |
 | `kernel/memory/checked.blood` | **The checks themselves.** Every read and write here goes through `place_in` |
 | `kernel/memory/heap.blood` | Keeps its notes in the memory it hands out |
+| `kernel/memory/map.blood` | Reads the machine's description of its memory, and keeps the list of free areas |
 | `kernel/memory/mmu.blood` | Fills in the CPU's page tables |
 | `kernel/hardware/cpu.blood` | Says what the assembly helpers are |
 | `kernel/hardware/cores.blood` | Wakes the other cores |

@@ -2,7 +2,8 @@
 ENTRY(_start)
 
 SECTIONS {
-  . = 0x40080000;
+  . = 0x40200000; /* below this, QEMU leaves its description of the machine */
+  __kernel_start = .;
 
   /* Code, with the startup code first */
   .text : { KEEP(*(.text.boot)) *(.text .text.*) }

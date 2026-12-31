@@ -5,10 +5,16 @@
 /// use a busy one sleeps until it's free.
 namespace bloodos
 
-// What we know about each disk. boot/cpu.S has space for the count, then these.
-const MOST_DISKS: u64 = 8
+// About all of them. boot/cpu.S has space for this.
+const DISKS_COUNT: u64 = 0
 const DISKS_TESTING: u64 = 8
-const DISK_LIST: u64 = 64
+const DISKS_LIST: u64 = 16 // where the list of them is...
+const DISKS_LIST_SIZE: u64 = 24 // ...and how much room it has, in bytes
+const DISKS_FACTS: u64 = 64
+
+const NO_DISK: u64 = 0xffffffffffffffff
+
+// About each one, in that list.
 const DISK_SIZE: u64 = 64
 const DISK_KIND: u64 = 0
 const DISK_CONTROLLER: u64 = 8
@@ -35,9 +41,10 @@ const VIRTIO_BLK_OLD_ID: u64 = 0x10011af4 // for devices that also know the olde
 const VIRTIO_SCSI_ID: u64 = 0x10481af4
 const VIRTIO_SCSI_OLD_ID: u64 = 0x10041af4
 
-fn disk_records() -> Memory needs { Place } { Memory { start: Place.disks().raw(), size: DISK_LIST + MOST_DISKS * DISK_SIZE } }
-fn disk_count() -> u64 needs { Cpu, Place } { get64(disk_records(), 0) }
-fn disk_info(disk: u64, what: u64) -> u64 needs { Cpu, Place } { get64(disk_records(), DISK_LIST + disk * DISK_SIZE + what) }
+fn disk_records() -> Memory needs { Place } { Memory { start: Place.disks().raw(), size: DISKS_FACTS } }
+fn disk_list() -> Memory needs { Cpu, Place } { Memory { start: get64(disk_records(), DISKS_LIST), size: get64(disk_records(), DISKS_LIST_SIZE) } }
+fn disk_count() -> u64 needs { Cpu, Place } { get64(disk_records(), DISKS_COUNT) }
+fn disk_info(disk: u64, what: u64) -> u64 needs { Cpu, Place } { get64(disk_list(), disk * DISK_SIZE + what) }
 
 extern service DiskThread { @c_symbol("blood_find_disks") fn find_disks() -> std.ffi.CFn<u64> }
 
@@ -54,16 +61,28 @@ pub fn blood_find_disks(_unused: u64) needs { Cpu, Place } {
     }
 }
 
+/// Only `blood_find_disks` may use this, before anything else looks at the list.
 fn add_disk(kind: u64, controller: Memory, unit: u64, sectors: u64, sector_size: u64) needs { Cpu, Place } {
     let number = disk_count()
-    if number == MOST_DISKS || sectors == 0 || sector_size < 512 || sector_size > PAGE_SIZE { return }
-    let at = part_of(disk_records(), DISK_LIST + number * DISK_SIZE, DISK_SIZE)
+    if sectors == 0 || sector_size < 512 || sector_size > PAGE_SIZE { return }
+    let old = disk_list()
+    if (number + 1) * DISK_SIZE > old.size { // move to one that's twice as big
+        let new = shared_memory(if old.size == 0 { PAGE_SIZE } else { old.size * 2 })
+        if new.size == 0 { return }
+        if old.size > 0 {
+            copy_into(new, 0, old)
+            return_memory(old)
+        }
+        set64(disk_records(), DISKS_LIST, new.start)
+        set64(disk_records(), DISKS_LIST_SIZE, new.size)
+    }
+    let at = part_of(disk_list(), number * DISK_SIZE, DISK_SIZE)
     set64(at, DISK_KIND, kind)
     set64(at, DISK_CONTROLLER, controller.start)
     set64(at, DISK_UNIT, unit)
     set64(at, DISK_SECTORS, sectors)
     set64(at, DISK_SECTOR_SIZE, sector_size)
-    set64(disk_records(), 0, number + 1)
+    set64(disk_records(), DISKS_COUNT, number + 1)
 }
 
 /// Memory for a controller's record, or nothing if there's no room.

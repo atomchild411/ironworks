@@ -194,8 +194,8 @@ fn show_file(path: Vec<u8>) needs { Cpu, Place } {
 
 fn format_command(line: Vec<u64>) needs { Cpu, Place } {
     let at: u64 = 0
-    let disk = next_number(line, mut at) ?? MOST_DISKS
-    if disk == MOST_DISKS { print("Say which disk, like: format 0\n"); return }
+    let disk = next_number(line, mut at) ?? NO_DISK
+    if disk == NO_DISK { print("Say which disk, like: format 0\n"); return }
     if !is_good_sector(disk, 0) { return }
     let sure = next_word(line, mut at)
     let word = "erase"

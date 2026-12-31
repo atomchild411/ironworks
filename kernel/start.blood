@@ -26,7 +26,9 @@ pub fn kmain() needs { Cpu, Place, Runtime, Shell, UsbThread, DiskThread, Graphi
     print("Welcome to BloodOS! This is Blood, running on bare metal.\n")
     print("CPU cores running: ")
     print_decimal(start_cores())
-    print("\n")
+    print(", memory: ")
+    print_decimal(memory_size() / 1048576)
+    print(" MB\n")
 
     start_usb()
     wait_for_thread(start_thread(DiskThread.find_disks(), 0))
