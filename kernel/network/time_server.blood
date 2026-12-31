@@ -1,0 +1,118 @@
+/// Getting the time from a time server, with NTP.
+///
+/// A message goes there, and one comes back that says when the server got ours and when it answered. We
+/// assume both took equally long on the way.
+///
+/// A thread does this once BloodOS has an address, then every hour, because clocks drift. It asks the
+/// server that the network suggests, if there is one, or else TIME_SERVER.
+///
+/// Nothing proves that an answer is from the server. We put a number in the question that's hard to
+/// guess, and the answer has to have it too, but someone who can see our packets can still lie.
+namespace bloodos
+
+const TIME_SERVER: str = "pool.ntp.org" // thousands of volunteers' servers. It gives a different one each time
+const TIME_PORT: u64 = 123
+const TIME_MESSAGE: u64 = 48 // bytes
+const SECONDS_1900_TO_1970: u64 = 2208988800
+const TIME_CHECK_MS: u64 = 3600000
+const TIME_RETRY_MS: u64 = 15000 // doubles each time, up to an hour
+
+const NO_TIME_ANSWER: str = "The time server doesn't answer.\n"
+
+extern service TimeThread {
+    @c_symbol("blood_keep_time") fn keep() -> std.ffi.CFn<u64>
+    @c_symbol("blood_check_time") fn check() -> std.ffi.CFn<u64>
+}
+
+/// Checks run as a thread of their own, in case an answer makes one crash.
+@export("blood_keep_time")
+pub fn blood_keep_time(_unused: u64) needs { Cpu, Place, TimeThread } {
+    set_owner(OWNER_TIME)
+    let wait = TIME_RETRY_MS
+    while true {
+        let card = machine(NETWORK)
+        if card == 0 || our_address(card) == 0 { sleep_ms(1000); continue }
+        let before = machine(TIME_SET)
+        wait_for_thread(start_thread(TimeThread.check(), card))
+        close_our_inboxes(card) // these are in case it crashed
+        end_turn(card + NET_ASKING)
+        wait = if machine(TIME_SET) != before { TIME_CHECK_MS } else { smaller(wait * 2, TIME_CHECK_MS) }
+        sleep_ms(wait)
+    }
+}
+
+@export("blood_check_time")
+pub fn blood_check_time(card: u64) needs { Cpu, Place } {
+    set_owner(OWNER_TIME)
+    let suggested = suggested_time_server(card)
+    if is_usable(suggested) && ask_time_server(card, suggested).len() == 0 { return }
+    match look_up(card, keys_of(TIME_SERVER)) {
+        Lookup.Address(address) => { if is_usable(address) { let _ = ask_time_server(card, address) } }
+        Lookup.NoSuchName => {}
+        Lookup.NoAnswer => {}
+        Lookup.NotAName => {}
+    }
+}
+
+fn keys_of(text: str) -> Vec<u64> {
+    let keys: Vec<u64> = []
+    for i: u64 in 0..text.len() { keys.push(text.byte(i).to_u64()) }
+    keys
+}
+
+/// Asks up to three times, and sets the time. Returns what went wrong, or nothing if it worked.
+fn ask_time_server(card: u64, server: u64) -> str needs { Cpu, Place } {
+    let to_card = find_card(card, server)
+    if to_card == 0 { return NO_TIME_ANSWER }
+    for tries: u64 in 0..3 {
+        let port = unusual_port(card)
+        let secret = unusual_number(card) << 32 | unusual_number(card)
+        let inbox = open_inbox(card, PROTOCOL_UDP, port, server, TIME_PORT)
+        if inbox == 0 { return "Too many programs are using the network.\n" }
+        let question: Vec<u8> = []
+        push_number(mut question, 0x23, 1) // version 4, from a client
+        while question.len() < TIME_MESSAGE - 8 { question.push(0) }
+        push_number(mut question, secret, 8)
+        let sent = Cpu.clock()
+        let _ = send_udp(card, to_card, our_address(card), server, port, TIME_PORT, question)
+        while ms_since(sent) < 2000 {
+            let message = take_from_inbox(inbox)
+            if message.len() == 0 { sleep_ms(1); continue }
+            let arrived = Cpu.clock()
+            if !is_time_answer(message, secret) { continue } // keep waiting for the real one
+            close_inbox(inbox)
+            let time = read_time_answer(message, microseconds_at(arrived) - microseconds_at(sent))
+            if time == 0 || !set_time(time, arrived, TIME_FROM_SERVER) { return "The time server can't tell us the time right now.\n" }
+            set_machine(TIME_SERVER_USED, server)
+            return ""
+        }
+        close_inbox(inbox)
+    }
+    NO_TIME_ANSWER
+}
+
+/// Whether a message, which starts with its UDP header, answers our question.
+fn is_time_answer(m: Vec<u8>, secret: u64) -> bool {
+    m.len() >= UDP_HEADER + TIME_MESSAGE && m[UDP_HEADER].to_u64() & 7 == 4 && number_at(m, UDP_HEADER + 24, 8) == secret
+}
+
+/// What time it was when the answer arrived, `took` microseconds after we asked. Returns 0 if the server doesn't know.
+fn read_time_answer(m: Vec<u8>, took: u64) -> u64 {
+    let warning = m[UDP_HEADER].to_u64() >> 6
+    let steps = m[UDP_HEADER + 1].to_u64() // from a real clock. 0 means it wants us to go away.
+    if warning == 3 || steps == 0 || steps > 15 { return 0 }
+    let got = read_ntp_time(number_at(m, UDP_HEADER + 32, 8))
+    let answered = read_ntp_time(number_at(m, UDP_HEADER + 40, 8))
+    if got == 0 || answered < got || answered - got > took { return 0 }
+    answered + (took - (answered - got)) / 2
+}
+
+/// The top half is seconds since 1900, the rest is parts of a second. In 2036 the seconds start at 0 again,
+/// so small numbers mean after that.
+fn read_ntp_time(n: u64) -> u64 {
+    if n == 0 { return 0 }
+    let seconds = n >> 32
+    if seconds < 0x80000000 { seconds += 0x100000000 }
+    if seconds < SECONDS_1900_TO_1970 { return 0 }
+    (seconds - SECONDS_1900_TO_1970) * MICROSECONDS + ((n & 0xffffffff) * MICROSECONDS >> 32)
+}

@@ -333,6 +333,10 @@ cpu_machine:
     .quad 0, 0, 0                   // no PCI, keyboards or mice
     .quad 0, 0, 0                   // no graphics card
     .quad 0                         // no network card
+    .quad 0x09010000                // the clock that keeps the date
+    .quad 0, 0, 0                   // what the firmware says about the date
+    .quad 0, 0, 0, 0                // the date isn't known
+    .quad 1440 + ZONE_MINUTES       // the time zone, which run.sh fills in
 
 // The list of environment variables: empty.
 .balign 8

@@ -160,6 +160,8 @@ fn run_command(line: Vec<u64>) needs { Cpu, Place, Command, DiskCommand } {
         run_network_command(COMMAND_FETCH, line, end)
     } else if is_word(line, start, end, "memory") {
         show_memory()
+    } else if is_word(line, start, end, "date") {
+        date_command(line, end)
     } else if is_word(line, start, end, "uptime") {
         show_uptime()
     } else if is_word(line, start, end, "crash") {
@@ -202,6 +204,7 @@ fn help() needs { Cpu, Place } {
     print("  lookup N  find the address that belongs to name N\n")
     print("  fetch W   get the page at web address W. Add > F to save it in a file\n")
     print("  memory    show how much memory is used\n")
+    print("  date      show the date and time. date sync asks a time server first\n")
     print("  uptime    show how long BloodOS has been running\n")
     print("  crash     crash a thread on purpose\n")
     print("  clear     clear the screen\n")

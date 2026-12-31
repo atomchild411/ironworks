@@ -24,12 +24,25 @@ const CARD: u64 = 112 // the graphics card's record; 0 if there isn't one we can
 const CARD_3D: u64 = 120 // 1 if it can draw in 3D
 const GPU_SCREEN: u64 = 128 // what gpu_screen.blood keeps; 0 while the console draws its own letters
 const NETWORK: u64 = 136 // the network card's record; 0 if there isn't one we can use
+const CLOCK_CHIP: u64 = 144 // a clock that keeps the date, which counts seconds since 1970. 0 if the firmware looks after it
+const FIRMWARE_DATE: u64 = 152 // the date when it started us, in the firmware's form: see calendar.blood
+const FIRMWARE_ZONE: u64 = 160
+const FIRMWARE_CLOCK: u64 = 168 // what the CPU's clock said then
+// These belong to calendar.blood:
+const TIME_SOURCE: u64 = 176 // how we know the time
+const TIME_AT_ZERO: u64 = 184 // what the time was when the CPU's clock was at 0
+const TIME_SET: u64 = 192 // what the CPU's clock said when we last learned it
+const TIME_SERVER_USED: u64 = 200
+const ZONE: u64 = 208 // minutes to add to UTC for local time, plus 1440 so that it's never negative
 
 fn machine(what: u64) -> u64 needs { Cpu, Place } { Cpu.load64(Place.machine().raw() + what) }
 fn set_machine(what: u64, value: u64) needs { Cpu, Place } { Cpu.store64(Place.machine().raw() + what, value) }
 
+/// Seconds since 1970, from the clock chip.
+fn read_clock_chip() -> u64 needs { Cpu, Place } { Cpu.load32(machine(CLOCK_CHIP)) }
+
 /// Only for UEFI. `info` is what boot/uefi.S noted: the screen's address, width, height and line
-/// length in pixels, then the address of the ACPI tables.
+/// length in pixels, then the address of the ACPI tables, then the date.
 @c_fn("k_find_hardware", signal_safe: true)
 pub fn find_hardware(info: u64) needs { Cpu, Place } {
     set_machine(SCREEN, Cpu.load64(info))
@@ -37,6 +50,10 @@ pub fn find_hardware(info: u64) needs { Cpu, Place } {
     set_machine(SCREEN_HEIGHT, Cpu.load64(info + 16))
     set_machine(SCREEN_LINE, Cpu.load64(info + 24) * 4)
     set_machine(UART, 0)
+    set_machine(CLOCK_CHIP, 0)
+    set_machine(FIRMWARE_DATE, Cpu.load64(info + 40))
+    set_machine(FIRMWARE_ZONE, Cpu.load64(info + 48))
+    set_machine(FIRMWARE_CLOCK, Cpu.load64(info + 56))
 
     let root = Cpu.load64(info + 32)
     if root == 0 { return }

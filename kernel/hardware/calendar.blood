@@ -1,0 +1,109 @@
+/// The date and time.
+///
+/// The CPU's clock only counts up from when the machine started. This notes what the time was when it
+/// was at 0, so the time now is that plus the clock. We first learn it from the machine's own clock,
+/// then more exactly from a time server: see kernel/network/time_server.blood.
+///
+/// Times are in UTC, in microseconds since the start of 1970. Local time is only for showing, and for
+/// the dates of files, because FAT32 wants that.
+namespace bloodos
+
+const MICROSECONDS: u64 = 1000000 // in a second
+const MINUTES_PER_DAY: u64 = 1440
+const EARLIEST_YEAR: u64 = 2026 // clocks that say it's before this were never set
+const LATEST_YEAR: u64 = 2107 // the last one that fits in FAT32
+const NO_ZONE: u64 = 2047 // what the firmware says when it doesn't know
+
+const TIME_UNKNOWN: u64 = 0
+const TIME_FROM_MACHINE: u64 = 1
+const TIME_FROM_SERVER: u64 = 2
+
+struct Moment { year: u64, month: u64, day: u64, weekday: u64, hour: u64, minute: u64, second: u64 } // weekday 0 is Sunday
+
+/// Turns the CPU's clock into microseconds.
+fn microseconds_at(clock: u64) -> u64 needs { Cpu } {
+    let speed = Cpu.clock_speed()
+    clock / speed * MICROSECONDS + clock % speed * MICROSECONDS / speed
+}
+
+/// Returns 0 if we don't know.
+fn time_now() -> u64 needs { Cpu, Place } {
+    if machine(TIME_SOURCE) == TIME_UNKNOWN { 0 } else { machine(TIME_AT_ZERO) + microseconds_at(Cpu.clock()) }
+}
+
+/// Notes that it was `time` when the CPU's clock said `clock`. Returns false if that can't be right.
+fn set_time(time: u64, clock: u64, source: u64) -> bool needs { Cpu, Place } {
+    let since = microseconds_at(clock)
+    let year = moment_of(time / MICROSECONDS).year
+    if time < since || year < EARLIEST_YEAR || year > LATEST_YEAR { return false }
+    set_machine(TIME_AT_ZERO, time - since)
+    set_machine(TIME_SET, clock)
+    set_machine(TIME_SOURCE, source) // last, because it says the others are ready
+    true
+}
+
+/// Gets the time from the machine: from what the firmware said, or QEMU's clock if there's no firmware.
+fn start_calendar() needs { Cpu, Place } {
+    if machine(CLOCK_CHIP) != 0 {
+        let _ = set_time(read_clock_chip() * MICROSECONDS, Cpu.clock(), TIME_FROM_MACHINE)
+        return
+    }
+    // The year takes two bytes, then the month, day, hour, minute and second one each. The time zone is
+    // in minutes too: how much to add to get UTC, and it can be negative.
+    let date = machine(FIRMWARE_DATE)
+    let month = date >> 16 & 255
+    let day = date >> 24 & 255
+    let hour = date >> 32 & 255
+    let minute = date >> 40 & 255
+    let second = date >> 48 & 255
+    let zone = machine(FIRMWARE_ZONE) >> 32 & 0xffff
+    let year = date & 0xffff
+    if year < EARLIEST_YEAR || year > LATEST_YEAR || month < 1 || month > 12 || day < 1 || day > days_in(year, month) { return }
+    if hour > 23 || minute > 59 || second > 59 { return }
+    let seconds = (days_before(year, month) + day - 1) * 86400 + hour * 3600 + minute * 60 + second
+    if zone <= MINUTES_PER_DAY { seconds += zone * 60 }
+    if zone >= 0x10000 - MINUTES_PER_DAY { seconds -= (0x10000 - zone) * 60 }
+    let _ = set_time(seconds * MICROSECONDS, machine(FIRMWARE_CLOCK), TIME_FROM_MACHINE)
+}
+
+fn is_leap(year: u64) -> bool { year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) }
+fn days_in(year: u64, month: u64) -> u64 {
+    if month == 2 { if is_leap(year) { 29 } else { 28 } } else if month == 4 || month == 6 || month == 9 || month == 11 { 30 } else { 31 }
+}
+
+/// Days from the start of 1970 to the start of a month.
+fn days_before(year: u64, month: u64) -> u64 {
+    let days: u64 = 0
+    for y: u64 in 1970..year { days += if is_leap(y) { 366 } else { 365 } }
+    for m: u64 in 1..month { days += days_in(year, m) }
+    days
+}
+
+/// `seconds` since the start of 1970. Anything after LATEST_YEAR counts as the year after it.
+fn moment_of(seconds: u64) -> Moment {
+    let days = seconds / 86400
+    let rest = seconds % 86400
+    let weekday = (days + 4) % 7 // 1970 started on a Thursday
+    let year: u64 = 1970
+    while year <= LATEST_YEAR {
+        let length: u64 = if is_leap(year) { 366 } else { 365 }
+        if days < length { break }
+        days -= length
+        year += 1
+    }
+    let month: u64 = 1
+    while month < 12 && days >= days_in(year, month) { days -= days_in(year, month); month += 1 }
+    Moment { year: year, month: month, day: days + 1, weekday: weekday, hour: rest / 3600, minute: rest / 60 % 60, second: rest % 60 }
+}
+
+/// A UTC time as local time, in seconds. run.sh says which time zone the Mac is in.
+fn local_seconds(time: u64) -> u64 needs { Cpu, Place } { time / MICROSECONDS + machine(ZONE) * 60 - MINUTES_PER_DAY * 60 }
+
+/// The local date and time as FAT32 has it, for a file that changed now.
+fn stamp_now() -> u64 needs { Cpu, Place } {
+    let time = time_now()
+    if time == 0 { return NO_STAMP }
+    let m = moment_of(local_seconds(time))
+    if m.year > LATEST_YEAR { return NO_STAMP }
+    ((m.year - 1980) << 9 | m.month << 5 | m.day) << 16 | m.hour << 11 | m.minute << 5 | m.second / 2
+}

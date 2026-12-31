@@ -15,7 +15,7 @@ const INBOX_FROM: u64 = 24
 const INBOX_FROM_PORT: u64 = 32
 const INBOX_ADDED: u64 = 40
 const INBOX_TAKEN: u64 = 48
-const INBOX_OWNER: u64 = 56 // the terminal's number
+const INBOX_OWNER: u64 = 56 // see this_owner
 const INBOX_FIRST: u64 = 128 // where the slots start
 const INBOX_SIZE: u64 = INBOX_FIRST + INBOX_SLOTS * SLOT_SIZE
 
@@ -33,7 +33,7 @@ fn open_inbox(card: u64, protocol: u64, port: u64, from: u64, from_port: u64) ->
             Cpu.store64(inbox + INBOX_FROM_PORT, from_port)
             Cpu.store64(inbox + INBOX_ADDED, 0)
             Cpu.store64(inbox + INBOX_TAKEN, 0)
-            Cpu.store64(inbox + INBOX_OWNER, this_terminal())
+            Cpu.store64(inbox + INBOX_OWNER, this_owner())
             Cpu.store64(inbox + INBOX_PROTOCOL, protocol)
         }
         Cpu.unlock(inbox, saved)
@@ -53,7 +53,7 @@ fn close_our_inboxes(card: u64) needs { Cpu } {
     for i: u64 in 0..INBOX_COUNT {
         let inbox = inbox_at(card, i)
         let saved = Cpu.lock(inbox)
-        if Cpu.load64(inbox + INBOX_OWNER) == this_terminal() { Cpu.store64(inbox + INBOX_PROTOCOL, 0) }
+        if Cpu.load64(inbox + INBOX_OWNER) == this_owner() { Cpu.store64(inbox + INBOX_PROTOCOL, 0) }
         Cpu.unlock(inbox, saved)
     }
 }

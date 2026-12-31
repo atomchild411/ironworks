@@ -7,10 +7,12 @@
 // specification.
 
 #define SYSTEM_CONSOLE       64
+#define SYSTEM_RUNTIME       88
 #define SYSTEM_SERVICES      96
 #define SYSTEM_TABLE_COUNT   104
 #define SYSTEM_TABLES        112
 #define CONSOLE_PRINT        8
+#define GET_TIME             24
 #define ALLOCATE_PAGES       40
 #define GET_MEMORY_MAP       56
 #define EXIT_BOOT_SERVICES   232
@@ -48,6 +50,18 @@ efi_main:                           // x0: this program's handle, x1: the system
     ldr     w5, [x1, #32]           // pixels from one line to the next
     stp     x2, x3, [x22]
     stp     x4, x5, [x22, #16]
+1:
+    // Ask what time it is, and note what our own clock says at that moment.
+    ldr     x0, [x20, #SYSTEM_RUNTIME]
+    ldr     x8, [x0, #GET_TIME]
+    mov     x0, sp                  // where to put it
+    mov     x1, #0                  // no need to say how exact it is
+    blr     x8
+    mrs     x2, cntvct_el0
+    cbnz    x0, 1f                  // no clock is fine too
+    ldp     x0, x1, [sp]
+    stp     x0, x1, [x22, #40]
+    str     x2, [x22, #56]
 1:
     // Find the ACPI tables, which describe the hardware.
     ldr     x0, [x20, #SYSTEM_TABLE_COUNT]

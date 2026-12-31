@@ -54,6 +54,7 @@ as before.
 | `kernel/network/names.blood` | The network's record |
 | `kernel/network/tcp.blood` | The network's record |
 | `kernel/network/packets.blood` | Hands a finished packet to the card |
+| `kernel/network/time_server.blood` | Says what its thread functions are |
 | `kernel/files/fat32.blood` | The record of the disk with files. The rest is checked |
 | `kernel/runtime/format.blood` | C text and arguments from Blood's runtime |
 | `kernel/runtime/system.blood` | What Blood's runtime expects of an operating system |

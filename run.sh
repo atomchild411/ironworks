@@ -32,9 +32,12 @@ BUILTINS=$(ls "$RUST"/aarch64-unknown-none/lib/libcompiler_builtins-*.rlib 2>/de
 (cd kernel && "$BLOOD" build bloodos.main ${BLOODFLAGS[@]+"${BLOODFLAGS[@]}"} --emit staticlib \
   --target aarch64-unknown-linux-musl -o ../$OUT/libbloodos.a)
 OBJECTS=()
+# The machine's clock says what time it is in UTC. Tell the kernel how far this Mac is from that, in minutes.
+Z=$(date +%z)
+ZONE_MINUTES=$(( ${Z:0:1}(10#${Z:1:2} * 60 + 10#${Z:3:2}) ))
 for f in "$PWD"/boot/{start,cpu}.S; do
   o=$OUT/$(basename "${f%.*}").o
-  "$CLANG" --target=aarch64-none-elf -g -c "$f" -o "$o"
+  "$CLANG" --target=aarch64-none-elf "-DZONE_MINUTES=($ZONE_MINUTES)" -g -c "$f" -o "$o"
   OBJECTS+=("$o")
 done
 "$LLD" -flavor gnu -T boot/link.ld --gc-sections "${OBJECTS[@]}" \

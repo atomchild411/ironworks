@@ -1,0 +1,80 @@
+/// The `date` command.
+namespace bloodos
+
+const WEEKDAYS: [str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+const MONTHS: [str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+
+/// `date` shows it, `date sync` asks a time server first, and `date sync NAME` asks that one.
+fn date_command(line: Vec<u64>, from: u64) needs { Cpu, Place, Command } {
+    let at = from
+    let word = next_word(line, mut at)
+    if word.len() == 0 { show_date(); return }
+    if !same_bytes(word, [115, 121, 110, 99]) { print("Type date to see it, or date sync to ask a time server.\n"); return } // sync
+    run_network_command(COMMAND_TIME, line, at)
+}
+
+/// Runs in a thread, like the other network commands.
+fn sync_command(card: u64, host: Vec<u64>) needs { Cpu, Place } {
+    let server: u64 = 0
+    if host.len() > 0 { server = find_host(card, host) } else {
+        server = suggested_time_server(card)
+        if !is_usable(server) { server = find_host(card, keys_of(TIME_SERVER)) }
+    }
+    if server == 0 { return }
+    let source = machine(TIME_SOURCE)
+    let old = machine(TIME_AT_ZERO)
+    let problem = ask_time_server(card, server)
+    if problem.len() > 0 { print(problem); return }
+    let new = machine(TIME_AT_ZERO)
+    if source != TIME_UNKNOWN {
+        let saved = begin_print()
+        put_text("  the clock was ")
+        put_decimal((if new > old { new - old } else { old - new }) / 1000)
+        put_text(if new > old { " ms behind\n" } else { " ms ahead\n" })
+        end_print(saved)
+    }
+    show_date()
+}
+
+fn show_date() needs { Cpu, Place } {
+    let time = time_now()
+    if time == 0 { print("BloodOS doesn't know the date. This machine has no clock, and no time server has answered.\n"); return }
+    let m = moment_of(local_seconds(time))
+    let source = machine(TIME_SOURCE)
+    let minutes = (Cpu.clock() - machine(TIME_SET)) / Cpu.clock_speed() / 60
+    let saved = begin_print()
+    put_text("  ")
+    put_text(WEEKDAYS[m.weekday])
+    put_text(" ")
+    put_decimal(m.day)
+    put_text(" ")
+    put_text(MONTHS[m.month - 1])
+    put_text(" ")
+    put_decimal(m.year)
+    put_text(", ")
+    put_padded(m.hour, 2, "0")
+    put_text(":")
+    put_padded(m.minute, 2, "0")
+    put_text(":")
+    put_padded(m.second, 2, "0")
+    put_zone(machine(ZONE))
+    put_text(if source == TIME_FROM_SERVER { "\n  from time server " } else { "\n  from this machine's own clock" })
+    if source == TIME_FROM_SERVER { put_address(machine(TIME_SERVER_USED)) }
+    put_text(", ")
+    put_decimal(minutes)
+    put_text(if minutes == 1 { " minute ago\n" } else { " minutes ago\n" })
+    end_print(saved)
+}
+
+/// Such as: (UTC-9) or (UTC+5:30)
+fn put_zone(zone: u64) needs { Cpu, Place } {
+    let is_behind = zone < MINUTES_PER_DAY
+    let minutes = if is_behind { MINUTES_PER_DAY - zone } else { zone - MINUTES_PER_DAY }
+    put_text(" (UTC")
+    if minutes > 0 {
+        put_text(if is_behind { "-" } else { "+" })
+        put_decimal(minutes / 60)
+        if minutes % 60 > 0 { put_text(":"); put_padded(minutes % 60, 2, "0") }
+    }
+    put_text(")")
+}

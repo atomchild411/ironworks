@@ -13,6 +13,7 @@ const NET_NAME_SERVER: u64 = 1088
 const NET_DHCP_SERVER: u64 = 1096
 const NET_LEASE_END: u64 = 1104 // when the address stops being ours, by the clock
 const NET_INBOXES: u64 = 1144
+const NET_TIME_SERVER: u64 = 1168 // one that the network suggests; often 0
 // Turns, because only one thread at a time can use find_card, or ping:
 const NET_ASKING: u64 = 1152
 const NET_PINGING: u64 = 1160
@@ -23,6 +24,11 @@ const NET_PING_NUMBER: u64 = 1128 // the ping we're waiting for
 const NET_PING_ANSWERED: u64 = 1136 // when its answer came, by the clock
 
 const PING_ID: u64 = 0xb100d
+
+/// Our internet address, or 0 if we have none.
+fn our_address(card: u64) -> u64 needs { Cpu } { Cpu.load64(card + NET_ADDRESS) }
+/// The time server that the network suggests, or 0.
+fn suggested_time_server(card: u64) -> u64 needs { Cpu } { Cpu.load64(card + NET_TIME_SERVER) }
 
 extern service NetworkThread {
     @c_symbol("blood_network") fn network() -> std.ffi.CFn<u64>

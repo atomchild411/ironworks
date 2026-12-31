@@ -161,7 +161,7 @@ fn save_file(path: Vec<u8>, data: Vec<u8>) -> str needs { Cpu, Place } {
 }
 
 fn save_file_now(path: Vec<u8>, data: Vec<u8>) -> str needs { Cpu, Place } {
-    save_at(follow_path(path), data, NO_STAMP)
+    save_at(follow_path(path), data, stamp_now())
 }
 
 fn save_at(place: Path, data: Vec<u8>, stamp: u64) -> str needs { Cpu, Place } {
@@ -256,7 +256,7 @@ fn copy_or_move(from: Vec<u8>, to: Vec<u8>, is_move: bool) -> str needs { Cpu, P
 
     let data: Vec<u8> = []
     let problem = read_file_now(from, mut data)
-    if problem.len() == 0 { problem = save_at(place, data, if is_move { entry.stamp } else { NO_STAMP }) }
+    if problem.len() == 0 { problem = save_at(place, data, if is_move { entry.stamp } else { stamp_now() }) }
     if problem.len() > 0 || !is_move { return problem }
     delete_file_now(from) // last, so a power cut leaves at least one of them
 }
@@ -275,7 +275,7 @@ fn move_folder(source: Path, entry: Entry, place: Path) -> str needs { Cpu, Plac
 
     if !add_file_entry(mut target, place.name, entry.kind, entry.cluster, 0, entry.stamp) { return problem_or(DISK_FULL) }
     if place.folder != source.folder {
-        set_entry_data(mut inside.data, ENTRY_SIZE, if place.folder == fact(FILES_ROOT) { 0 } else { place.folder }, 0, NO_STAMP)
+        set_entry_data(mut inside.data, ENTRY_SIZE, if place.folder == fact(FILES_ROOT) { 0 } else { place.folder }, 0, stamp_now())
         if !save_folder(inside, ENTRY_SIZE, ENTRY_SIZE * 2, false) { return DISK_FAILED }
     }
     let folder = read_folder(source.folder) // again, because it may be the one that just changed
@@ -337,10 +337,10 @@ fn make_folder_now(path: Vec<u8>) -> str needs { Cpu, Place } {
     set_text(mut data, ENTRY_SIZE, "..         ")
     data[11] = IS_FOLDER.to_u8()
     data[ENTRY_SIZE + 11] = IS_FOLDER.to_u8()
-    set_entry_data(mut data, 0, chain[0], 0, NO_STAMP)
-    set_entry_data(mut data, ENTRY_SIZE, if place.folder == fact(FILES_ROOT) { 0 } else { place.folder }, 0, NO_STAMP)
+    set_entry_data(mut data, 0, chain[0], 0, stamp_now())
+    set_entry_data(mut data, ENTRY_SIZE, if place.folder == fact(FILES_ROOT) { 0 } else { place.folder }, 0, stamp_now())
     if !write_chain(chain, data) || !save_fat() { return DISK_FAILED }
-    if add_file_entry(mut folder, place.name, IS_FOLDER, chain[0], 0, NO_STAMP) { return "" }
+    if add_file_entry(mut folder, place.name, IS_FOLDER, chain[0], 0, stamp_now()) { return "" }
     free_chain(chain)
     let _ = save_fat()
     problem_or(DISK_FULL)

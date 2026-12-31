@@ -44,6 +44,7 @@ fn show_network() needs { Cpu, Place } {
         put_decimal(if end > now { (end - now) / Cpu.clock_speed() } else { 0 })
         put_text(" seconds, then it's extended\n")
     }
+    if Cpu.load64(card + NET_TIME_SERVER) != 0 { put_address_line("  time server: ", Cpu.load64(card + NET_TIME_SERVER)) }
     put_text("  frames received: ")
     put_decimal(Cpu.load64(card + NET_RECEIVED))
     put_text(", sent: ")
@@ -78,6 +79,7 @@ fn read_address(line: Vec<u64>, from: u64) -> u64 {
 const COMMAND_PING: u64 = 1
 const COMMAND_LOOKUP: u64 = 2
 const COMMAND_FETCH: u64 = 3
+const COMMAND_TIME: u64 = 4
 
 /// These read what strangers send, so they run as a thread: if one crashes, the prompt carries on.
 fn run_network_command(command: u64, line: Vec<u64>, from: u64) needs { Cpu, Place, Command } {
@@ -99,6 +101,7 @@ pub fn blood_network_command(memory: u64) needs { Cpu, Place } {
 
     let host: Vec<u64> = []
     for c in line { if c != KEY_SPACE { host.push(c) } }
+    if command == COMMAND_TIME { sync_command(card, host); return }
     if host.len() == 0 {
         print(if command == COMMAND_PING { "Give an address or a name to ping, such as: ping 1.1.1.1\n" } else { "Give a name, such as: lookup example.com\n" })
         return

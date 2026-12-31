@@ -160,7 +160,7 @@ asks you to type `format 0 erase`.
 | `fetch example.com > page.html` | Saves a web page |
 
 `ls`, `cat`, `mkdir`, `rm`, `cp` and `mv` do the same as `files`, `show`, `folder`, `delete`, `copy` and
-`move`. `ls -l` also shows when files last changed. BloodOS doesn't know the date yet, so files it saves have a `-`.
+`move`. `ls -l` also shows when files last changed. A `-` means nobody knew the date.
 
 `cd notes` goes into a folder, `cd ..` goes back out, and `cd` alone goes to the main one. The prompt shows
 where you are. Each terminal has its own folder, and a path that starts with `/` starts at the main one.
@@ -187,6 +187,16 @@ has no encryption, so no https. There's no IPv6 yet either.
 `fetch.blood` is the example to copy: `connect`, `send_data`, `wait_for_data`, then `hang_up`.
 
 Like disks, the network needs UEFI, so not plain `./run.sh`.
+
+## Date and time
+
+`date` shows them. BloodOS gets the time from the machine at startup, then asks a time server as soon as it's
+on the network, and again every hour. It uses the server that the network suggests, or else pool.ntp.org.
+`date sync` asks right away, and `date sync time.apple.com` asks that one.
+
+The time zone is the one your Mac was in when BloodOS was built, which `run.sh` and `parallels.sh` do each time
+they start it. It doesn't follow daylight saving while it runs. Someone on your network could fake a time
+server's answer, so don't rely on it for security.
 
 ## 3D graphics
 

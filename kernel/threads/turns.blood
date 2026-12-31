@@ -1,21 +1,21 @@
 /// Turns: for things that commands in different terminals mustn't do at the same time, and that take
-/// too long for a lock. A turn is a number in memory: 0, or the terminal that has it, plus 1.
+/// too long for a lock. A turn is a number in memory: 0, or whoever has it, plus 1: see this_owner.
 namespace bloodos
 
 fn take_turn(turn: u64) needs { Cpu, Place } {
     while true {
         let saved = Cpu.lock(Place.disks_lock().raw())
         let free = Cpu.load64(turn) == 0
-        if free { Cpu.store64(turn, this_terminal() + 1) }
+        if free { Cpu.store64(turn, this_owner() + 1) }
         Cpu.unlock(Place.disks_lock().raw(), saved)
         if free { return }
         sleep_ms(1)
     }
 }
 
-/// Does nothing if another terminal has it, so it's safe after a command that may have crashed.
+/// Does nothing if someone else has it, so it's safe after a command that may have crashed.
 fn end_turn(turn: u64) needs { Cpu, Place } {
     let saved = Cpu.lock(Place.disks_lock().raw())
-    if Cpu.load64(turn) == this_terminal() + 1 { Cpu.store64(turn, 0) }
+    if Cpu.load64(turn) == this_owner() + 1 { Cpu.store64(turn, 0) }
     Cpu.unlock(Place.disks_lock().raw(), saved)
 }

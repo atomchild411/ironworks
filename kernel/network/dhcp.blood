@@ -22,6 +22,7 @@ const OPTION_MASK: u64 = 1
 const OPTION_ROUTER: u64 = 3
 const OPTION_NAME_SERVER: u64 = 6
 const OPTION_OUR_NAME: u64 = 12
+const OPTION_TIME_SERVER: u64 = 42
 const OPTION_WANTED: u64 = 50
 const OPTION_SECONDS: u64 = 51
 const OPTION_KIND: u64 = 53
@@ -107,6 +108,8 @@ fn send_dhcp(card: u64, lease: Lease, kind: u64, to_card: u64) needs { Cpu, Plac
     }
     add_option(mut m, OPTION_OUR_NAME, 0x426c6f6f644f53, 7) // BloodOS
     add_option(mut m, OPTION_TELL_ME, OPTION_MASK << 24 | OPTION_ROUTER << 16 | OPTION_NAME_SERVER << 8 | OPTION_SECONDS, 4)
+    m[m.len() - 5] = 5 // and one more
+    push_number(mut m, OPTION_TIME_SERVER, 1)
     push_number(mut m, OPTION_END, 1)
     while m.len() < DHCP_SHORTEST { m.push(0) }
 
@@ -177,6 +180,7 @@ fn handle_dhcp(card: u64, frame: Vec<u8>, start: u64, end: u64, from_card: u64, 
         Cpu.store64(card + NET_MASK, if mask == 0 { 0xffffff00 } else { mask })
         Cpu.store64(card + NET_ROUTER, find_option(frame, options, end, OPTION_ROUTER, 4))
         Cpu.store64(card + NET_NAME_SERVER, find_option(frame, options, end, OPTION_NAME_SERVER, 4))
+        Cpu.store64(card + NET_TIME_SERVER, find_option(frame, options, end, OPTION_TIME_SERVER, 4))
         Cpu.store64(card + NET_DHCP_SERVER, lease.server)
         Cpu.store64(card + NET_LEASE_END, lease.end)
         Cpu.store64(card + NET_ADDRESS, address) // last, because it says the others are ready
