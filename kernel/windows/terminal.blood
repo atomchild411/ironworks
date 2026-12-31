@@ -37,7 +37,10 @@ const T_TEXT_SIZE: u64 = 160 // which of the sizes in font.blood
 const T_KEYS: u64 = 168
 const KEYS_SIZE: u64 = 1024
 const T_TEXT: u64 = T_KEYS + KEYS_SIZE // MOST_COLUMNS bytes for each row
-const TERMINAL_SIZE: u64 = 12800
+const T_FOLDER_LENGTH: u64 = T_TEXT + MOST_COLUMNS * MOST_ROWS // its current folder, as a path like /notes/old. 0 is the main one.
+const T_FOLDER: u64 = T_FOLDER_LENGTH + 8
+const LONGEST_FOLDER: u64 = 512
+const TERMINAL_SIZE: u64 = 13312
 
 // States.
 const T_FREE: u64 = 0
@@ -87,6 +90,30 @@ fn look_after_terminals() needs { Cpu, Place, Shell } {
         }
         sleep_ms(1) // until the next tick
     }
+}
+
+
+// ---- The current folder ----
+
+// Only the terminal's own prompt and its commands use this, one at a time.
+
+/// The path of the folder that this thread's terminal is in, or nothing for the main one.
+fn current_folder() -> Vec<u8> needs { Cpu, Place } {
+    let t = terminal_at(this_terminal())
+    let path: Vec<u8> = []
+    let memory = Memory { start: t + T_FOLDER, size: LONGEST_FOLDER }
+    for i: u64 in 0..Cpu.load64(t + T_FOLDER_LENGTH) { path.push(get8(memory, i).to_u8()) }
+    path
+}
+
+/// Returns whether the path fits.
+fn set_current_folder(path: Vec<u8>) -> bool needs { Cpu, Place } {
+    if path.len() > LONGEST_FOLDER { return false }
+    let t = terminal_at(this_terminal())
+    let memory = Memory { start: t + T_FOLDER, size: LONGEST_FOLDER }
+    for i: u64 in 0..path.len() { set8(memory, i, path[i].to_u64()) }
+    Cpu.store64(t + T_FOLDER_LENGTH, path.len())
+    true
 }
 
 

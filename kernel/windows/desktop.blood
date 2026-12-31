@@ -109,6 +109,7 @@ fn open_window() needs { Cpu, Place } {
         clear_terminal(t)
         fit_text(t)
         Cpu.store64(t + T_IN_ESCAPE, 0)
+        Cpu.store64(t + T_FOLDER_LENGTH, 0)
         Cpu.store64(t + T_KEYS_TAKEN, Cpu.load64(t + T_KEYS_ADDED))
         Cpu.store64(t + T_CLOSING, 0)
         Cpu.store64(t + T_STATE, T_OPENING)

@@ -14,6 +14,7 @@ const LETTERS_PER_PART: u64 = 13
 const LONGEST_FILE_NAME: u64 = 100
 const LARGEST_FOLDER: u64 = 0x200000 // FAT32's own limit
 const NO_DATE: u64 = 0x5c21 // 1 January 2026: BloodOS doesn't know the date
+const NO_STAMP: u64 = NO_DATE << 16 // a date, then a time, as FAT32 has them
 
 /// One file or folder.
 struct Entry {
@@ -24,6 +25,7 @@ struct Entry {
     cluster: u64, // 0 if it's empty
     size: u64,
     kind: u64,
+    stamp: u64, // when it changed: see NO_STAMP
 }
 
 struct Folder { chain: Vec<u64>, data: Vec<u8>, entries: Vec<Entry>, good: bool }
@@ -69,6 +71,7 @@ fn read_entries(data: Vec<u8>) -> Vec<Entry> {
                 name: if has_name { parts.clone() } else { plain_name(short, data[at + 12].to_u64()) },
                 short: short, first: if has_name { first } else { at }, at: at,
                 cluster: little(data, at + 20, 2) << 16 | little(data, at + 26, 2), size: little(data, at + 28, 4), kind: kind,
+                stamp: little(data, at + 24, 2) << 16 | little(data, at + 22, 2),
             })
         }
         parts = []
@@ -192,16 +195,16 @@ fn save_folder(folder: Folder, from: u64, to: u64, backwards: bool) -> bool need
 }
 
 /// Points an entry at other data.
-fn set_entry_data(mut data: Vec<u8>, at: u64, cluster: u64, size: u64) {
+fn set_entry_data(mut data: Vec<u8>, at: u64, cluster: u64, size: u64, stamp: u64) {
     set_little(mut data, at + 20, 2, cluster >> 16)
     set_little(mut data, at + 26, 2, cluster & 0xffff)
     set_little(mut data, at + 28, 4, size)
-    set_little(mut data, at + 22, 2, 0)
-    set_little(mut data, at + 24, 2, NO_DATE)
+    set_little(mut data, at + 22, 2, stamp & 0xffff)
+    set_little(mut data, at + 24, 2, stamp >> 16)
 }
 
 /// Adds a file or folder. Returns whether it worked. If not, there's no room, or the disk failed.
-fn add_file_entry(mut folder: Folder, name: Vec<u8>, kind: u64, cluster: u64, size: u64) -> bool needs { Cpu, Place } {
+fn add_file_entry(mut folder: Folder, name: Vec<u8>, kind: u64, cluster: u64, size: u64, stamp: u64) -> bool needs { Cpu, Place } {
     let short = short_name(folder, name)
     if short.len() == 0 { return false }
     let parts: u64 = if same_bytes(plain_name(short, 0), name) { 0 } else { (name.len() + LETTERS_PER_PART - 1) / LETTERS_PER_PART }
@@ -246,7 +249,7 @@ fn add_file_entry(mut folder: Folder, name: Vec<u8>, kind: u64, cluster: u64, si
     folder.data[last + 11] = kind.to_u8()
     set_little(mut folder.data, last + 16, 2, NO_DATE)
     set_little(mut folder.data, last + 18, 2, NO_DATE)
-    set_entry_data(mut folder.data, last, cluster, size)
+    set_entry_data(mut folder.data, last, cluster, size, stamp)
 
     // If this used up the end, make sure there's still one after it, and not something left over.
     let to = from + needed

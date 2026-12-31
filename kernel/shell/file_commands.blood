@@ -11,6 +11,7 @@ const COMMAND_FOLDER: u64 = 6
 const COMMAND_FORMAT: u64 = 7
 const COMMAND_COPY: u64 = 8
 const COMMAND_MOVE: u64 = 9
+const COMMAND_GO: u64 = 10
 
 fn run_file_command(command: u64, line: Vec<u64>, from: u64) needs { Cpu, Place, Command } {
     run_with_line(Command.files(), command, line, from)
@@ -23,8 +24,9 @@ pub fn blood_file_command(memory: u64) needs { Cpu, Place } {
     let command = Cpu.load64(memory)
     let at: u64 = 0
     if command == COMMAND_FORMAT { format_command(line); return }
+    if command == COMMAND_FILES { files_command(line); return }
     let path = next_word(line, mut at)
-    if command == COMMAND_FILES { files_command(path); return }
+    if command == COMMAND_GO { print(if next_word(line, mut at).len() > 0 { "One folder at a time, please. Names can't have spaces.\n" } else { change_folder(path) }); return }
     if path.len() == 0 { print("Say which one, such as: notes.txt\n"); return }
     if command == COMMAND_SHOW { show_file(path); return }
     if command == COMMAND_DELETE { print(delete_file(path)); return }
@@ -58,18 +60,25 @@ fn next_word(line: Vec<u64>, mut at: u64) -> Vec<u8> {
     word
 }
 
-fn files_command(path: Vec<u8>) needs { Cpu, Place } {
+/// Lists a folder. With -l, it shows more about each file.
+fn files_command(line: Vec<u64>) needs { Cpu, Place } {
+    let at: u64 = 0
+    let path: Vec<u8> = []
+    let is_long = false
+    while true {
+        let word = next_word(line, mut at)
+        if word.len() == 0 { break }
+        if word[0] != 45 {
+            if path.len() > 0 { print("One folder at a time, please. Names can't have spaces.\n"); return }
+            path = word
+        } else if word.len() == 2 && word[1] == 108 { is_long = true } else { print("The only option so far is -l\n"); return }
+    }
     let list = list_files(path)
     if list.problem.len() > 0 { print(list.problem); return }
     for entry in list.entries {
         if entry.name.len() > 0 && entry.name[0] == 46 { continue } // . and .., and the hidden files that Macs leave
         let saved = begin_print()
-        put_text("  ")
-        for b in entry.name { put_byte(b.to_u64()) }
-        for i: u64 in entry.name.len()..30 { put_text(" ") }
-        put_text(" ")
-        if entry.kind & IS_FOLDER != 0 { put_text("folder") } else { put_decimal(entry.size); put_text(" bytes") }
-        put_text("\n")
+        if is_long { put_long_entry(entry) } else { put_entry(entry) }
         end_print(saved)
         if key_is_waiting() { let _ = read_key(); print("Stopped.\n"); return }
     }
@@ -80,6 +89,48 @@ fn files_command(path: Vec<u8>) needs { Cpu, Place } {
     put_decimal(list.disk)
     put_text("\n")
     end_print(saved)
+}
+
+fn put_entry(entry: Entry) needs { Cpu, Place } {
+    put_text("  ")
+    for b in entry.name { put_byte(b.to_u64()) }
+    for i: u64 in entry.name.len()..30 { put_text(" ") }
+    put_text(" ")
+    if entry.kind & IS_FOLDER != 0 { put_text("folder") } else { put_decimal(entry.size); put_text(" bytes") }
+    put_text("\n")
+}
+
+/// Such as: -rw        120  2026-03-09 17:05  notes.txt
+fn put_long_entry(entry: Entry) needs { Cpu, Place } {
+    let is_folder = entry.kind & IS_FOLDER != 0
+    put_text(if is_folder { "  dr" } else { "  -r" })
+    put_text(if entry.kind & IS_READ_ONLY != 0 { "- " } else { "w " })
+    if is_folder { put_text("         -") } else { put_padded(entry.size, 10, " ") }
+    put_text("  ")
+    let date = entry.stamp >> 16
+    if entry.stamp == NO_STAMP || date == 0 { put_text("-               ") } else {
+        put_decimal(1980 + (date >> 9))
+        put_text("-")
+        put_padded(date >> 5 & 15, 2, "0")
+        put_text("-")
+        put_padded(date & 31, 2, "0")
+        put_text(" ")
+        put_padded(entry.stamp >> 11 & 31, 2, "0")
+        put_text(":")
+        put_padded(entry.stamp >> 5 & 63, 2, "0")
+    }
+    put_text("  ")
+    for b in entry.name { put_byte(b.to_u64()) }
+    put_text("\n")
+}
+
+/// Puts a number with enough of `filler` in front to be `width` wide.
+fn put_padded(number: u64, width: u64, filler: str) needs { Cpu, Place } {
+    let digits: u64 = 1
+    let rest = number / 10
+    while rest > 0 { digits += 1; rest = rest / 10 }
+    for i: u64 in digits..width { put_text(filler) }
+    put_decimal(number)
 }
 
 fn show_file(path: Vec<u8>) needs { Cpu, Place } {

@@ -1,7 +1,8 @@
 /// Files, for the rest of BloodOS: read_file, save_file, copy_file, move_file, delete_file, make_folder
 /// and list_files.
 ///
-/// A path is a name, or folders and a name with / between them, as bytes. Each function returns
+/// A path is a name, or folders and a name with / between them, as bytes. It starts at the current folder
+/// of the terminal that the thread belongs to, or at the main one if it starts with /. Each function returns
 /// what went wrong as text to print, or nothing if it worked.
 ///
 /// They use the first disk with a FAT32 file system, preferring virtio-scsi ones. One thing at a time:
@@ -18,8 +19,9 @@ const FILE_NOT_FOUND: str = "There's no file or folder with that name.\n"
 struct Contents { problem: str, data: Vec<u8> }
 struct Listing { problem: str, entries: Vec<Entry>, free: u64, disk: u64 }
 
-/// Where a path leads: the folder's first cluster, and the last name. `through` has every folder on the way.
-struct Path { problem: str, folder: u64, name: Vec<u8>, through: Vec<u64> }
+/// Where a path leads: the folder's first cluster, and the last name. `through` has every folder on
+/// the way, and `full` their names.
+struct Path { problem: str, folder: u64, name: Vec<u8>, through: Vec<u64>, full: Vec<u8> }
 
 /// Takes a turn and makes sure there's a disk with files. If not, says so, and the turn is over.
 fn begin_files() -> str needs { Cpu, Place } {
@@ -52,21 +54,73 @@ fn problem_or(otherwise: str) -> str needs { Cpu, Place } { if fact(FILES_FAILED
 
 fn folder_cluster(entry: Entry) -> u64 needs { Cpu, Place } { if entry.cluster == 0 { fact(FILES_ROOT) } else { entry.cluster } }
 
+/// Puts the current folder in front of a path, unless it starts with /. Then takes out . and .. and
+/// extra slashes. What's left ends with / if it can only be a folder.
+fn full_path(path: Vec<u8>) -> Vec<u8> needs { Cpu, Place } {
+    let whole: Vec<u8> = []
+    if path.len() == 0 || path[0] != 47 { whole = current_folder(); whole.push(47) }
+    for b in path { whole.push(b) }
+    whole.push(47) // so that every name has one after it
+
+    let full: Vec<u8> = []
+    let name: Vec<u8> = []
+    let is_folder = true
+    for i: u64 in 0..whole.len() {
+        if whole[i] != 47 { name.push(whole[i]); continue }
+        let is_up = name.len() == 2 && name[0] == 46 && name[1] == 46
+        if is_up { // take the last name off. The main folder is as far up as it goes.
+            while full.len() > 0 { if (full.pop() ?? 47) == 47 { break } }
+            is_folder = true
+        } else if is_dot(name) {
+            is_folder = true
+        } else if name.len() > 0 {
+            full.push(47)
+            for b in name { full.push(b) }
+            is_folder = false
+        } else if i + 1 == whole.len() {
+            is_folder = true // the path ended with a slash
+        }
+        name = []
+    }
+    if is_folder { full.push(47) }
+    full
+}
+
 /// Goes through the folders in a path.
 fn follow_path(path: Vec<u8>) -> Path needs { Cpu, Place } {
-    let result = Path { problem: "", folder: fact(FILES_ROOT), name: [], through: [] }
-    for b in path {
+    let result = Path { problem: "", folder: fact(FILES_ROOT), name: [], through: [], full: [] }
+    let inside: u64 = 0 // how many folders are because of where we are, not what was typed
+    if path.len() == 0 || path[0] != 47 { for b in current_folder() { if b == 47 { inside += 1 } } }
+    for b in full_path(path) {
         if b != 47 { result.name.push(b); continue }
-        if result.name.len() == 0 || is_dot(result.name) { result.name = []; continue } // a / at the start, or two in a row, or ./
+        if result.name.len() == 0 { continue } // the / at the start
         let folder = read_folder(result.folder)
         if !folder.good { result.problem = problem_or(DAMAGED); return result }
         let number = find_entry(folder, result.name)
-        if number == NOT_FOUND || folder.entries[number].kind & IS_FOLDER == 0 { result.problem = "There's no folder with that name.\n"; return result }
+        if number == NOT_FOUND || folder.entries[number].kind & IS_FOLDER == 0 {
+            result.problem = if result.through.len() < inside { "The folder you were in is gone. Type cd to go to the main one.\n" } else { "There's no folder with that name.\n" }
+            return result
+        }
         result.folder = folder_cluster(folder.entries[number])
         result.through.push(result.folder)
+        result.full.push(47)
+        for c in folder.entries[number].name { result.full.push(c) }
         result.name = []
     }
     result
+}
+
+/// Goes to a folder: from now on, paths in this terminal start there. Nothing means the main one.
+fn change_folder(path: Vec<u8>) -> str needs { Cpu, Place } {
+    if path.len() == 0 { let _ = set_current_folder([]); return "" }
+    let problem = begin_files()
+    if problem.len() > 0 { return problem }
+    let whole = path.clone()
+    whole.push(47)
+    let place = follow_path(whole)
+    end_files()
+    if place.problem.len() > 0 { return place.problem }
+    if set_current_folder(place.full) { "" } else { "That's too many folders inside each other.\n" }
 }
 
 fn is_dot(name: Vec<u8>) -> bool { name.len() == 1 && name[0] == 46 }
@@ -107,10 +161,10 @@ fn save_file(path: Vec<u8>, data: Vec<u8>) -> str needs { Cpu, Place } {
 }
 
 fn save_file_now(path: Vec<u8>, data: Vec<u8>) -> str needs { Cpu, Place } {
-    save_at(follow_path(path), data)
+    save_at(follow_path(path), data, NO_STAMP)
 }
 
-fn save_at(place: Path, data: Vec<u8>) -> str needs { Cpu, Place } {
+fn save_at(place: Path, data: Vec<u8>, stamp: u64) -> str needs { Cpu, Place } {
     if place.problem.len() > 0 { return place.problem.clone() }
     if !is_good_name(place.name) { return "That isn't a name for a file. Names look like notes.txt\n" }
     if data.len() > LARGEST_FILE { return "That's too big for one file.\n" }
@@ -132,7 +186,7 @@ fn save_at(place: Path, data: Vec<u8>) -> str needs { Cpu, Place } {
     let first = if chain.len() == 0 { 0 } else { chain[0] }
 
     if number == NOT_FOUND {
-        if add_file_entry(mut folder, place.name, 32, first, data.len()) { return "" }
+        if add_file_entry(mut folder, place.name, 32, first, data.len(), stamp) { return "" }
         free_chain(chain)
         let _ = save_fat()
         return problem_or(DISK_FULL)
@@ -141,7 +195,7 @@ fn save_at(place: Path, data: Vec<u8>) -> str needs { Cpu, Place } {
     // Then the entry, which is in one sector, so it changes all at once. Then what it had before.
     let at = folder.entries[number].at
     let old = folder.entries[number].cluster
-    set_entry_data(mut folder.data, at, first, data.len())
+    set_entry_data(mut folder.data, at, first, data.len(), stamp)
     if !save_folder(folder, at, at + ENTRY_SIZE, false) { return DISK_FAILED }
     if old != 0 { free_chain(chain_from(old, fact(FILES_END))) }
     if save_fat() { "" } else { DISK_FAILED }
@@ -151,7 +205,7 @@ fn save_at(place: Path, data: Vec<u8>) -> str needs { Cpu, Place } {
 fn follow_destination(to: Vec<u8>, name: Vec<u8>) -> Path needs { Cpu, Place } {
     let place = follow_path(to)
     if place.problem.len() > 0 { return place }
-    if place.name.len() == 0 || is_dot(place.name) { place.name = name.clone(); return place }
+    if place.name.len() == 0 { place.name = name.clone(); return place }
     let folder = read_folder(place.folder)
     if !folder.good { place.problem = problem_or(DAMAGED); return place }
     let number = find_entry(folder, place.name)
@@ -202,7 +256,7 @@ fn copy_or_move(from: Vec<u8>, to: Vec<u8>, is_move: bool) -> str needs { Cpu, P
 
     let data: Vec<u8> = []
     let problem = read_file_now(from, mut data)
-    if problem.len() == 0 { problem = save_at(place, data) }
+    if problem.len() == 0 { problem = save_at(place, data, if is_move { entry.stamp } else { NO_STAMP }) }
     if problem.len() > 0 || !is_move { return problem }
     delete_file_now(from) // last, so a power cut leaves at least one of them
 }
@@ -219,9 +273,9 @@ fn move_folder(source: Path, entry: Entry, place: Path) -> str needs { Cpu, Plac
     // Every folder has a second entry, .. , for the one it's in.
     if inside.entries.len() < 2 || inside.entries[1].at != ENTRY_SIZE || inside.entries[1].kind & IS_FOLDER == 0 { return DAMAGED }
 
-    if !add_file_entry(mut target, place.name, entry.kind, entry.cluster, 0) { return problem_or(DISK_FULL) }
+    if !add_file_entry(mut target, place.name, entry.kind, entry.cluster, 0, entry.stamp) { return problem_or(DISK_FULL) }
     if place.folder != source.folder {
-        set_entry_data(mut inside.data, ENTRY_SIZE, if place.folder == fact(FILES_ROOT) { 0 } else { place.folder }, 0)
+        set_entry_data(mut inside.data, ENTRY_SIZE, if place.folder == fact(FILES_ROOT) { 0 } else { place.folder }, 0, NO_STAMP)
         if !save_folder(inside, ENTRY_SIZE, ENTRY_SIZE * 2, false) { return DISK_FAILED }
     }
     let folder = read_folder(source.folder) // again, because it may be the one that just changed
@@ -283,31 +337,40 @@ fn make_folder_now(path: Vec<u8>) -> str needs { Cpu, Place } {
     set_text(mut data, ENTRY_SIZE, "..         ")
     data[11] = IS_FOLDER.to_u8()
     data[ENTRY_SIZE + 11] = IS_FOLDER.to_u8()
-    set_entry_data(mut data, 0, chain[0], 0)
-    set_entry_data(mut data, ENTRY_SIZE, if place.folder == fact(FILES_ROOT) { 0 } else { place.folder }, 0)
+    set_entry_data(mut data, 0, chain[0], 0, NO_STAMP)
+    set_entry_data(mut data, ENTRY_SIZE, if place.folder == fact(FILES_ROOT) { 0 } else { place.folder }, 0, NO_STAMP)
     if !write_chain(chain, data) || !save_fat() { return DISK_FAILED }
-    if add_file_entry(mut folder, place.name, IS_FOLDER, chain[0], 0) { return "" }
+    if add_file_entry(mut folder, place.name, IS_FOLDER, chain[0], 0, NO_STAMP) { return "" }
     free_chain(chain)
     let _ = save_fat()
     problem_or(DISK_FULL)
 }
 
-/// What's in a folder, or in the main one if the path is empty.
+/// What's in a folder, or in the current one if the path is empty. For a file, that's just the file.
 fn list_files(path: Vec<u8>) -> Listing needs { Cpu, Place } {
     let result = Listing { problem: begin_files(), entries: [], free: 0, disk: 0 }
     if result.problem.len() > 0 { return result }
-    let whole = path.clone()
-    whole.push(47) // so that the last name counts as a folder too
-    let place = follow_path(whole)
-    result.problem = place.problem.clone()
-    if place.problem.len() == 0 {
-        let folder = read_folder(place.folder)
-        if folder.good { result.entries = folder.entries.clone() } else { result.problem = problem_or(DAMAGED) }
-        result.free = free_clusters() * cluster_size()
-        result.disk = fact(FILES_DISK)
-    }
+    result.problem = list_files_now(path, mut result.entries)
+    result.free = free_clusters() * cluster_size()
+    result.disk = fact(FILES_DISK)
     end_files()
     result
+}
+
+fn list_files_now(path: Vec<u8>, mut entries: Vec<Entry>) -> str needs { Cpu, Place } {
+    let place = follow_path(path)
+    if place.problem.len() > 0 { return place.problem }
+    let folder = read_folder(place.folder)
+    if !folder.good { return problem_or(DAMAGED) }
+    if place.name.len() > 0 {
+        let number = find_entry(folder, place.name)
+        if number == NOT_FOUND { return FILE_NOT_FOUND }
+        if folder.entries[number].kind & IS_FOLDER == 0 { entries.push(folder.entries[number].clone()); return "" }
+        folder = read_folder(folder_cluster(folder.entries[number]))
+        if !folder.good { return problem_or(DAMAGED) }
+    }
+    for entry in folder.entries { entries.push(entry.clone()) }
+    ""
 }
 
 /// Makes a disk ready for files, and uses it from now on. The caller has checked that it's all right.
