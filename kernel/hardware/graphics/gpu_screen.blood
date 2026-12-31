@@ -25,10 +25,9 @@ const SET_SAMPLERS: u64 = 18
 const SAMPLER_VIEW: u64 = 6
 const SAMPLER: u64 = 7
 
-// The picture of letters has slots of 16 by 24 pixels, 16 in each row, one for each shape.
-const LETTER_PICTURE_SIZE: u64 = 256
-const SLOT_WIDTH: u64 = 16
-const SLOT_HEIGHT: u64 = 24
+// The picture of letters starts with a row for the other shapes, then has rows of letters for each size.
+const LETTER_PICTURE_WIDTH: u64 = 1024
+const LETTER_PICTURE_HEIGHT: u64 = 512
 
 const POINTS_PER_LETTER: u64 = 6
 const LETTER_FLOATS: u64 = 24 // for each point, its place on the screen and in the picture
@@ -44,7 +43,7 @@ const GPU_FRAMES: u64 = 16
 const GPU_NEXT: u64 = 24 // when to show the next frame that stays
 const FRAMES_PER_SECOND: u64 = 60
 
-const LETTER_POINT_SHADER: str = "VERT\nDCL IN[0]\nDCL OUT[0], POSITION\nDCL OUT[1], GENERIC[0]\nDCL CONST[0]\nIMM[0] FLT32 { 0.00390625, 1.0, 0.0, 0.0 }\nMAD OUT[0].xy, IN[0].xyyy, CONST[0].xyyy, CONST[0].zwww\nMOV OUT[0].zw, IMM[0].zzzy\nMUL OUT[1], IN[0].zwzz, IMM[0].xxxx\nEND\n"
+const LETTER_POINT_SHADER: str = "VERT\nDCL IN[0]\nDCL OUT[0], POSITION\nDCL OUT[1], GENERIC[0]\nDCL CONST[0]\nIMM[0] FLT32 { 0.0009765625, 1.0, 0.0, 0.001953125 }\nMAD OUT[0].xy, IN[0].xyyy, CONST[0].xyyy, CONST[0].zwww\nMOV OUT[0].zw, IMM[0].zzzy\nMUL OUT[1], IN[0].zwzz, IMM[0].xwxx\nEND\n"
 
 /// The picture says how much of the colour to use, and so does the colour's fourth number.
 const LETTER_PIXEL_SHADER: str = "FRAG\nDCL IN[0], GENERIC[0], PERSPECTIVE\nDCL OUT[0], COLOR\nDCL SAMP[0]\nDCL SVIEW[0], 2D, FLOAT\nDCL CONST[0]\nDCL TEMP[0]\nTEX TEMP[0], IN[0], SAMP[0], 2D\nMOV OUT[0].xyz, CONST[0].xyzz\nMUL OUT[0].w, TEMP[0].xxxx, CONST[0].wwww\nEND\n"
@@ -67,7 +66,7 @@ fn start_gpu_screen(card: u64) -> bool needs { Cpu, Place } {
         create_3d_resource(SCREEN_CONTEXT, SCREEN_PICTURES + 1, KIND_PICTURE, FORMAT_BLUE_GREEN_RED, picture_uses, width, height) &&
         give_screen_memory(card, SCREEN_PICTURES) &&
         give_screen_memory(card, SCREEN_PICTURES + 1) &&
-        create_3d_resource(SCREEN_CONTEXT, LETTER_PICTURE, KIND_PICTURE, FORMAT_WITH_ALPHA, FOR_READING, LETTER_PICTURE_SIZE, LETTER_PICTURE_SIZE) &&
+        create_3d_resource(SCREEN_CONTEXT, LETTER_PICTURE, KIND_PICTURE, FORMAT_WITH_ALPHA, FOR_READING, LETTER_PICTURE_WIDTH, LETTER_PICTURE_HEIGHT) &&
         create_3d_resource(SCREEN_CONTEXT, LETTER_POINTS, KIND_BUFFER, 0x40, FOR_POINTS, points_size, 1) &&
         send_letter_picture() &&
         run_3d(SCREEN_CONTEXT, set_up_letters())
@@ -132,14 +131,37 @@ fn place_letters(mut list: Vec<u64>, x: u64, y: u64) needs { Cpu, Place } {
     add_3d(mut list, SET_CONSTANTS, 0, [POINT_SHADER, 0, bits(across), bits(down), bits(x.to_f32() * across - 1.0), bits(y.to_f32() * down + 1.0)])
 }
 
+/// Where a shape is in the picture of letters, and how big.
+struct Slot { x: u64, y: u64, width: u64, height: u64 }
+
+fn slot_of(shape: u64) -> Slot {
+    if shape < FIRST_LETTER { return Slot { x: shape * SHAPE_WIDTH, y: 0, width: SHAPE_WIDTH, height: SHAPE_HEIGHT } }
+    let size = (shape - FIRST_LETTER) / LETTER_COUNT
+    let number = (shape - FIRST_LETTER) % LETTER_COUNT
+    let y = SHAPE_HEIGHT
+    for i: u64 in 0..size {
+        let in_row = LETTER_PICTURE_WIDTH / TEXT_WIDTHS[i]
+        y += (LETTER_COUNT + in_row - 1) / in_row * TEXT_HEIGHTS[i]
+    }
+    let width = TEXT_WIDTHS[size]
+    let height = TEXT_HEIGHTS[size]
+    let in_row = LETTER_PICTURE_WIDTH / width
+    Slot { x: number % in_row * width, y: y + number / in_row * height, width: width, height: height }
+}
+
 fn send_letter_picture() -> bool needs { Cpu, Place } {
     let list: Vec<u64> = []
-    for slot: u64 in 0..SHAPE_COUNT {
-        let fill: Vec<u64> = [LETTER_PICTURE, 0, 0, CELL_WIDTH * 4, 0, slot % 16 * SLOT_WIDTH, slot / 16 * SLOT_HEIGHT, 0, CELL_WIDTH, CELL_HEIGHT, 1]
-        for y: u64 in 0..CELL_HEIGHT {
-            for x: u64 in 0..CELL_WIDTH { fill.push(coverage(slot, x, y) * 0x01010101) }
+    for shape: u64 in 0..SHAPE_COUNT {
+        let slot = slot_of(shape)
+        let fill: Vec<u64> = [LETTER_PICTURE, 0, 0, slot.width * 4, 0, slot.x, slot.y, 0, slot.width, slot.height, 1]
+        for y: u64 in 0..slot.height {
+            for x: u64 in 0..slot.width { fill.push(coverage(shape, x, y) * 0x01010101) }
         }
         add_3d(mut list, FILL_RESOURCE, 0, fill)
+        if list.len() > LONGEST_LIST {
+            if !run_3d(SCREEN_CONTEXT, list) { return false }
+            list = []
+        }
     }
     run_3d(SCREEN_CONTEXT, list)
 }
@@ -176,8 +198,10 @@ fn send_text(seen: u64, drawn: u64) -> bool needs { Cpu, Place } {
         let t = terminal_in(seen, number)
         let old = terminal_in(drawn, number)
         let columns = Cpu.load64(t + T_COLUMNS)
-        if Cpu.load64(old + T_COLUMNS) != columns {
+        let size = Cpu.load64(t + T_TEXT_SIZE)
+        if Cpu.load64(old + T_COLUMNS) != columns || Cpu.load64(old + T_TEXT_SIZE) != size {
             Cpu.store64(old + T_COLUMNS, columns)
+            Cpu.store64(old + T_TEXT_SIZE, size)
             let _ = Cpu.fill(old + T_TEXT, 0, LETTERS_PER_TERMINAL) // every letter has a new place
         }
         for row: u64 in 0..Cpu.load64(t + T_ROWS) {
@@ -187,7 +211,7 @@ fn send_text(seen: u64, drawn: u64) -> bool needs { Cpu, Place } {
             if same { continue }
             let points: Vec<u64> = []
             for column: u64 in 0..columns {
-                add_letter(mut points, column * CELL_WIDTH, row * CELL_HEIGHT, CELL_WIDTH, CELL_HEIGHT, shape_of(Cpu.load8(at + column)))
+                add_letter(mut points, column * TEXT_WIDTHS[size], row * TEXT_HEIGHTS[size], TEXT_WIDTHS[size], TEXT_HEIGHTS[size], shape_of(Cpu.load8(at + column), size))
             }
             fill_points(mut list, number * LETTERS_PER_TERMINAL + row * columns, points)
             let _ = Cpu.copy(row_at(old, row), at, MOST_COLUMNS)
@@ -271,21 +295,22 @@ fn wait_for_next_frame(record: u64) needs { Cpu, Place } {
 }
 
 /// Adds the two triangles for one letter or shape, with its top left corner at a pixel.
-fn add_letter(mut points: Vec<u64>, x: u64, y: u64, width: u64, height: u64, slot: u64) {
-    if slot >= NOTHING { // all in one place, so there's nothing to see
+fn add_letter(mut points: Vec<u64>, x: u64, y: u64, width: u64, height: u64, shape: u64) {
+    if shape >= NOTHING { // all in one place, so there's nothing to see
         for i: u64 in 0..LETTER_FLOATS { points.push(0) }
         return
     }
-    // A solid piece of any size stretches one that's in the picture.
-    let from_width = if slot == SOLID { CELL_WIDTH } else { width }
-    let from_height = if slot == SOLID { CELL_HEIGHT } else { height }
+    // A solid piece of any size stretches one that's in the picture. The others are as big as they look.
+    let slot = slot_of(shape)
+    let from_width = if shape == SOLID { slot.width } else { width }
+    let from_height = if shape == SOLID { slot.height } else { height }
     let is_right: [u64; 6] = [0, 1, 1, 0, 1, 0]
     let is_low: [u64; 6] = [0, 0, 1, 0, 1, 1]
     for i: u64 in 0..POINTS_PER_LETTER {
         points.push(bits((x + is_right[i] * width).to_f32()))
         points.push(bits((y + is_low[i] * height).to_f32()))
-        points.push(bits((slot % 16 * SLOT_WIDTH + is_right[i] * from_width).to_f32()))
-        points.push(bits((slot / 16 * SLOT_HEIGHT + is_low[i] * from_height).to_f32()))
+        points.push(bits((slot.x + is_right[i] * from_width).to_f32()))
+        points.push(bits((slot.y + is_low[i] * from_height).to_f32()))
     }
 }
 

@@ -18,8 +18,8 @@ const T_CLOSING: u64 = 8 // 1 once its window is closed, until its prompt has no
 const T_SHOWN: u64 = 16 // 1 if it has a window
 const T_X: u64 = 24 // the window's top left corner
 const T_Y: u64 = 32
-const T_COLUMNS: u64 = 40
-const T_ROWS: u64 = 48
+const T_WIDTH: u64 = 40 // how much room there is for text, in pixels
+const T_HEIGHT: u64 = 48
 const T_COLUMN: u64 = 56 // where the next letter goes
 const T_ROW: u64 = 64
 const T_IN_ESCAPE: u64 = 72 // 1 while receiving a command like "clear the screen"
@@ -27,11 +27,14 @@ const T_PROMPT: u64 = 80 // the thread of its command prompt
 const T_ZOOMED: u64 = 88 // 1 if it fills the screen. Then these say where it was:
 const T_OLD_X: u64 = 96
 const T_OLD_Y: u64 = 104
-const T_OLD_COLUMNS: u64 = 112
-const T_OLD_ROWS: u64 = 120
+const T_OLD_WIDTH: u64 = 112
+const T_OLD_HEIGHT: u64 = 120
 const T_KEYS_ADDED: u64 = 128 // these counts only go up. Key number n is at n % KEYS_SIZE.
 const T_KEYS_TAKEN: u64 = 136
-const T_KEYS: u64 = 144
+const T_COLUMNS: u64 = 144 // how many letters fit
+const T_ROWS: u64 = 152
+const T_TEXT_SIZE: u64 = 160 // which of the sizes in font.blood
+const T_KEYS: u64 = 168
 const KEYS_SIZE: u64 = 1024
 const T_TEXT: u64 = T_KEYS + KEYS_SIZE // MOST_COLUMNS bytes for each row
 const TERMINAL_SIZE: u64 = 12800
@@ -108,8 +111,12 @@ fn scroll(t: u64, count: u64) needs { Cpu } {
     }
 }
 
-/// Changes how much of the text there's room for, keeping the place where letters go in view.
-fn resize_terminal(t: u64, columns: u64, rows: u64) needs { Cpu } {
+/// Works out how many letters fit, after the room or the size of the text changed. Keeps the place where
+/// letters go in view.
+fn fit_text(t: u64) needs { Cpu } {
+    let size = Cpu.load64(t + T_TEXT_SIZE)
+    let columns = larger(smaller(Cpu.load64(t + T_WIDTH) / TEXT_WIDTHS[size], MOST_COLUMNS), 1)
+    let rows = larger(smaller(Cpu.load64(t + T_HEIGHT) / TEXT_HEIGHTS[size], MOST_ROWS), 1)
     let row = Cpu.load64(t + T_ROW)
     if row >= rows {
         scroll(t, row + 1 - rows)
@@ -119,6 +126,8 @@ fn resize_terminal(t: u64, columns: u64, rows: u64) needs { Cpu } {
     Cpu.store64(t + T_COLUMNS, columns)
     Cpu.store64(t + T_ROWS, rows)
 }
+
+fn larger(a: u64, b: u64) -> u64 { if a > b { a } else { b } }
 
 /// Adds a byte to a terminal's text.
 fn show_byte(t: u64, byte: u64) needs { Cpu } {

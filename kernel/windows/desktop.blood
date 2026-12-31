@@ -2,7 +2,7 @@
 /// and opens, closes, moves and resizes windows. draw.blood says what they look like.
 ///
 /// The icon in the panel, or Ctrl-N, opens a terminal. Ctrl-W closes the one in front, and Ctrl-Tab
-/// brings the next one there.
+/// brings the next one there. Ctrl-plus and Ctrl-minus change the size of its text, and Ctrl-0 undoes that.
 ///
 /// The console's lock covers all of it. Functions that say so expect the caller to hold it.
 namespace bloodos
@@ -16,7 +16,8 @@ const CLOSE_AT: u64 = 10 // from the window's left edge
 const ZOOM_AT: u64 = 30
 const BUTTON_DOWN: u64 = 7
 const GRIP: u64 = 18 // how big a corner you can resize by
-const FEWEST_COLUMNS: u64 = 24
+const FEWEST_COLUMNS: u64 = 16
+const NARROWEST: u64 = 240 // so that the title fits, in pixels
 const FEWEST_ROWS: u64 = 4
 
 // Where things are in the space that boot/cpu.S sets aside. The terminals come after these.
@@ -40,8 +41,8 @@ const DRAG_CORNER: u64 = 2
 
 const NO_WINDOW: u64 = 0xffffffff
 
-fn window_width(t: u64) -> u64 needs { Cpu } { Cpu.load64(t + T_COLUMNS) * CELL_WIDTH + 2 * EDGE }
-fn window_height(t: u64) -> u64 needs { Cpu } { TITLE_HEIGHT + Cpu.load64(t + T_ROWS) * CELL_HEIGHT + 2 * EDGE }
+fn window_width(t: u64) -> u64 needs { Cpu } { Cpu.load64(t + T_WIDTH) + 2 * EDGE }
+fn window_height(t: u64) -> u64 needs { Cpu } { TITLE_HEIGHT + Cpu.load64(t + T_HEIGHT) + 2 * EDGE }
 fn less(a: u64, b: u64) -> u64 { if a > b { a - b } else { 0 } }
 
 fn window_at_place(desktop: u64, place: u64) -> u64 needs { Cpu } { Cpu.load64(desktop + WINDOW_ORDER + place * 8) }
@@ -91,8 +92,10 @@ fn place_window(t: u64) needs { Cpu, Place } {
     let step = Cpu.load64(Place.screen().raw() + WINDOW_COUNT) % 5 * 28
     Cpu.store64(t + T_X, 30 + step)
     Cpu.store64(t + T_Y, PANEL_HEIGHT + 20 + step)
-    Cpu.store64(t + T_COLUMNS, smaller(72, less(machine(SCREEN_WIDTH), 60) / CELL_WIDTH))
-    Cpu.store64(t + T_ROWS, smaller(28, less(machine(SCREEN_HEIGHT), 120) / CELL_HEIGHT))
+    let size = USUAL_SIZE
+    Cpu.store64(t + T_WIDTH, smaller(80 * TEXT_WIDTHS[size], less(machine(SCREEN_WIDTH), 60)))
+    Cpu.store64(t + T_HEIGHT, smaller(28 * TEXT_HEIGHTS[size], less(machine(SCREEN_HEIGHT), 120)))
+    Cpu.store64(t + T_TEXT_SIZE, size)
     Cpu.store64(t + T_ZOOMED, 0)
 }
 
@@ -104,6 +107,7 @@ fn open_window() needs { Cpu, Place } {
         if Cpu.load64(t + T_STATE) != T_FREE { continue }
         place_window(t)
         clear_terminal(t)
+        fit_text(t)
         Cpu.store64(t + T_IN_ESCAPE, 0)
         Cpu.store64(t + T_KEYS_TAKEN, Cpu.load64(t + T_KEYS_ADDED))
         Cpu.store64(t + T_CLOSING, 0)
@@ -127,16 +131,18 @@ fn zoom_window(t: u64) needs { Cpu, Place } {
     if Cpu.load64(t + T_ZOOMED) == 1 {
         Cpu.store64(t + T_X, Cpu.load64(t + T_OLD_X))
         Cpu.store64(t + T_Y, Cpu.load64(t + T_OLD_Y))
-        resize_terminal(t, Cpu.load64(t + T_OLD_COLUMNS), Cpu.load64(t + T_OLD_ROWS))
+        Cpu.store64(t + T_WIDTH, Cpu.load64(t + T_OLD_WIDTH))
+        Cpu.store64(t + T_HEIGHT, Cpu.load64(t + T_OLD_HEIGHT))
+        fit_text(t)
         Cpu.store64(t + T_ZOOMED, 0)
         return
     }
     for i: u64 in 0..4 { Cpu.store64(t + T_OLD_X + i * 8, Cpu.load64(t + T_X + i * 8)) } // place, then size
     Cpu.store64(t + T_X, 0)
     Cpu.store64(t + T_Y, PANEL_HEIGHT)
-    let columns = less(machine(SCREEN_WIDTH), 2 * EDGE) / CELL_WIDTH
-    let rows = less(machine(SCREEN_HEIGHT), PANEL_HEIGHT + TITLE_HEIGHT + 2 * EDGE) / CELL_HEIGHT
-    resize_terminal(t, smaller(columns, MOST_COLUMNS), smaller(rows, MOST_ROWS))
+    Cpu.store64(t + T_WIDTH, less(machine(SCREEN_WIDTH), 2 * EDGE))
+    Cpu.store64(t + T_HEIGHT, less(machine(SCREEN_HEIGHT), PANEL_HEIGHT + TITLE_HEIGHT + 2 * EDGE))
+    fit_text(t)
     Cpu.store64(t + T_ZOOMED, 1)
 }
 
@@ -197,12 +203,13 @@ fn drag(x: u64, y: u64) needs { Cpu, Place } {
         Cpu.store64(t + T_X, new_x)
         Cpu.store64(t + T_Y, new_y)
     } else {
-        let columns = less(x + by_x, Cpu.load64(t + T_X) + 2 * EDGE) / CELL_WIDTH
-        let rows = less(y + by_y, Cpu.load64(t + T_Y) + TITLE_HEIGHT + 2 * EDGE) / CELL_HEIGHT
-        columns = if columns < FEWEST_COLUMNS { FEWEST_COLUMNS } else { smaller(columns, MOST_COLUMNS) }
-        rows = if rows < FEWEST_ROWS { FEWEST_ROWS } else { smaller(rows, MOST_ROWS) }
-        if columns == Cpu.load64(t + T_COLUMNS) && rows == Cpu.load64(t + T_ROWS) { return }
-        resize_terminal(t, columns, rows)
+        let size = Cpu.load64(t + T_TEXT_SIZE)
+        let width = larger(less(x + by_x, Cpu.load64(t + T_X) + 2 * EDGE), larger(FEWEST_COLUMNS * TEXT_WIDTHS[size], NARROWEST))
+        let height = larger(less(y + by_y, Cpu.load64(t + T_Y) + TITLE_HEIGHT + 2 * EDGE), FEWEST_ROWS * TEXT_HEIGHTS[size])
+        if width == Cpu.load64(t + T_WIDTH) && height == Cpu.load64(t + T_HEIGHT) { return }
+        Cpu.store64(t + T_WIDTH, width)
+        Cpu.store64(t + T_HEIGHT, height)
+        fit_text(t)
     }
     Cpu.store64(t + T_ZOOMED, 0)
 }
@@ -214,6 +221,7 @@ fn start_desktop() needs { Cpu, Place } {
     let t = terminal_at(0)
     place_window(t)
     clear_terminal(t)
+    fit_text(t)
     Cpu.store64(t + T_STATE, T_OPENING)
     changed()
 }
@@ -236,9 +244,22 @@ fn move_pointer(x: u64, y: u64, pressed: bool) needs { Cpu, Place } {
     end_print(saved)
 }
 
+/// The window stays as big as it was, so more or less fits in it. The caller holds the lock.
+fn change_text_size(t: u64, what: u64) needs { Cpu, Place } {
+    let old = Cpu.load64(t + T_TEXT_SIZE)
+    let size = if what == USUAL_TEXT { USUAL_SIZE } else if what == BIGGER_TEXT { smaller(old + 1, TEXT_SIZES - 1) } else { less(old, 1) }
+    if Cpu.load64(t + T_WIDTH) < 8 * TEXT_WIDTHS[size] || Cpu.load64(t + T_HEIGHT) < 2 * TEXT_HEIGHTS[size] { return }
+    Cpu.store64(t + T_TEXT_SIZE, size)
+    fit_text(t)
+    changed()
+}
+
 const OPEN: u64 = 0
 const CLOSE: u64 = 1
 const NEXT: u64 = 2
+const BIGGER_TEXT: u64 = 3
+const SMALLER_TEXT: u64 = 4
+const USUAL_TEXT: u64 = 5
 
 /// What the keyboard shortcuts do.
 fn change_windows(what: u64) needs { Cpu, Place } {
@@ -248,7 +269,7 @@ fn change_windows(what: u64) needs { Cpu, Place } {
     let front = front_window()
     Cpu.store64(desktop + DRAGGING, DRAG_NOTHING)
     if what == OPEN { open_window() } else if front != NO_WINDOW {
-        if what == CLOSE { close_window(front) } else { bring_to_front(window_at_place(desktop, 0)) }
+        if what == CLOSE { close_window(front) } else if what == NEXT { bring_to_front(window_at_place(desktop, 0)) } else { change_text_size(terminal_at(front), what) }
     }
     end_print(saved)
 }

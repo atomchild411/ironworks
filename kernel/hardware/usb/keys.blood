@@ -23,6 +23,11 @@ const COMMAND: u64 = 0x88 // also the Windows key
 const KEY_N: u64 = 17
 const KEY_W: u64 = 26
 const KEY_TAB: u64 = 43
+const KEY_0: u64 = 39
+const KEY_MINUS: u64 = 45
+const KEY_PLUS: u64 = 46 // with or without Shift
+const KEY_PAD_MINUS: u64 = 86
+const KEY_PAD_PLUS: u64 = 87
 
 const REPEAT_AFTER_MS: u64 = 400
 const REPEAT_EVERY_MS: u64 = 30
@@ -77,9 +82,13 @@ fn repeat_key(mut keyboard: Keyboard) needs { Cpu, Place } {
 /// Ctrl or Command with some keys is for the desktop. Returns whether this was one.
 fn use_shortcut(keyboard: Keyboard, key: u64) -> bool needs { Cpu, Place } {
     if keyboard.modifiers & (CTRL | COMMAND) == 0 { return false }
-    if key == KEY_N { change_windows(OPEN) } else if key == KEY_W { change_windows(CLOSE) } else if key == KEY_TAB { change_windows(NEXT) } else {
-        return keyboard.modifiers & COMMAND != 0 // nothing else uses Command
-    }
+    if key == KEY_N { change_windows(OPEN) }
+    else if key == KEY_W { change_windows(CLOSE) }
+    else if key == KEY_TAB { change_windows(NEXT) }
+    else if key == KEY_PLUS || key == KEY_PAD_PLUS { change_windows(BIGGER_TEXT) }
+    else if key == KEY_MINUS || key == KEY_PAD_MINUS { change_windows(SMALLER_TEXT) }
+    else if key == KEY_0 { change_windows(USUAL_TEXT) }
+    else { return keyboard.modifiers & COMMAND != 0 } // nothing else uses Command
     true
 }
 

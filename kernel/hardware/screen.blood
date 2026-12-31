@@ -4,10 +4,6 @@
 /// whose graphics card can't. It's slower, so it leaves out the shadows.
 namespace bloodos
 
-const PIXELS_PER_DOT: u64 = 2 // pixels, across and down
-const CELL_WIDTH: u64 = 12 // 6 dots: 5 for the letter, 1 for the gap
-const CELL_HEIGHT: u64 = 20 // 10 dots: 8 for the letter, 2 for the gap
-
 fn smaller(a: u64, b: u64) -> u64 { if a < b { a } else { b } }
 
 fn start_screen() needs { Cpu, Place } {
@@ -36,15 +32,6 @@ fn show_on_screen(number: u64, byte: u64) needs { Cpu, Place } {
     if Cpu.load64(terminal_at(number) + T_SHOWN) == 1 { changed() }
 }
 
-/// Whether a pixel of a letter's cell is part of the letter.
-fn is_lit(letter: u64, x: u64, y: u64) -> bool {
-    if letter <= 32 || letter >= 127 { return false }
-    let dot_x = x / PIXELS_PER_DOT
-    let dot_y = y / PIXELS_PER_DOT
-    // The first dot of space is above the letter, the rest below it.
-    dot_x < 5 && dot_y >= 1 && dot_y < 9 && FONT[letter - 32] >> ((4 - dot_x) * 8 + dot_y - 1) & 1 == 1
-}
-
 /// Draws a copy of the desktop in `memory`, which has the screen's size and `line` bytes for each line.
 fn draw_desktop(desktop: u64, memory: u64, line: u64) needs { Cpu, Place } {
     let width = machine(SCREEN_WIDTH)
@@ -61,7 +48,7 @@ fn draw_desktop(desktop: u64, memory: u64, line: u64) needs { Cpu, Place } {
     }
 }
 
-fn draw_piece(piece: Piece, memory: u64, line: u64, width: u64, height: u64) needs { Cpu } {
+fn draw_piece(piece: Piece, memory: u64, line: u64, width: u64, height: u64) needs { Cpu, Place } {
     if piece.strength != SOLID_ALL || piece.x >= width || piece.y >= height { return }
     let across = smaller(piece.width, width - piece.x)
     let down = smaller(piece.height, height - piece.y)
@@ -87,30 +74,33 @@ fn mix_colours(old: u64, new: u64, amount: u64) -> u64 {
     mixed
 }
 
-fn draw_terminal(t: u64, piece: Piece, memory: u64, line: u64, width: u64, height: u64) needs { Cpu } {
+fn draw_terminal(t: u64, piece: Piece, memory: u64, line: u64, width: u64, height: u64) needs { Cpu, Place } {
+    let size = Cpu.load64(t + T_TEXT_SIZE)
+    let across = TEXT_WIDTHS[size]
+    let down = TEXT_HEIGHTS[size]
+    let font = font_of(size)
     for row: u64 in 0..Cpu.load64(t + T_ROWS) {
         for column: u64 in 0..Cpu.load64(t + T_COLUMNS) {
             let letter = Cpu.load8(row_at(t, row) + column)
-            let x = piece.x + column * CELL_WIDTH
-            let y = piece.y + row * CELL_HEIGHT
-            if letter > 32 && letter < 127 && x + CELL_WIDTH <= width && y + CELL_HEIGHT <= height {
-                draw_letter(FONT[letter - 32], memory + y * line + x * 4, line, piece.colour)
+            let x = piece.x + column * across
+            let y = piece.y + row * down
+            if letter > 32 && letter < 127 && x + across <= width && y + down <= height {
+                draw_letter(part_of(font, (letter - 33) * across * down, across * down), across, memory + y * line + x * 4, line, piece.colour)
             }
         }
     }
 }
 
-/// Draws only the dots of a letter, each two pixels across and down.
-fn draw_letter(dots: u64, at: u64, line: u64, colour: u64) needs { Cpu } {
-    for x: u64 in 0..5 {
-        let part = dots >> ((4 - x) * 8) & 0xff
-        for y: u64 in 0..8 {
-            if part >> y & 1 == 0 { continue }
-            let dot = at + (y + 1) * 2 * line + x * 8
-            Cpu.store32(dot, colour)
-            Cpu.store32(dot + 4, colour)
-            Cpu.store32(dot + line, colour)
-            Cpu.store32(dot + line + 4, colour)
+fn draw_letter(picture: Memory, across: u64, at: u64, line: u64, colour: u64) needs { Cpu } {
+    let start = at
+    let from: u64 = 0
+    while from < picture.size {
+        for x: u64 in 0..across {
+            let amount = get8(picture, from + x)
+            if amount == 0 { continue }
+            Cpu.store32(start + x * 4, if amount == 255 { colour } else { mix_colours(Cpu.load32(start + x * 4), colour, amount) })
         }
+        from += across
+        start += line
     }
 }

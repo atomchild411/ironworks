@@ -33,7 +33,8 @@ the commands, `demo` for a tour, and `off` or Ctrl-C to quit. Backspace works, C
 | **`kernel/hardware/`** | **Devices and the CPU** |
 | `machine.blood` | Finds out what hardware there is |
 | `console.blood` | Prints to the right terminal, and the serial port |
-| `screen.blood`, `font.blood` | Draws the desktop if the graphics card can't |
+| `screen.blood` | Draws the desktop if the graphics card can't |
+| `font.blood`, `font.bin` | The letters, DejaVu Sans Mono at eight sizes. `tools/make_font.swift` makes them from a font file |
 | `interrupts.blood` | The interrupt controller, versions 2 and 3 |
 | `keyboard.blood` | Receives what you type over the serial port |
 | `virtio.blood` | What all virtio devices have in common |
@@ -98,6 +99,7 @@ The desktop starts empty. The icon at the top left, or Ctrl-N, opens a terminal,
 | Close it | Click the red button, or Ctrl-W |
 | Fill the screen, or go back | Click the green button |
 | Switch windows | Click one, or Ctrl-Tab |
+| Make the text bigger or smaller | Ctrl-plus or Ctrl-minus. Ctrl-0 goes back to the usual size |
 
 The Command key works like Ctrl for these, if your Mac lets it through. The first terminal is also the
 serial port, so it carries on when you close its window, and the next one you open brings it back.

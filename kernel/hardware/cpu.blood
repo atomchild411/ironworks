@@ -57,6 +57,7 @@ extern service Place {
     @c_symbol("cpu_free_areas") fn free_areas() -> std.ffi.CFn<u64>
     @c_symbol("cpu_keys_lock") fn keys_lock() -> std.ffi.CFn<u64>
     @c_symbol("cpu_machine") fn machine() -> std.ffi.CFn<u64>
+    @c_symbol("cpu_font") fn font() -> std.ffi.CFn<u64>
     @c_symbol("cpu_screen") fn screen() -> std.ffi.CFn<u64>
     @c_symbol("cpu_disks") fn disks() -> std.ffi.CFn<u64>
     @c_symbol("cpu_files") fn files() -> std.ffi.CFn<u64>

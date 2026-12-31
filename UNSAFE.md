@@ -38,10 +38,10 @@ as before.
 | `kernel/hardware/keyboard.blood` | Serial port registers |
 | `kernel/hardware/machine.blood` | Reads the firmware's tables |
 | `kernel/hardware/screen.blood` | Draws straight into the screen's memory |
-| `kernel/hardware/disks/disks.blood` | The list of disks and each controller's record. Data and records go through checked memory |
-| `kernel/hardware/graphics/card.blood` | Requests shared with the card |
-| `kernel/hardware/graphics/gpu_screen.blood` | Pictures shared with the card |
-| `kernel/hardware/usb/devices.blood` | Descriptions that devices send |
+| `kernel/hardware/disks/disks.blood` | Says what its thread function is |
+| `kernel/hardware/graphics/card.blood` | Says what its thread functions are |
+| `kernel/hardware/graphics/gpu_screen.blood` | Reads a copy of the terminals' text |
+| `kernel/hardware/usb/devices.blood` | Says what its thread function is |
 | `kernel/threads/scheduler.blood` | Threads' records and stacks |
 | `kernel/threads/thread.blood` | Threads' records and stacks |
 | `kernel/threads/turns.blood` | A number that several cores change |

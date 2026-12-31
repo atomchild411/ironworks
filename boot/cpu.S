@@ -339,3 +339,9 @@ cpu_machine:
 .global environ
 environ:        .quad no_variables
 no_variables:   .quad 0
+
+// The letters for the screen. See kernel/hardware/font.blood.
+.section .rodata
+.balign 64
+.global cpu_font
+cpu_font:           .incbin "kernel/hardware/font.bin"
