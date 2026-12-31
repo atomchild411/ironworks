@@ -7,6 +7,7 @@ namespace bloodos
 
 // What we know about each disk. boot/cpu.S has space for the count, then these.
 const MOST_DISKS: u64 = 8
+const DISKS_TESTING: u64 = 8
 const DISK_LIST: u64 = 64
 const DISK_SIZE: u64 = 64
 const DISK_KIND: u64 = 0

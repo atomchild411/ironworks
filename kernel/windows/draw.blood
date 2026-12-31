@@ -1,0 +1,199 @@
+/// What the desktop looks like, as a list of pieces from back to front. The graphics card draws them
+/// (gpu_screen.blood), or if it can't, we do (screen.blood).
+namespace bloodos
+
+const DESKTOP_COLOUR: u64 = 0x43242c
+const PANEL_COLOUR: u64 = 0x1c1a1d
+const PANEL_TEXT: u64 = 0xd8d4d6
+const DIM_TEXT: u64 = 0x8e888c
+const LAUNCHER_COLOUR: u64 = 0x3a363b
+const TITLE_COLOUR: u64 = 0x343136
+const TITLE_BEHIND: u64 = 0x29272b // for windows that aren't in front
+const WINDOW_COLOUR: u64 = 0x19171a
+const EDGE_COLOUR: u64 = 0x403c43
+const TEXT_COLOUR: u64 = 0xe4e0e2
+const CURSOR_COLOUR: u64 = 0xd0ccce
+const CLOSE_COLOUR: u64 = 0xff5f57
+const ZOOM_COLOUR: u64 = 0x2dc842
+const BUTTON_BEHIND: u64 = 0x504c52
+const POINTER_COLOUR: u64 = 0x101010
+const POINTER_OUTLINE: u64 = 0xffffff
+
+// Shapes, numbered after the 95 letters. A piece can also be all of a terminal's text.
+const SOLID: u64 = 96
+const POINTER_EDGE: u64 = 97
+const POINTER_INSIDE: u64 = 98
+const CORNER_LEFT: u64 = 99 // rounded ones: top left, top right, bottom left, bottom right
+const CORNER_RIGHT: u64 = 100
+const CORNER_LOW_LEFT: u64 = 101
+const CORNER_LOW_RIGHT: u64 = 102
+const CIRCLE: u64 = 103
+const HOLLOW: u64 = 104
+const SHAPE_COUNT: u64 = 105
+const NOTHING: u64 = 105
+const TERMINAL_TEXT: u64 = 200 // plus the terminal's number
+
+const ROUND: u64 = 10 // the radius of a window's corners
+const SHADOW_FROM: u64 = 12 // how far from the top left corner the shadow starts
+const SOLID_ALL: u64 = 255
+
+struct Piece { shape: u64, x: u64, y: u64, width: u64, height: u64, colour: u64, strength: u64 } // strength: up to 255
+
+/// A frame, and where a program's drawing goes: after the first `split` pieces, inside its window.
+struct Frame { pieces: Vec<Piece>, split: u64, x: u64, y: u64, width: u64, height: u64, good: bool }
+
+fn add_shape(mut pieces: Vec<Piece>, shape: u64, x: u64, y: u64, width: u64, height: u64, colour: u64) {
+    pieces.push(Piece { shape: shape, x: x, y: y, width: width, height: height, colour: colour, strength: SOLID_ALL })
+}
+
+/// The shape of a letter. There's nothing to draw for a space.
+fn shape_of(letter: u64) -> u64 { if letter <= 32 || letter >= 127 { NOTHING } else { letter - 32 } }
+
+fn add_words(mut pieces: Vec<Piece>, x: u64, y: u64, text: str, colour: u64) {
+    for i: u64 in 0..text.len() {
+        let shape = shape_of(text.byte(i).to_u64())
+        if shape != NOTHING { add_shape(mut pieces, shape, x + i * CELL_WIDTH, y, CELL_WIDTH, CELL_HEIGHT, colour) }
+    }
+}
+
+/// Describes the desktop in a copy that copy_desktop made. `program` is the number of the terminal
+/// whose program is drawing, or NO_WINDOW.
+fn describe_desktop(desktop: u64, program: u64) -> Frame needs { Cpu, Place } {
+    let frame = Frame { pieces: [], split: 0, x: 0, y: 0, width: 0, height: 0, good: true }
+    let count = Cpu.load64(desktop + WINDOW_COUNT)
+    for place: u64 in 0..count {
+        let number = window_at_place(desktop, place)
+        let t = terminal_in(desktop, number)
+        add_window(mut frame.pieces, t, number, place + 1 == count)
+        if number == program {
+            frame.split = frame.pieces.len()
+            frame.x = Cpu.load64(t + T_X) + EDGE
+            frame.y = Cpu.load64(t + T_Y) + TITLE_HEIGHT + EDGE
+            frame.width = Cpu.load64(t + T_COLUMNS) * CELL_WIDTH
+            frame.height = Cpu.load64(t + T_ROWS) * CELL_HEIGHT
+        }
+    }
+    add_panel(mut frame.pieces, count == 0)
+    if Cpu.load64(desktop + POINTER_SHOWN) == 1 {
+        let x = Cpu.load64(desktop + POINTER_X)
+        let y = Cpu.load64(desktop + POINTER_Y)
+        add_shape(mut frame.pieces, POINTER_EDGE, x, y, CELL_WIDTH, CELL_HEIGHT, POINTER_OUTLINE)
+        add_shape(mut frame.pieces, POINTER_INSIDE, x, y, CELL_WIDTH, CELL_HEIGHT, POINTER_COLOUR)
+    }
+    frame
+}
+
+fn add_panel(mut pieces: Vec<Piece>, is_empty: bool) needs { Cpu, Place } {
+    let width = machine(SCREEN_WIDTH)
+    add_shape(mut pieces, SOLID, 0, 0, width, PANEL_HEIGHT, PANEL_COLOUR)
+    add_shape(mut pieces, SOLID, 6, 3, 30, 20, LAUNCHER_COLOUR)
+    add_words(mut pieces, 9, 2, ">_", PANEL_TEXT)
+    if is_empty { add_words(mut pieces, LAUNCHER_WIDTH + 6, 3, "Click or Ctrl-N", DIM_TEXT) }
+    add_words(mut pieces, less(width, 7 * CELL_WIDTH + 8), 3, "BloodOS", PANEL_TEXT)
+}
+
+fn add_window(mut pieces: Vec<Piece>, t: u64, number: u64, in_front: bool) needs { Cpu } {
+    let x = Cpu.load64(t + T_X)
+    let y = Cpu.load64(t + T_Y)
+    let width = window_width(t)
+    let height = window_height(t)
+    let title_colour = if in_front { TITLE_COLOUR } else { TITLE_BEHIND }
+    let inner = width - 2 * ROUND
+    let body = y + TITLE_HEIGHT
+    let low = y + height - ROUND
+
+    // A soft shadow, below and to the right: bigger and bigger layers, each a little see-through.
+    for i: u64 in 1..5 {
+        pieces.push(Piece {
+            shape: SOLID, x: x + SHADOW_FROM, y: y + SHADOW_FROM, width: width - SHADOW_FROM + i * 3, height: height - SHADOW_FROM + i * 3,
+            colour: 0, strength: if in_front { 28 } else { 16 },
+        })
+    }
+
+    add_shape(mut pieces, CORNER_LEFT, x, y, ROUND, ROUND, title_colour)
+    add_shape(mut pieces, SOLID, x + ROUND, y, inner, ROUND, title_colour)
+    add_shape(mut pieces, CORNER_RIGHT, x + ROUND + inner, y, ROUND, ROUND, title_colour)
+    add_shape(mut pieces, SOLID, x, y + ROUND, width, TITLE_HEIGHT - ROUND, title_colour)
+    add_shape(mut pieces, SOLID, x, body, width, low - body, WINDOW_COLOUR)
+    add_shape(mut pieces, CORNER_LOW_LEFT, x, low, ROUND, ROUND, WINDOW_COLOUR)
+    add_shape(mut pieces, SOLID, x + ROUND, low, inner, ROUND, WINDOW_COLOUR)
+    add_shape(mut pieces, CORNER_LOW_RIGHT, x + ROUND + inner, low, ROUND, ROUND, WINDOW_COLOUR)
+
+    // A thin line, so that windows on top of each other look separate.
+    add_shape(mut pieces, SOLID, x, body, 1, low - body, EDGE_COLOUR)
+    add_shape(mut pieces, SOLID, x + width - 1, body, 1, low - body, EDGE_COLOUR)
+    add_shape(mut pieces, SOLID, x + ROUND, y + height - 1, inner, 1, EDGE_COLOUR)
+
+    add_shape(mut pieces, CIRCLE, x + CLOSE_AT, y + BUTTON_DOWN, BUTTON_SIZE, BUTTON_SIZE, if in_front { CLOSE_COLOUR } else { BUTTON_BEHIND })
+    add_shape(mut pieces, CIRCLE, x + ZOOM_AT, y + BUTTON_DOWN, BUTTON_SIZE, BUTTON_SIZE, if in_front { ZOOM_COLOUR } else { BUTTON_BEHIND })
+    let title = x + (width - 10 * CELL_WIDTH) / 2
+    let title_text = if in_front { PANEL_TEXT } else { DIM_TEXT }
+    add_words(mut pieces, title, y + 3, "Terminal", title_text)
+    add_shape(mut pieces, shape_of(49 + number), title + 9 * CELL_WIDTH, y + 3, CELL_WIDTH, CELL_HEIGHT, title_text)
+
+    // The text, then a block where the next letter goes, with the letter that's there on top.
+    let columns = Cpu.load64(t + T_COLUMNS)
+    let rows = Cpu.load64(t + T_ROWS)
+    add_shape(mut pieces, TERMINAL_TEXT + number, x + EDGE, body + EDGE, columns * CELL_WIDTH, rows * CELL_HEIGHT, TEXT_COLOUR)
+    let column = Cpu.load64(t + T_COLUMN)
+    let row = Cpu.load64(t + T_ROW)
+    let at_x = x + EDGE + column * CELL_WIDTH
+    let at_y = body + EDGE + row * CELL_HEIGHT
+    add_shape(mut pieces, if in_front { SOLID } else { HOLLOW }, at_x, at_y, CELL_WIDTH, CELL_HEIGHT, CURSOR_COLOUR)
+    let under = shape_of(Cpu.load8(row_at(t, row) + column))
+    if in_front && under != NOTHING { add_shape(mut pieces, under, at_x, at_y, CELL_WIDTH, CELL_HEIGHT, WINDOW_COLOUR) }
+}
+
+/// How much of a pixel a shape covers, from 0 to 255.
+fn coverage(shape: u64, x: u64, y: u64) -> u64 {
+    if shape < SOLID { return if is_lit(shape + 32, x, y) { 255 } else { 0 } }
+    if shape == SOLID { return 255 }
+    if shape == HOLLOW { return if x < 2 || y < 2 || x >= CELL_WIDTH - 2 || y >= CELL_HEIGHT - 2 { 255 } else { 0 } }
+    if shape == POINTER_EDGE || shape == POINTER_INSIDE {
+        if y >= POINTER.len() || x >= CELL_WIDTH { return 0 }
+        return if POINTER[y].byte(x).to_u64() == if shape == POINTER_EDGE { 88 } else { 46 } { 255 } else { 0 } // X or .
+    }
+
+    // The rest are parts of a circle. Turn each into the top left part of one.
+    let radius = if shape == CIRCLE { BUTTON_SIZE / 2 } else { ROUND }
+    let size = if shape == CIRCLE { BUTTON_SIZE } else { ROUND }
+    if x >= size || y >= size { return 0 }
+    let turn_x = shape == CORNER_RIGHT || shape == CORNER_LOW_RIGHT || shape == CIRCLE && x >= radius
+    let turn_y = shape == CORNER_LOW_LEFT || shape == CORNER_LOW_RIGHT || shape == CIRCLE && y >= radius
+    let across = if turn_x { size - 1 - x } else { x }
+    let down = if turn_y { size - 1 - y } else { y }
+
+    // Count how many of 16 points in the pixel are inside. Distances are in eighths of a pixel.
+    let inside: u64 = 0
+    for i: u64 in 0..4 {
+        for j: u64 in 0..4 {
+            let dx = radius * 8 - (across * 8 + i * 2 + 1)
+            let dy = radius * 8 - (down * 8 + j * 2 + 1)
+            if dx * dx + dy * dy <= radius * radius * 64 { inside += 1 }
+        }
+    }
+    inside * 255 / 16
+}
+
+/// X is the pointer's outline and . its inside.
+const POINTER: [str; 19] = [
+    "X           ",
+    "XX          ",
+    "X.X         ",
+    "X..X        ",
+    "X...X       ",
+    "X....X      ",
+    "X.....X     ",
+    "X......X    ",
+    "X.......X   ",
+    "X........X  ",
+    "X.........X ",
+    "X......XXXXX",
+    "X...X..X    ",
+    "X..XX..X    ",
+    "X.X  X..X   ",
+    "XX   X..X   ",
+    "X     X..X  ",
+    "      X..X  ",
+    "       XX   ",
+]

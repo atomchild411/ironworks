@@ -1,9 +1,6 @@
 /// Finishes setup, then starts the command prompt. boot/start.S calls `kmain`.
 namespace bloodos
 
-extern service Shell {
-    @c_symbol("blood_shell") fn shell() -> std.ffi.CFn<u64>
-}
 
 /// Runs setup functions that must happen before anything else. Normally the C library does this.
 fn run_initializers() needs { Cpu, Place, Runtime } {
@@ -36,11 +33,7 @@ pub fn kmain() needs { Cpu, Place, Runtime, Shell, UsbThread, DiskThread, Graphi
 
     print("Type help for a list of commands, or off to switch off.\n")
 
-    // The prompt never ends by itself, so if it does, it crashed. Start it again.
-    while true {
-        wait_for_thread(start_thread(Shell.shell(), 0))
-        print("Restarting the command prompt.\n")
-    }
+    look_after_terminals()
 }
 
 /// boot/start.S calls this when the CPU hits an error, such as a bad memory access, and it stops
@@ -48,6 +41,7 @@ pub fn kmain() needs { Cpu, Place, Runtime, Shell, UsbThread, DiskThread, Graphi
 @c_fn("k_fault", signal_safe: true)
 pub fn kfault(reason: u64, instruction: u64, address: u64) needs { Cpu, Place } {
     let thread = Cpu.this_thread()
+    Cpu.store64(thread + THREAD_TERMINAL, 0) // so that it goes to the serial port
     let stack_end = Cpu.load64(thread + THREAD_STACK_END)
     if stack_end != 0 && address >= stack_end && address < stack_end + PAGE_SIZE {
         put_text("STACK OVERFLOW in thread ")

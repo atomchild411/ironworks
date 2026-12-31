@@ -90,7 +90,9 @@ fn run_network_command(command: u64, line: Vec<u64>, from: u64) needs { Cpu, Pla
     Cpu.store64(memory + 8, line.len() - from)
     for i: u64 in from..line.len() { Cpu.store8(memory + 16 + i - from, line[i]) }
     run_thread_and_wait(Command.network(), memory)
-    close_all_inboxes(card) // in case it crashed
+    close_our_inboxes(card) // these are in case it crashed
+    end_turn(card + NET_ASKING)
+    end_turn(card + NET_PINGING)
     release(memory)
 }
 

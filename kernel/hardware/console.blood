@@ -1,6 +1,7 @@
-/// Text output, to the serial port and the screen: whichever this machine has.
+/// Text output. It goes to the terminal of the thread that prints it: see kernel/windows/terminal.blood.
+/// The first terminal is also the serial port.
 ///
-/// Threads and cores share the port. The `print` functions hold a lock, so each piece of text
+/// Threads and cores share the console. The `print` functions hold a lock, so each piece of text
 /// comes out whole. To keep several pieces together, use the `put` functions between `begin_print`
 /// and `end_print`.
 namespace bloodos
@@ -20,6 +21,7 @@ fn start_console() needs { Cpu, Place } {
         Cpu.store32(uart + UART_CONTROL, 0x301) // on, both ways
     }
     start_screen()
+    start_desktop()
 }
 
 fn begin_print() -> u64 needs { Cpu, Place } { Cpu.lock(Place.console_lock().raw()) }
@@ -39,13 +41,14 @@ fn print_decimal(n: u64) needs { Cpu, Place } {
 
 fn put_byte(byte: u64) needs { Cpu, Place } {
     let uart = machine(UART)
-    if uart != 0 {
+    let terminal = this_terminal()
+    if uart != 0 && terminal == 0 {
         // Don't wait for ever, in case nothing is reading the other end.
         let tries: u64 = 0
         while tries < 100000 && Cpu.load32(uart + UART_STATUS) & UART_CANT_SEND_YET != 0 { tries += 1 }
         Cpu.store32(uart + UART_DATA, byte)
     }
-    show_on_screen(byte)
+    show_on_screen(terminal, byte)
 }
 
 fn put_text(text: str) needs { Cpu, Place } {

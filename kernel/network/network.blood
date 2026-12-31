@@ -13,6 +13,9 @@ const NET_NAME_SERVER: u64 = 1088
 const NET_DHCP_SERVER: u64 = 1096
 const NET_LEASE_END: u64 = 1104 // when the address stops being ours, by the clock
 const NET_INBOXES: u64 = 1144
+// Turns, because only one thread at a time can use find_card, or ping:
+const NET_ASKING: u64 = 1152
+const NET_PINGING: u64 = 1160
 // For `ping`:
 const NET_LOOKING_FOR: u64 = 1112 // the internet address whose card we want to find
 const NET_FOUND_CARD: u64 = 1120
@@ -142,6 +145,7 @@ fn find_card(card: u64, to: u64) -> u64 needs { Cpu, Place } {
     let mask = Cpu.load64(card + NET_MASK)
     let next = if to & mask == Cpu.load64(card + NET_ADDRESS) & mask { to } else { Cpu.load64(card + NET_ROUTER) }
     if next == 0 { return 0 }
+    take_turn(card + NET_ASKING)
     Cpu.store64(card + NET_FOUND_CARD, 0)
     Cpu.store64(card + NET_LOOKING_FOR, next)
     for tries: u64 in 0..3 {
@@ -151,11 +155,14 @@ fn find_card(card: u64, to: u64) -> u64 needs { Cpu, Place } {
         while Cpu.load64(card + NET_FOUND_CARD) == 0 && ms_since(start) < 1000 { sleep_ms(1) }
     }
     Cpu.store64(card + NET_LOOKING_FOR, 0)
-    Cpu.load64(card + NET_FOUND_CARD)
+    let found = Cpu.load64(card + NET_FOUND_CARD)
+    end_turn(card + NET_ASKING)
+    found
 }
 
 /// Sends one ping and waits up to a second. Returns how long the answer took, by the clock, or 0.
 fn ping(card: u64, to_card: u64, to: u64) -> u64 needs { Cpu, Place } {
+    take_turn(card + NET_PINGING)
     let number = Cpu.load64(card + NET_PING_NUMBER) + 1
     Cpu.store64(card + NET_PING_ANSWERED, 0)
     Cpu.store64(card + NET_PING_NUMBER, number)
@@ -169,5 +176,6 @@ fn ping(card: u64, to_card: u64, to: u64) -> u64 needs { Cpu, Place } {
     let _ = send_ip(card, to_card, Cpu.load64(card + NET_ADDRESS), to, PROTOCOL_ICMP, data)
     while Cpu.load64(card + NET_PING_ANSWERED) == 0 && ms_since(start) < 1000 { sleep_ms(1) }
     let answered = Cpu.load64(card + NET_PING_ANSWERED)
+    end_turn(card + NET_PINGING)
     if answered > start { answered - start } else { 0 }
 }

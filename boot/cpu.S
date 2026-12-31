@@ -278,7 +278,7 @@ dprintf:
 
 .bss
 .balign 4096
-.global cpu_page_table, cpu_next_free, cpu_free_blocks, cpu_free_areas, cpu_heap_lock, cpu_console_lock, cpu_scheduler_lock, cpu_keys_lock, cpu_keys
+.global cpu_page_table, cpu_next_free, cpu_free_blocks, cpu_free_areas, cpu_heap_lock, cpu_console_lock, cpu_scheduler_lock, cpu_keys_lock
 .global cpu_first_core, cpu_first_thread
 cpu_page_table: .skip 4096 * 130    // 1 first-level table, 1 second-level, 128 third-level
 cpu_next_free:  .skip 8             // where the next heap block goes; 0 before the first
@@ -294,18 +294,14 @@ cpu_console_lock:   .skip 64
 cpu_scheduler_lock: .skip 64
 cpu_keys_lock:      .skip 64
 
-// Keys typed but not read yet. kernel/hardware/keyboard.blood says how it works.
-cpu_keys:           .skip 16 + 1024
-.balign 64
-
 // The disks. kernel/hardware/disks/disks.blood says what's in it.
 .global cpu_disks, cpu_disks_lock
 cpu_disks:          .skip 64 + 8 * 64
 cpu_disks_lock:     .skip 64
 
-// What the screen shows. kernel/hardware/screen.blood says how it works.
+// The desktop, then the terminals. See desktop.blood and terminal.blood in kernel/windows.
 .global cpu_screen
-cpu_screen:         .skip 80 + 160 * 72
+cpu_screen:         .skip 256 + 6 * 12800
 .balign 64
 mmu_settings:       .skip 64
 
@@ -319,7 +315,7 @@ cpu_emergency_stack:
 cpu_first_core:     .skip 64 * 8
 
 // The first thread's record. kernel/threads/thread.blood says what's in it.
-cpu_first_thread:   .skip 64
+cpu_first_thread:   .skip 80
 
 // What hardware there is: see kernel/hardware/machine.blood. These are for QEMU's `virt` machine.
 .data

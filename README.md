@@ -7,8 +7,8 @@ A tiny kernel in Blood and assembly, with no C, that boots on a 64-bit ARM virtu
     ./parallels.sh      # in Parallels Desktop
     CORES=1 ./run.sh    # 1 to 8 CPU cores; the default is 4 (works for both)
 
-It starts a command prompt. Type `help` for the commands, `demo` for a tour, and `off` or Ctrl-C to
-quit. Backspace works, Ctrl-U clears the line, and the up arrow brings back the last command.
+It starts a command prompt, here and in the first window on its screen: see Windows. Type `help` for
+the commands, `demo` for a tour, and `off` or Ctrl-C to quit. Backspace works, Ctrl-U clears the line, and the up arrow brings back the last command.
 
 | File | What it does |
 |---|---|
@@ -21,18 +21,22 @@ quit. Backspace works, Ctrl-U clears the line, and the up arrow brings back the 
 | `fetch.blood` | The `fetch` command: gets web pages |
 | `network_commands.blood` | The commands for the network |
 | `cube.blood` | The `cube` command, which draws in 3D |
+| **`kernel/windows/`** | **Windows** |
+| `desktop.blood` | Opens, closes, moves and resizes windows |
+| `terminal.blood` | Each terminal's text and keys, and which threads belong to it |
+| `draw.blood` | What the desktop looks like: colours, shapes and the mouse pointer |
 | **`kernel/hardware/`** | **Devices and the CPU** |
 | `machine.blood` | Finds out what hardware there is |
-| `console.blood` | Prints to the serial port and the screen |
-| `screen.blood`, `font.blood` | Keeps track of the text, and draws it if the graphics card can't |
+| `console.blood` | Prints to the right terminal, and the serial port |
+| `screen.blood`, `font.blood` | Draws the desktop if the graphics card can't |
 | `interrupts.blood` | The interrupt controller, versions 2 and 3 |
-| `keyboard.blood` | Receives what you type, from the serial port or a USB keyboard |
+| `keyboard.blood` | Receives what you type over the serial port |
 | `virtio.blood` | What all virtio devices have in common |
 | `disks/disks.blood` | Finds disks, and reads and writes them |
 | `disks/nvme.blood` | NVMe disks |
 | `disks/virtio_disks.blood` | virtio-blk and virtio-scsi disks |
-| `graphics/card.blood` | The virtio graphics card, and the fallbacks for showing the console |
-| `graphics/gpu_screen.blood` | Draws the text and the mouse pointer with the graphics card |
+| `graphics/card.blood` | The virtio graphics card, and the fallbacks for showing the desktop |
+| `graphics/gpu_screen.blood` | Draws the desktop with the graphics card |
 | `graphics/virgl.blood` | Drawing in 3D, by sending the card VirGL commands |
 | `network/network_card.blood` | The virtio network card, in its old and new styles |
 | `pci.blood` | Finds devices that are plugged into the machine |
@@ -52,6 +56,7 @@ quit. Backspace works, Ctrl-U clears the line, and the up arrow brings back the 
 | **`kernel/threads/`** | **Threads** |
 | `thread.blood` | Starts threads and waits for them |
 | `scheduler.blood` | Decides which thread runs next |
+| `turns.blood` | Keeps commands in different windows out of each other's way |
 | **`kernel/memory/`** | **Memory** |
 | `heap.blood` | Hands out memory and takes it back |
 | `mmu.blood` | Turns on virtual memory and caches, and blocks off single pages |
@@ -75,6 +80,24 @@ The Blood compiler isn't in Git because of its size. In a fresh copy, download
 `blood-0.0.28-macos-arm64.tar.gz` from
 <https://github.com/anomalyco/blood/releases/tag/v0.0.28> and unpack it into `toolchain/`, or set
 `BLOOD=/path/to/blood` when you run `run.sh`.
+
+## Windows
+
+The desktop starts empty. The icon at the top left, or Ctrl-N, opens a terminal, up to six.
+
+| To | Do this |
+|---|---|
+| Move a window | Drag its title |
+| Resize it | Drag its bottom right corner |
+| Close it | Click the red button, or Ctrl-W |
+| Fill the screen, or go back | Click the green button |
+| Switch windows | Click one, or Ctrl-Tab |
+
+The Command key works like Ctrl for these, if your Mac lets it through. The first terminal is also the
+serial port, so it carries on when you close its window, and the next one you open brings it back.
+
+What a thread prints goes to its terminal, which is that of the thread that started it. To change how
+things look, edit `kernel/windows/draw.blood`; the colours are at the top.
 
 ## Debug it in VS Code
 
@@ -129,11 +152,11 @@ Like disks, the network needs UEFI, so not plain `./run.sh`.
 ## 3D graphics
 
 The Mac's own graphics hardware draws the screen: BloodOS sends VirGL commands to the virtual graphics
-card, and the virtual machine passes them on. Each frame is the text, then whatever a program draws in
-3D, then the mouse pointer. `cube` draws a spinning cube over the text until you press a key.
+card, and the virtual machine passes them on. Each frame is the windows, with whatever a program
+draws in 3D inside its own, then the mouse pointer. `cube` spins a cube until you press a key.
 
 This works in Parallels. Homebrew's QEMU has no VirGL, so there, or if the graphics card stops
-working, BloodOS draws the text itself, one pixel at a time, and `cube` isn't available.
+working, BloodOS draws the desktop itself, one pixel at a time and without shadows, and `cube` isn't available.
 
 `kernel/shell/cube.blood` is the example to copy: it makes a list of points, two small shader
 programs, and a list of commands for each frame.
@@ -159,7 +182,9 @@ heap, the scheduler and the console) has a lock. The rules are in `kernel/hardwa
 - BloodOS has no source of real randomness, so someone on the same network could forge answers to it.
 - The network is checked 100 times a second, so answers can take up to 10 ms longer than they should.
 - Only one program can draw in 3D at a time.
-- No files, only disk sectors, and no way to stop a command early.
+- No files, only disk sectors, and no way to stop most commands early. Closing a window hides it at once, but its command carries on until it's done.
+- Terminals don't keep text that scrolls off the top, and there's no copy and paste.
+- If the whole machine stops because of a CPU fault, only the serial port says why.
 - Only tested in QEMU's `virt` machine and in Parallels Desktop 27 on Apple Silicon, not on a real board.
 - USB works only when started through UEFI, so not with plain `./run.sh`, and not for devices behind a hub. Keyboards are treated as US ones.
 - It uses at most 256 MB of memory, however much the machine has.

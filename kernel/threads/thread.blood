@@ -13,7 +13,8 @@ const THREAD_LAST_ERROR: u64 = 32 // C's errno
 const THREAD_NUMBER: u64 = 40
 const THREAD_STACK_END: u64 = 48 // where the blocked page below its stack starts
 const THREAD_INTERRUPTS: u64 = 56 // how many times it has been interrupted
-const THREAD_RECORD_SIZE: u64 = 64
+const THREAD_TERMINAL: u64 = 64 // where it prints, and gets its keys from
+const THREAD_RECORD_SIZE: u64 = 80
 
 const RUNNING: u64 = 0
 const READY: u64 = 1
@@ -82,11 +83,16 @@ fn prepare_thread(thread: u64, start: u64, function: u64, argument: u64) needs {
 /// Starts a thread that runs `function(argument)`. Returns the thread, or 0 if there is no room.
 /// Wait for every thread you start: that is also what lets its memory be used again.
 fn start_thread(function: std.ffi.CFn<u64>, argument: u64) -> u64 needs { Cpu, Place } {
+    start_thread_in(this_terminal(), function, argument)
+}
+
+fn start_thread_in(terminal: u64, function: std.ffi.CFn<u64>, argument: u64) -> u64 needs { Cpu, Place } {
     let thread = take_unused_thread()
     let is_new = thread == 0
     if is_new { thread = new_thread_memory() }
     if thread == 0 { return 0 }
     prepare_thread(thread, Place.run_thread().raw(), function.raw(), argument)
+    Cpu.store64(thread + THREAD_TERMINAL, terminal)
     if is_new { add_to_ring(thread) } else { set_state(thread, READY) }
     wake_other_cores()
     thread

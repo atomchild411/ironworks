@@ -95,7 +95,7 @@ fn can_run(thread: u64, now: u64) -> bool needs { Cpu, Place } {
     if state == READY { return true }
     if state == WAITING_FOR_CLOCK { return now >= waiting_for }
     if state == WAITING_FOR_THREAD { return Cpu.load64(waiting_for + THREAD_STATE) == FINISHED }
-    if state == WAITING_FOR_KEY { return key_is_waiting() }
+    if state == WAITING_FOR_KEY { return key_waits_for(thread) }
     false
 }
 

@@ -18,6 +18,11 @@ const FIRST_PAD_KEY: u64 = 84
 
 const CTRL: u64 = 0x11 // left or right
 const SHIFT: u64 = 0x22
+const COMMAND: u64 = 0x88 // also the Windows key
+
+const KEY_N: u64 = 17
+const KEY_W: u64 = 26
+const KEY_TAB: u64 = 43
 
 const REPEAT_AFTER_MS: u64 = 400
 const REPEAT_EVERY_MS: u64 = 30
@@ -49,6 +54,7 @@ fn handle_keys(mut keyboard: Keyboard, report: u64) needs { Cpu, Place } {
     for key in down {
         if contains_key(keyboard.down, key) { continue }
         if key == CAPS_LOCK { keyboard.caps_lock = !keyboard.caps_lock; continue }
+        if use_shortcut(keyboard, key) { continue }
         send_key(keyboard, key)
         keyboard.repeating = key
         keyboard.repeat_at = Cpu.clock() + Cpu.clock_speed() * REPEAT_AFTER_MS / 1000
@@ -66,6 +72,15 @@ fn repeat_key(mut keyboard: Keyboard) needs { Cpu, Place } {
     if keyboard.repeating == 0 || Cpu.clock() < keyboard.repeat_at { return }
     send_key(keyboard, keyboard.repeating)
     keyboard.repeat_at = Cpu.clock() + Cpu.clock_speed() * REPEAT_EVERY_MS / 1000
+}
+
+/// Ctrl or Command with some keys is for the desktop. Returns whether this was one.
+fn use_shortcut(keyboard: Keyboard, key: u64) -> bool needs { Cpu, Place } {
+    if keyboard.modifiers & (CTRL | COMMAND) == 0 { return false }
+    if key == KEY_N { change_windows(OPEN) } else if key == KEY_W { change_windows(CLOSE) } else if key == KEY_TAB { change_windows(NEXT) } else {
+        return keyboard.modifiers & COMMAND != 0 // nothing else uses Command
+    }
+    true
 }
 
 /// Passes on what a key means, in the form a terminal would send over the serial port.

@@ -1,12 +1,11 @@
 /// The graphics card, a virtio-gpu.
 ///
 /// Pictures are "resources" that live in the card, each with a number. To show one, we connect it to
-/// the screen. There are three ways to show the console, and BloodOS uses the first that works:
+/// the screen. There are three ways to show the desktop, and BloodOS uses the first that works:
 ///
-/// 1. The card draws the letters itself, in 3D mode: see gpu_screen.blood.
-/// 2. The console draws in ordinary memory, and a thread here copies that to the card.
-/// 3. Without a card like this, the console draws straight into the memory that the UEFI firmware set
-///    up for the screen.
+/// 1. The card draws it, in 3D mode: see gpu_screen.blood.
+/// 2. We draw it in ordinary memory (screen.blood), and copy that to the card.
+/// 3. Without a card like this, we copy it to the memory that the UEFI firmware set up for the screen.
 namespace bloodos
 
 const GRAPHICS_ID: u64 = 0x10501af4
@@ -40,7 +39,7 @@ const LARGEST_HEIGHT: u64 = 1600
 
 extern service GraphicsThread {
     @c_symbol("blood_start_graphics") fn start() -> std.ffi.CFn<u64>
-    @c_symbol("blood_show_console") fn show_console() -> std.ffi.CFn<u64>
+    @c_symbol("blood_show_desktop") fn show_desktop() -> std.ffi.CFn<u64>
     @c_symbol("blood_gpu_screen") fn gpu_screen() -> std.ffi.CFn<u64>
 }
 
@@ -50,9 +49,10 @@ pub fn blood_start_graphics(_unused: u64) needs { Cpu, Place, GraphicsThread } {
     for i: u64 in 0..PCI_MOST_DEVICES {
         let device = pci_device(i)
         if device == 0 || Cpu.load32(device + PCI_ID) != GRAPHICS_ID { continue }
-        if start_card(device) { let _ = start_thread(GraphicsThread.show_console(), 0) }
-        return
+        let _ = start_card(device)
+        break
     }
+    if machine(SCREEN) != 0 { let _ = start_thread(GraphicsThread.show_desktop(), 0) }
 }
 
 fn start_card(device: u64) -> bool needs { Cpu, Place } {
@@ -129,23 +129,36 @@ fn long_card_command(card: u64, kind: u64, flags: u64, context: u64, details: Ve
     good
 }
 
-/// The thread that keeps the screen up to date with the console.
-@export("blood_show_console")
-pub fn blood_show_console(_unused: u64) needs { Cpu, Place, GraphicsThread } {
+/// The thread that keeps the screen up to date.
+@export("blood_show_desktop")
+pub fn blood_show_desktop(_unused: u64) needs { Cpu, Place, GraphicsThread } {
     if machine(GPU_SCREEN) != 0 {
         wait_for_thread(start_thread(GraphicsThread.gpu_screen(), 0))
         stop_gpu_screen() // it only ends if something went wrong
     }
     let card = machine(CARD)
+    let line = machine(SCREEN_LINE)
+    let size = line * machine(SCREEN_HEIGHT)
+    let desktop = shared_memory(WHOLE_DESKTOP)
+    // Nobody sees the card's copy until it's finished. The firmware's screen shows everything at once.
+    let memory = if card != 0 { machine(SCREEN) } else { shared_memory(size) }
+    if desktop == 0 || memory == 0 { return }
     while true {
-        if take_screen_changed() { let _ = show_screen_memory(card) }
+        if screen_has_changed() {
+            copy_desktop(desktop)
+            draw_desktop(desktop, memory, line)
+            if card != 0 { let _ = show_screen_memory(card) } else { let _ = Cpu.copy(machine(SCREEN), memory, size) }
+        }
         sleep_ms(1) // until the next tick
     }
 }
 
-/// Goes back to the console drawing its own letters.
+/// Goes back to drawing without the card's help.
 fn stop_gpu_screen() needs { Cpu, Place } {
     set_machine(CARD_3D, 0)
-    draw_everything()
+    set_machine(GPU_SCREEN, 0)
+    let saved = begin_print()
+    changed()
+    end_print(saved)
     let _ = card_command(machine(CARD), CONNECT_TO_SCREEN, 0, 0, [0, 0, machine(SCREEN_WIDTH), machine(SCREEN_HEIGHT), 0, CONSOLE_PICTURE])
 }

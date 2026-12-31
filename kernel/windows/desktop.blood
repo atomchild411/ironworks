@@ -1,0 +1,320 @@
+/// The desktop: a panel along the top, and windows with a terminal in each. This handles the mouse,
+/// and opens, closes, moves and resizes windows. draw.blood says what they look like.
+///
+/// The icon in the panel, or Ctrl-N, opens a terminal. Ctrl-W closes the one in front, and Ctrl-Tab
+/// brings the next one there.
+///
+/// The console's lock covers all of it. Functions that say so expect the caller to hold it.
+namespace bloodos
+
+const PANEL_HEIGHT: u64 = 26
+const LAUNCHER_WIDTH: u64 = 42 // the icon, with some room around it
+const TITLE_HEIGHT: u64 = 26
+const EDGE: u64 = 8 // between the window's edge and the text
+const BUTTON_SIZE: u64 = 12
+const CLOSE_AT: u64 = 10 // from the window's left edge
+const ZOOM_AT: u64 = 30
+const BUTTON_DOWN: u64 = 7
+const GRIP: u64 = 18 // how big a corner you can resize by
+const FEWEST_COLUMNS: u64 = 24
+const FEWEST_ROWS: u64 = 4
+
+// Where things are in the space that boot/cpu.S sets aside. The terminals come after these.
+const POINTER_X: u64 = 0 // the mouse pointer's tip, in pixels
+const POINTER_Y: u64 = 8
+const POINTER_SHOWN: u64 = 16
+const POINTER_PRESSED: u64 = 24
+const SCREEN_CHANGED: u64 = 32 // 1 if it needs drawing again
+const SCREEN_TAKEN: u64 = 40 // who is drawing on it: see take_screen
+const SCREEN_WANTED: u64 = 48 // the terminal whose program wants to draw, or is drawing, plus 1
+const DRAGGING: u64 = 56 // what moves along with the mouse
+const DRAG_X: u64 = 64 // how far the pointer is from the corner that moves
+const DRAG_Y: u64 = 72
+const WINDOW_COUNT: u64 = 80
+const WINDOW_ORDER: u64 = 88 // terminal numbers, from back to front
+const DESKTOP_SIZE: u64 = 256
+
+const DRAG_NOTHING: u64 = 0
+const DRAG_WINDOW: u64 = 1
+const DRAG_CORNER: u64 = 2
+
+const NO_WINDOW: u64 = 0xffffffff
+
+fn window_width(t: u64) -> u64 needs { Cpu } { Cpu.load64(t + T_COLUMNS) * CELL_WIDTH + 2 * EDGE }
+fn window_height(t: u64) -> u64 needs { Cpu } { TITLE_HEIGHT + Cpu.load64(t + T_ROWS) * CELL_HEIGHT + 2 * EDGE }
+fn less(a: u64, b: u64) -> u64 { if a > b { a - b } else { 0 } }
+
+fn window_at_place(desktop: u64, place: u64) -> u64 needs { Cpu } { Cpu.load64(desktop + WINDOW_ORDER + place * 8) }
+fn changed() needs { Cpu, Place } { Cpu.store64(Place.screen().raw() + SCREEN_CHANGED, 1) }
+
+/// The terminal that gets what's typed. Without a screen, that's always the first.
+fn window_in_front() -> u64 needs { Cpu, Place } {
+    if machine(SCREEN) == 0 { return 0 }
+    let saved = begin_print()
+    let front = front_window()
+    end_print(saved)
+    front
+}
+
+/// The caller holds the lock, from here to the next heading.
+fn front_window() -> u64 needs { Cpu, Place } {
+    let desktop = Place.screen().raw()
+    let count = Cpu.load64(desktop + WINDOW_COUNT)
+    if count == 0 { NO_WINDOW } else { window_at_place(desktop, count - 1) }
+}
+
+/// Takes a window out of the order, if it's there.
+fn take_out(number: u64) needs { Cpu, Place } {
+    let desktop = Place.screen().raw()
+    let kept: u64 = 0
+    for place: u64 in 0..Cpu.load64(desktop + WINDOW_COUNT) {
+        let window = window_at_place(desktop, place)
+        if window == number { continue }
+        Cpu.store64(desktop + WINDOW_ORDER + kept * 8, window)
+        kept += 1
+    }
+    Cpu.store64(desktop + WINDOW_COUNT, kept)
+}
+
+fn bring_to_front(number: u64) needs { Cpu, Place } {
+    let desktop = Place.screen().raw()
+    take_out(number)
+    let count = Cpu.load64(desktop + WINDOW_COUNT)
+    Cpu.store64(desktop + WINDOW_ORDER + count * 8, number)
+    Cpu.store64(desktop + WINDOW_COUNT, count + 1)
+    Cpu.store64(terminal_at(number) + T_SHOWN, 1)
+    changed()
+}
+
+/// Gives a window its starting size, and a place a little down and right of the last one.
+fn place_window(t: u64) needs { Cpu, Place } {
+    let step = Cpu.load64(Place.screen().raw() + WINDOW_COUNT) % 5 * 28
+    Cpu.store64(t + T_X, 30 + step)
+    Cpu.store64(t + T_Y, PANEL_HEIGHT + 20 + step)
+    Cpu.store64(t + T_COLUMNS, smaller(72, less(machine(SCREEN_WIDTH), 60) / CELL_WIDTH))
+    Cpu.store64(t + T_ROWS, smaller(24, less(machine(SCREEN_HEIGHT), 120) / CELL_HEIGHT))
+    Cpu.store64(t + T_ZOOMED, 0)
+}
+
+/// Opens a window with a new terminal. If the first terminal has no window, it gets that one.
+fn open_window() needs { Cpu, Place } {
+    if Cpu.load64(terminal_at(0) + T_SHOWN) == 0 { bring_to_front(0); return }
+    for number: u64 in 1..MOST_TERMINALS {
+        let t = terminal_at(number)
+        if Cpu.load64(t + T_STATE) != T_FREE { continue }
+        place_window(t)
+        clear_terminal(t)
+        Cpu.store64(t + T_IN_ESCAPE, 0)
+        Cpu.store64(t + T_KEYS_TAKEN, Cpu.load64(t + T_KEYS_ADDED))
+        Cpu.store64(t + T_CLOSING, 0)
+        Cpu.store64(t + T_STATE, T_OPENING)
+        bring_to_front(number)
+        return
+    }
+}
+
+/// The first terminal carries on without a window, for the serial port. The others end as soon as
+/// the program in them notices.
+fn close_window(number: u64) needs { Cpu, Place } {
+    take_out(number)
+    Cpu.store64(terminal_at(number) + T_SHOWN, 0)
+    if number != 0 { Cpu.store64(terminal_at(number) + T_CLOSING, 1) }
+    changed()
+}
+
+/// Makes a window fill the screen, or puts it back.
+fn zoom_window(t: u64) needs { Cpu, Place } {
+    if Cpu.load64(t + T_ZOOMED) == 1 {
+        Cpu.store64(t + T_X, Cpu.load64(t + T_OLD_X))
+        Cpu.store64(t + T_Y, Cpu.load64(t + T_OLD_Y))
+        resize_terminal(t, Cpu.load64(t + T_OLD_COLUMNS), Cpu.load64(t + T_OLD_ROWS))
+        Cpu.store64(t + T_ZOOMED, 0)
+        return
+    }
+    for i: u64 in 0..4 { Cpu.store64(t + T_OLD_X + i * 8, Cpu.load64(t + T_X + i * 8)) } // place, then size
+    Cpu.store64(t + T_X, 0)
+    Cpu.store64(t + T_Y, PANEL_HEIGHT)
+    let columns = less(machine(SCREEN_WIDTH), 2 * EDGE) / CELL_WIDTH
+    let rows = less(machine(SCREEN_HEIGHT), PANEL_HEIGHT + TITLE_HEIGHT + 2 * EDGE) / CELL_HEIGHT
+    resize_terminal(t, smaller(columns, MOST_COLUMNS), smaller(rows, MOST_ROWS))
+    Cpu.store64(t + T_ZOOMED, 1)
+}
+
+fn is_inside(x: u64, y: u64, left: u64, top: u64, width: u64, height: u64) -> bool {
+    x >= left && x < left + width && y >= top && y < top + height
+}
+
+/// A mouse button went down.
+fn press(x: u64, y: u64) needs { Cpu, Place } {
+    let desktop = Place.screen().raw()
+    if y < PANEL_HEIGHT {
+        if x < LAUNCHER_WIDTH { open_window() }
+        return
+    }
+    let place = Cpu.load64(desktop + WINDOW_COUNT)
+    while place > 0 {
+        place -= 1
+        let number = window_at_place(desktop, place)
+        let t = terminal_at(number)
+        let left = Cpu.load64(t + T_X)
+        let top = Cpu.load64(t + T_Y)
+        let width = window_width(t)
+        let height = window_height(t)
+        if !is_inside(x, y, left, top, width, height) { continue }
+
+        bring_to_front(number)
+        // The buttons count as a little bigger than they look.
+        if is_inside(x, y, left + CLOSE_AT - 4, top, BUTTON_SIZE + 8, TITLE_HEIGHT) { close_window(number); return }
+        if is_inside(x, y, left + ZOOM_AT - 4, top, BUTTON_SIZE + 8, TITLE_HEIGHT) { zoom_window(t); return }
+        if y < top + TITLE_HEIGHT {
+            Cpu.store64(desktop + DRAGGING, DRAG_WINDOW)
+            Cpu.store64(desktop + DRAG_X, x - left)
+            Cpu.store64(desktop + DRAG_Y, y - top)
+        } else if x + GRIP >= left + width && y + GRIP >= top + height {
+            Cpu.store64(desktop + DRAGGING, DRAG_CORNER)
+            Cpu.store64(desktop + DRAG_X, left + width - x)
+            Cpu.store64(desktop + DRAG_Y, top + height - y)
+        }
+        return
+    }
+}
+
+/// The mouse moved with the button down.
+fn drag(x: u64, y: u64) needs { Cpu, Place } {
+    let desktop = Place.screen().raw()
+    let what = Cpu.load64(desktop + DRAGGING)
+    let front = front_window()
+    if what == DRAG_NOTHING || front == NO_WINDOW { return }
+    let t = terminal_at(front)
+    let by_x = Cpu.load64(desktop + DRAG_X)
+    let by_y = Cpu.load64(desktop + DRAG_Y)
+    if what == DRAG_WINDOW {
+        // Windows can go off the right and the bottom, but never so far that you can't grab the title.
+        let new_x = less(x, by_x)
+        let top = less(y, by_y)
+        let new_y = if top < PANEL_HEIGHT { PANEL_HEIGHT } else { top }
+        if new_x == Cpu.load64(t + T_X) && new_y == Cpu.load64(t + T_Y) { return }
+        Cpu.store64(t + T_X, new_x)
+        Cpu.store64(t + T_Y, new_y)
+    } else {
+        let columns = less(x + by_x, Cpu.load64(t + T_X) + 2 * EDGE) / CELL_WIDTH
+        let rows = less(y + by_y, Cpu.load64(t + T_Y) + TITLE_HEIGHT + 2 * EDGE) / CELL_HEIGHT
+        columns = if columns < FEWEST_COLUMNS { FEWEST_COLUMNS } else { smaller(columns, MOST_COLUMNS) }
+        rows = if rows < FEWEST_ROWS { FEWEST_ROWS } else { smaller(rows, MOST_ROWS) }
+        if columns == Cpu.load64(t + T_COLUMNS) && rows == Cpu.load64(t + T_ROWS) { return }
+        resize_terminal(t, columns, rows)
+    }
+    Cpu.store64(t + T_ZOOMED, 0)
+}
+
+
+// ---- What the rest of BloodOS uses ----
+
+fn start_desktop() needs { Cpu, Place } {
+    let t = terminal_at(0)
+    place_window(t)
+    clear_terminal(t)
+    Cpu.store64(t + T_STATE, T_OPENING)
+    changed()
+}
+
+fn pointer_x() -> u64 needs { Cpu, Place } { Cpu.load64(Place.screen().raw() + POINTER_X) }
+fn pointer_y() -> u64 needs { Cpu, Place } { Cpu.load64(Place.screen().raw() + POINTER_Y) }
+
+/// The mouse is at a new place, or a button went down or up.
+fn move_pointer(x: u64, y: u64, pressed: bool) needs { Cpu, Place } {
+    if machine(SCREEN) == 0 { return }
+    let desktop = Place.screen().raw()
+    let saved = begin_print()
+    let was_pressed = Cpu.load64(desktop + POINTER_PRESSED) == 1
+    Cpu.store64(desktop + POINTER_X, x)
+    Cpu.store64(desktop + POINTER_Y, y)
+    Cpu.store64(desktop + POINTER_SHOWN, 1)
+    Cpu.store64(desktop + POINTER_PRESSED, if pressed { 1 } else { 0 })
+    if pressed && !was_pressed { press(x, y) } else if pressed { drag(x, y) } else { Cpu.store64(desktop + DRAGGING, DRAG_NOTHING) }
+    changed()
+    end_print(saved)
+}
+
+const OPEN: u64 = 0
+const CLOSE: u64 = 1
+const NEXT: u64 = 2
+
+/// What the keyboard shortcuts do.
+fn change_windows(what: u64) needs { Cpu, Place } {
+    if machine(SCREEN) == 0 { return }
+    let desktop = Place.screen().raw()
+    let saved = begin_print()
+    let front = front_window()
+    Cpu.store64(desktop + DRAGGING, DRAG_NOTHING)
+    if what == OPEN { open_window() } else if front != NO_WINDOW {
+        if what == CLOSE { close_window(front) } else { bring_to_front(window_at_place(desktop, 0)) }
+    }
+    end_print(saved)
+}
+
+/// For programs that draw: makes sure this thread's terminal has a window.
+fn show_this_window() needs { Cpu, Place } {
+    let number = this_terminal()
+    let saved = begin_print()
+    let t = terminal_at(number)
+    if Cpu.load64(t + T_SHOWN) == 0 && Cpu.load64(t + T_CLOSING) == 0 { bring_to_front(number) }
+    end_print(saved)
+}
+
+/// Whether the screen has changed since it was last drawn.
+fn screen_has_changed() -> bool needs { Cpu, Place } { Cpu.load64(Place.screen().raw() + SCREEN_CHANGED) == 1 }
+
+/// Whether a window is moving along with the mouse.
+fn is_dragging() -> bool needs { Cpu, Place } { Cpu.load64(Place.screen().raw() + DRAGGING) != DRAG_NOTHING }
+
+/// Copies the desktop and the terminals, so they can change during drawing. From now on they count as drawn.
+fn copy_desktop(to: u64) needs { Cpu, Place } {
+    let saved = begin_print()
+    let _ = Cpu.copy(to, Place.screen().raw(), WHOLE_DESKTOP)
+    Cpu.store64(Place.screen().raw() + SCREEN_CHANGED, 0)
+    end_print(saved)
+}
+const WHOLE_DESKTOP: u64 = DESKTOP_SIZE + MOST_TERMINALS * TERMINAL_SIZE
+
+
+// ---- Taking turns to draw ----
+
+// Only one thread at a time can put frames together on the graphics card.
+const DRAWN_BY_DESKTOP: u64 = 1
+const DRAWN_BY_PROGRAM: u64 = 2
+
+/// Asks for the screen for a program. Returns false if one in another window is drawing already.
+fn want_screen() -> bool needs { Cpu, Place } {
+    let desktop = Place.screen().raw()
+    let us = this_terminal() + 1
+    let saved = begin_print()
+    let wanted = Cpu.load64(desktop + SCREEN_WANTED)
+    if wanted == 0 { Cpu.store64(desktop + SCREEN_WANTED, us) }
+    end_print(saved)
+    wanted == 0 || wanted == us
+}
+
+/// Returns whether it worked. A program can keep trying, after want_screen: the desktop, which may
+/// have something new to draw all the time, stops when a program is waiting.
+fn take_screen(who: u64) -> bool needs { Cpu, Place } {
+    let desktop = Place.screen().raw()
+    let saved = begin_print()
+    let free = Cpu.load64(desktop + SCREEN_TAKEN) == 0 && (who == DRAWN_BY_PROGRAM || Cpu.load64(desktop + SCREEN_WANTED) == 0)
+    if free { Cpu.store64(desktop + SCREEN_TAKEN, who) }
+    end_print(saved)
+    free
+}
+
+/// Does nothing if someone else has it, so it's safe after a program that may have crashed.
+fn give_back_screen(who: u64) needs { Cpu, Place } {
+    let desktop = Place.screen().raw()
+    let saved = begin_print()
+    let ours = who == DRAWN_BY_DESKTOP || Cpu.load64(desktop + SCREEN_WANTED) == this_terminal() + 1
+    if ours && Cpu.load64(desktop + SCREEN_TAKEN) == who { Cpu.store64(desktop + SCREEN_TAKEN, 0) }
+    if ours && who == DRAWN_BY_PROGRAM {
+        Cpu.store64(desktop + SCREEN_WANTED, 0)
+        changed() // remove what the program drew
+    }
+    end_print(saved)
+}

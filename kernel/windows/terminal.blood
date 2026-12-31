@@ -1,0 +1,204 @@
+/// Terminals: each has its own text and its own keys, and a command prompt runs in it.
+///
+/// Every thread belongs to a terminal, the one of the thread that started it. What it prints goes
+/// there. Terminal 0 is also the serial port: what arrives there is typed into it, and what it prints
+/// goes out. It always exists, even when it has no window.
+///
+/// The console's lock covers everything here except the keys, which have their own.
+namespace bloodos
+
+const MOST_TERMINALS: u64 = 6
+const MOST_COLUMNS: u64 = 160
+const MOST_ROWS: u64 = 72
+const SPACE: u64 = 32
+
+// What a terminal's record holds. The terminals come after the desktop's own things: see desktop.blood.
+const T_STATE: u64 = 0
+const T_CLOSING: u64 = 8 // 1 once its window is closed, until its prompt has noticed
+const T_SHOWN: u64 = 16 // 1 if it has a window
+const T_X: u64 = 24 // the window's top left corner
+const T_Y: u64 = 32
+const T_COLUMNS: u64 = 40
+const T_ROWS: u64 = 48
+const T_COLUMN: u64 = 56 // where the next letter goes
+const T_ROW: u64 = 64
+const T_IN_ESCAPE: u64 = 72 // 1 while receiving a command like "clear the screen"
+const T_PROMPT: u64 = 80 // the thread of its command prompt
+const T_ZOOMED: u64 = 88 // 1 if it fills the screen. Then these say where it was:
+const T_OLD_X: u64 = 96
+const T_OLD_Y: u64 = 104
+const T_OLD_COLUMNS: u64 = 112
+const T_OLD_ROWS: u64 = 120
+const T_KEYS_ADDED: u64 = 128 // these counts only go up. Key number n is at n % KEYS_SIZE.
+const T_KEYS_TAKEN: u64 = 136
+const T_KEYS: u64 = 144
+const KEYS_SIZE: u64 = 1024
+const T_TEXT: u64 = T_KEYS + KEYS_SIZE // MOST_COLUMNS bytes for each row
+const TERMINAL_SIZE: u64 = 12800
+
+// States.
+const T_FREE: u64 = 0
+const T_OPENING: u64 = 1 // it needs a prompt
+const T_RUNNING: u64 = 2
+
+extern service Shell { @c_symbol("blood_shell") fn shell() -> std.ffi.CFn<u64> }
+
+/// In the desktop at `desktop`, which is the real one or a copy.
+fn terminal_in(desktop: u64, number: u64) -> u64 { desktop + DESKTOP_SIZE + number * TERMINAL_SIZE }
+fn terminal_at(number: u64) -> u64 needs { Place } { terminal_in(Place.screen().raw(), number) }
+
+/// The number of the terminal that the running thread belongs to.
+fn this_terminal() -> u64 needs { Cpu } { Cpu.load64(Cpu.this_thread() + THREAD_TERMINAL) }
+
+/// Whether the running thread's window has been closed, so it should finish.
+fn is_closing() -> bool needs { Cpu, Place } { Cpu.load64(terminal_at(this_terminal()) + T_CLOSING) == 1 }
+
+/// Keeps a command prompt running in every terminal. The first thread does this from now on.
+fn look_after_terminals() needs { Cpu, Place, Shell } {
+    while true {
+        for number: u64 in 0..MOST_TERMINALS {
+            let t = terminal_at(number)
+            let saved = begin_print()
+            let state = Cpu.load64(t + T_STATE)
+            end_print(saved)
+
+            if state == T_OPENING {
+                Cpu.store64(t + T_PROMPT, start_thread_in(number, Shell.shell(), 0))
+                Cpu.store64(t + T_STATE, T_RUNNING)
+            }
+            let prompt = Cpu.load64(t + T_PROMPT)
+            if state != T_RUNNING || prompt != 0 && thread_state(prompt) != FINISHED { continue }
+
+            // It ended, because its window was closed or it crashed.
+            wait_for_thread(prompt)
+            let again = begin_print()
+            if Cpu.load64(t + T_CLOSING) == 1 {
+                Cpu.store64(t + T_STATE, T_FREE)
+            } else {
+                Cpu.store64(t + T_STATE, T_OPENING)
+                Cpu.store64(Cpu.this_thread() + THREAD_TERMINAL, number)
+                put_text("Restarting the command prompt.\n")
+                Cpu.store64(Cpu.this_thread() + THREAD_TERMINAL, 0)
+            }
+            end_print(again)
+        }
+        sleep_ms(1) // until the next tick
+    }
+}
+
+
+// ---- Text ----
+
+fn row_at(t: u64, row: u64) -> u64 { t + T_TEXT + row * MOST_COLUMNS }
+
+fn clear_terminal(t: u64) needs { Cpu } {
+    let _ = Cpu.fill(t + T_TEXT, 32, MOST_COLUMNS * MOST_ROWS)
+    Cpu.store64(t + T_COLUMN, 0)
+    Cpu.store64(t + T_ROW, 0)
+}
+
+/// Moves everything up by some rows.
+fn scroll(t: u64, count: u64) needs { Cpu } {
+    for row: u64 in 0..MOST_ROWS {
+        if row + count < MOST_ROWS {
+            let _ = Cpu.copy(row_at(t, row), row_at(t, row + count), MOST_COLUMNS)
+        } else {
+            let _ = Cpu.fill(row_at(t, row), 32, MOST_COLUMNS)
+        }
+    }
+}
+
+/// Changes how much of the text there's room for, keeping the place where letters go in view.
+fn resize_terminal(t: u64, columns: u64, rows: u64) needs { Cpu } {
+    let row = Cpu.load64(t + T_ROW)
+    if row >= rows {
+        scroll(t, row + 1 - rows)
+        Cpu.store64(t + T_ROW, rows - 1)
+    }
+    Cpu.store64(t + T_COLUMN, smaller(Cpu.load64(t + T_COLUMN), columns - 1))
+    Cpu.store64(t + T_COLUMNS, columns)
+    Cpu.store64(t + T_ROWS, rows)
+}
+
+/// Adds a byte to a terminal's text.
+fn show_byte(t: u64, byte: u64) needs { Cpu } {
+    // Commands start with Escape and end with a letter. The only one BloodOS sends is "clear".
+    if byte == 27 { Cpu.store64(t + T_IN_ESCAPE, 1); return }
+    if Cpu.load64(t + T_IN_ESCAPE) == 1 {
+        if byte >= 64 && byte != 91 {
+            Cpu.store64(t + T_IN_ESCAPE, 0)
+            if byte == 74 { clear_terminal(t) } // J
+        }
+        return
+    }
+
+    let column = Cpu.load64(t + T_COLUMN)
+    let row = Cpu.load64(t + T_ROW)
+    if byte == 8 { // back
+        if column > 0 { Cpu.store64(t + T_COLUMN, column - 1) }
+        return
+    }
+    if byte != 10 {
+        Cpu.store8(row_at(t, row) + column, byte)
+        if column + 1 < Cpu.load64(t + T_COLUMNS) { Cpu.store64(t + T_COLUMN, column + 1); return }
+    }
+    // A new line, asked for or because this one is full.
+    Cpu.store64(t + T_COLUMN, 0)
+    if row + 1 < Cpu.load64(t + T_ROWS) { Cpu.store64(t + T_ROW, row + 1) } else { scroll(t, 1) }
+}
+
+
+// ---- Keys ----
+
+const KEY_CLOSED: u64 = 256 // what read_key returns when the window has been closed
+
+fn has_room_for_key(t: u64) -> bool needs { Cpu } { Cpu.load64(t + T_KEYS_ADDED) - Cpu.load64(t + T_KEYS_TAKEN) < KEYS_SIZE }
+
+/// The caller holds the keys' lock, and has checked that there's room.
+fn put_key(t: u64, key: u64) needs { Cpu } {
+    let added = Cpu.load64(t + T_KEYS_ADDED)
+    Cpu.store8(t + T_KEYS + added % KEYS_SIZE, key)
+    Cpu.store64(t + T_KEYS_ADDED, added + 1)
+}
+
+/// Adds a key from a keyboard, for the window in front. If nobody has read the last thousand, it's lost.
+fn add_key(key: u64) needs { Cpu, Place } {
+    let number = window_in_front()
+    if number == NO_WINDOW { return }
+    let t = terminal_at(number)
+    let saved = Cpu.lock(Place.keys_lock().raw())
+    if has_room_for_key(t) { put_key(t, key) }
+    Cpu.unlock(Place.keys_lock().raw(), saved)
+}
+
+/// The scheduler uses this to decide whether to run a thread that is waiting for a key. It doesn't
+/// take the lock, because the scheduler already holds one. A wrong answer does no harm: `read_key`
+/// looks again, and so does the scheduler.
+fn key_waits_for(thread: u64) -> bool needs { Cpu, Place } {
+    let t = terminal_at(Cpu.load64(thread + THREAD_TERMINAL))
+    Cpu.load64(t + T_KEYS_ADDED) != Cpu.load64(t + T_KEYS_TAKEN) || Cpu.load64(t + T_CLOSING) == 1
+}
+
+/// Whether there's a key for the running thread, or its window has been closed.
+fn key_is_waiting() -> bool needs { Cpu, Place } { key_waits_for(Cpu.this_thread()) }
+
+/// Waits for the next key typed in this thread's terminal, while other threads run.
+fn read_key() -> u64 needs { Cpu, Place } {
+    let number = this_terminal()
+    let t = terminal_at(number)
+    while true {
+        if is_closing() { return KEY_CLOSED }
+        let saved = Cpu.lock(Place.keys_lock().raw())
+        let taken = Cpu.load64(t + T_KEYS_TAKEN)
+        let found = Cpu.load64(t + T_KEYS_ADDED) != taken
+        let key = Cpu.load8(t + T_KEYS + taken % KEYS_SIZE)
+        if found {
+            Cpu.store64(t + T_KEYS_TAKEN, taken + 1)
+            if number == 0 { receive_more_keys() }
+        }
+        Cpu.unlock(Place.keys_lock().raw(), saved)
+        if found { return key }
+        Cpu.request(REQUEST_WAIT_FOR_KEY, 0)
+    }
+    0
+}

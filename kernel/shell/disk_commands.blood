@@ -103,6 +103,9 @@ fn write_command(line: Vec<u64>, from: u64) needs { Cpu, Place } {
     release(memory)
 }
 
+/// A turn, so that tests in two windows don't overwrite each other.
+fn testing_disks() -> u64 needs { Place } { Place.disks().raw() + DISKS_TESTING }
+
 /// Fills the start of a disk with numbers and reads them back, from several threads at once.
 fn test_disk_command(line: Vec<u64>, from: u64) needs { Cpu, Place, DiskCommand } {
     let at = from
@@ -112,11 +115,13 @@ fn test_disk_command(line: Vec<u64>, from: u64) needs { Cpu, Place, DiskCommand 
     let size = TEST_THREADS * TEST_BLOCKS * TEST_BLOCK_SIZE
     if disk_info(disk, DISK_SECTORS) * disk_info(disk, DISK_SECTOR_SIZE) < size { print("That disk is too small to test.\n"); return }
 
+    take_turn(testing_disks())
     let start = Cpu.clock()
     let threads: Vec<u64> = []
     for part: u64 in 0..TEST_THREADS { threads.push(start_thread(DiskCommand.test_part(), disk << 8 | part)) }
     for thread in threads { wait_for_thread(thread) }
     let took = ms_since(start)
+    end_turn(testing_disks())
     let saved = begin_print()
     put_text("finished: ")
     put_decimal(size / 0x100000)

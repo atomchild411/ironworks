@@ -1,76 +1,31 @@
-/// Typing. Keys arrive over the serial port, each causing an interrupt, or from a USB keyboard. They
-/// wait in a buffer until a thread reads them.
+/// Typing over the serial port. Each key causes an interrupt, and goes to the first terminal.
 namespace bloodos
 
 const UART_ALLOW_INTERRUPTS: u64 = 0x38
 const UART_RECEIVED: u64 = 0x50 // two kinds of interrupt: enough bytes, or a few and then a pause
 
-// Where things are in the buffer, which boot/cpu.S has space for. The counts only go up, and the
-// place for key number n is n % KEYS_SIZE.
-const KEYS_ADDED: u64 = 0
-const KEYS_TAKEN: u64 = 8
-const KEYS_START: u64 = 16
-const KEYS_SIZE: u64 = 1024
-
 fn start_keyboard() needs { Cpu, Place } {
     if machine(UART) == 0 { return }
     allow_shared_interrupt(machine(UART_INTERRUPT))
-    Cpu.store32(machine(UART) + UART_ALLOW_INTERRUPTS, UART_RECEIVED)
+    receive_more_keys()
 }
 
-/// Moves what has been typed into the buffer. If it's full, the rest stay
-/// in the serial port, and `read_key` turns its interrupts back on once there is room.
+fn receive_more_keys() needs { Cpu, Place } {
+    if machine(UART) != 0 { Cpu.store32(machine(UART) + UART_ALLOW_INTERRUPTS, UART_RECEIVED) }
+}
+
+/// Moves what has been typed to the terminal. If that has no room, the rest stay in the serial port,
+/// and `read_key` turns its interrupts back on once there is some.
 fn handle_keyboard() needs { Cpu, Place } {
     let uart = machine(UART)
-    let keys = Place.keys().raw()
+    let t = terminal_at(0)
     let saved = Cpu.lock(Place.keys_lock().raw())
     while Cpu.load32(uart + UART_STATUS) & UART_NOTHING_RECEIVED == 0 {
-        let added = Cpu.load64(keys + KEYS_ADDED)
-        if added - Cpu.load64(keys + KEYS_TAKEN) == KEYS_SIZE {
+        if !has_room_for_key(t) {
             Cpu.store32(uart + UART_ALLOW_INTERRUPTS, 0)
             break
         }
-        Cpu.store8(keys + KEYS_START + added % KEYS_SIZE, Cpu.load32(uart + UART_DATA) & 0xff) // this takes it
-        Cpu.store64(keys + KEYS_ADDED, added + 1)
+        put_key(t, Cpu.load32(uart + UART_DATA) & 0xff) // this takes it
     }
     Cpu.unlock(Place.keys_lock().raw(), saved)
-}
-
-/// Adds a key from a keyboard. If the buffer is full, it's lost: nobody types that far ahead.
-fn add_key(key: u64) needs { Cpu, Place } {
-    let keys = Place.keys().raw()
-    let saved = Cpu.lock(Place.keys_lock().raw())
-    let added = Cpu.load64(keys + KEYS_ADDED)
-    if added - Cpu.load64(keys + KEYS_TAKEN) < KEYS_SIZE {
-        Cpu.store8(keys + KEYS_START + added % KEYS_SIZE, key)
-        Cpu.store64(keys + KEYS_ADDED, added + 1)
-    }
-    Cpu.unlock(Place.keys_lock().raw(), saved)
-}
-
-/// The scheduler uses this to decide whether to run a thread that is waiting for a key. It doesn't
-/// take the lock, because the scheduler already holds one. A wrong answer does no harm: `read_key`
-/// looks again, and so does the scheduler.
-fn key_is_waiting() -> bool needs { Cpu, Place } {
-    let keys = Place.keys().raw()
-    Cpu.load64(keys + KEYS_ADDED) != Cpu.load64(keys + KEYS_TAKEN)
-}
-
-/// Waits for the next key, while other threads run.
-fn read_key() -> u64 needs { Cpu, Place } {
-    let keys = Place.keys().raw()
-    while true {
-        let saved = Cpu.lock(Place.keys_lock().raw())
-        let taken = Cpu.load64(keys + KEYS_TAKEN)
-        let found = Cpu.load64(keys + KEYS_ADDED) != taken
-        let key = Cpu.load8(keys + KEYS_START + taken % KEYS_SIZE)
-        if found {
-            Cpu.store64(keys + KEYS_TAKEN, taken + 1)
-            if machine(UART) != 0 { Cpu.store32(machine(UART) + UART_ALLOW_INTERRUPTS, UART_RECEIVED) }
-        }
-        Cpu.unlock(Place.keys_lock().raw(), saved)
-        if found { return key }
-        Cpu.request(REQUEST_WAIT_FOR_KEY, 0)
-    }
-    0
 }

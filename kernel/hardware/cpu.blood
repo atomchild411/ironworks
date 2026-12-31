@@ -55,7 +55,6 @@ extern service Place {
     @c_symbol("cpu_next_free") fn next_free() -> std.ffi.CFn<u64>
     @c_symbol("cpu_free_blocks") fn free_blocks() -> std.ffi.CFn<u64>
     @c_symbol("cpu_free_areas") fn free_areas() -> std.ffi.CFn<u64>
-    @c_symbol("cpu_keys") fn keys() -> std.ffi.CFn<u64>
     @c_symbol("cpu_keys_lock") fn keys_lock() -> std.ffi.CFn<u64>
     @c_symbol("cpu_machine") fn machine() -> std.ffi.CFn<u64>
     @c_symbol("cpu_screen") fn screen() -> std.ffi.CFn<u64>

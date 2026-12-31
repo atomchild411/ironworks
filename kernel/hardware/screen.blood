@@ -1,49 +1,24 @@
-/// Text on the screen, when the machine has one. It shows what goes to the serial port.
+/// The screen's memory, and drawing in it without help from the graphics card.
 ///
-/// Usually the graphics card draws the letters, and this only keeps track of which go where. If it
-/// can't, this draws them, one pixel at a time.
-///
-/// The console's lock covers all of this. A copy of the text is kept in ordinary memory, because
-/// reading the screen back is slow: scrolling redraws only the letters that change.
+/// kernel/windows decides what the screen shows. This draws that one pixel at a time, for machines
+/// whose graphics card can't. It's slower, so it leaves out the shadows.
 namespace bloodos
 
 const PIXELS_PER_DOT: u64 = 2 // pixels, across and down
 const CELL_WIDTH: u64 = 12 // 6 dots: 5 for the letter, 1 for the gap
 const CELL_HEIGHT: u64 = 20 // 10 dots: 8 for the letter, 2 for the gap
-const MOST_COLUMNS: u64 = 160
-const MOST_ROWS: u64 = 72
-const TEXT_COLOUR: u64 = 0xe0e0e0
-const BACKGROUND: u64 = 0x100c10
-const SPACE: u64 = 32
 
-// Where things are in the space that boot/cpu.S sets aside.
-const AT_COLUMN: u64 = 0
-const AT_ROW: u64 = 8
-const IN_ESCAPE: u64 = 16 // 1 while receiving a command like "clear the screen"
-const POINTER_X: u64 = 24 // the mouse pointer's tip, in pixels
-const POINTER_Y: u64 = 32
-const POINTER_SHOWN: u64 = 40
-const POINTER_PRESSED: u64 = 48
-const SCREEN_CHANGED: u64 = 56 // 1 if the graphics card needs to know
-const SCREEN_TAKEN: u64 = 64 // who is drawing on it: see take_screen
-const SCREEN_WANTED: u64 = 72 // 1 while a program wants to draw, or is drawing
-const SCREEN_TEXT: u64 = 80 // MOST_COLUMNS bytes for each row
-
-fn columns() -> u64 needs { Cpu, Place } { smaller(machine(SCREEN_WIDTH) / CELL_WIDTH, MOST_COLUMNS) }
-fn rows() -> u64 needs { Cpu, Place } { smaller(machine(SCREEN_HEIGHT) / CELL_HEIGHT, MOST_ROWS) }
 fn smaller(a: u64, b: u64) -> u64 { if a < b { a } else { b } }
 
 fn start_screen() needs { Cpu, Place } {
     if machine(SCREEN) == 0 { return }
     for y: u64 in 0..machine(SCREEN_HEIGHT) {
         let line = machine(SCREEN) + y * machine(SCREEN_LINE)
-        for x: u64 in 0..machine(SCREEN_WIDTH) { Cpu.store32(line + x * 4, BACKGROUND) }
+        for x: u64 in 0..machine(SCREEN_WIDTH) { Cpu.store32(line + x * 4, DESKTOP_COLOUR) }
     }
-    let _ = Cpu.fill(Place.screen().raw() + SCREEN_TEXT, 32, MOST_COLUMNS * MOST_ROWS)
-    move_cursor(0, 0)
 }
 
-/// Moves the console to memory that the graphics card shows. Nothing has been printed yet.
+/// Moves the screen to memory that the graphics card shows. Nothing has been printed yet.
 fn use_screen_memory(memory: u64, width: u64, height: u64) needs { Cpu, Place } {
     let saved = begin_print()
     set_machine(SCREEN, memory)
@@ -51,67 +26,14 @@ fn use_screen_memory(memory: u64, width: u64, height: u64) needs { Cpu, Place } 
     set_machine(SCREEN_HEIGHT, height)
     set_machine(SCREEN_LINE, width * 4)
     start_screen()
-    Cpu.store64(Place.screen().raw() + SCREEN_CHANGED, 1)
+    start_desktop()
     end_print(saved)
 }
 
-/// Whether the screen has changed since it was last drawn.
-fn screen_has_changed() -> bool needs { Cpu, Place } { Cpu.load64(Place.screen().raw() + SCREEN_CHANGED) == 1 }
-
-/// The same, but from now on it counts as drawn.
-fn take_screen_changed() -> bool needs { Cpu, Place } {
-    let saved = begin_print()
-    let changed = screen_has_changed()
-    Cpu.store64(Place.screen().raw() + SCREEN_CHANGED, 0)
-    end_print(saved)
-    changed
-}
-
-/// Copies everything above, with the text, for the graphics card.
-fn copy_screen_text(to: u64) needs { Cpu, Place } {
-    let saved = begin_print()
-    let _ = Cpu.copy(to, Place.screen().raw(), SCREEN_SPACE)
-    Cpu.store64(Place.screen().raw() + SCREEN_CHANGED, 0)
-    end_print(saved)
-}
-
-/// Starts drawing the letters here, after the graphics card did.
-fn draw_everything() needs { Cpu, Place } {
-    let saved = begin_print()
-    set_machine(GPU_SCREEN, 0)
-    for row: u64 in 0..rows() { for column: u64 in 0..columns() { draw(column, row, Cpu.load8(text_at(column, row)), false) } }
-    move_cursor(Cpu.load64(Place.screen().raw() + AT_COLUMN), Cpu.load64(Place.screen().raw() + AT_ROW))
-    if Cpu.load64(Place.screen().raw() + POINTER_SHOWN) == 1 { draw_pointer(true) }
-    Cpu.store64(Place.screen().raw() + SCREEN_CHANGED, 1)
-    end_print(saved)
-}
-
-// Only one thread at a time can put frames together on the graphics card.
-const DRAWN_BY_CONSOLE: u64 = 1
-const DRAWN_BY_PROGRAM: u64 = 2
-
-/// Returns whether it worked. A program can keep trying: the console, which may have something new to
-/// draw all the time, stops when a program is waiting.
-fn take_screen(who: u64) -> bool needs { Cpu, Place } {
-    let state = Place.screen().raw()
-    let saved = begin_print()
-    if who == DRAWN_BY_PROGRAM { Cpu.store64(state + SCREEN_WANTED, 1) }
-    let free = Cpu.load64(state + SCREEN_TAKEN) == 0 && (who == DRAWN_BY_PROGRAM || Cpu.load64(state + SCREEN_WANTED) == 0)
-    if free { Cpu.store64(state + SCREEN_TAKEN, who) }
-    end_print(saved)
-    free
-}
-
-/// Does nothing if someone else has it, so it's safe after a program that may have crashed.
-fn give_back_screen(who: u64) needs { Cpu, Place } {
-    let state = Place.screen().raw()
-    let saved = begin_print()
-    if Cpu.load64(state + SCREEN_TAKEN) == who { Cpu.store64(state + SCREEN_TAKEN, 0) }
-    if who == DRAWN_BY_PROGRAM {
-        Cpu.store64(state + SCREEN_WANTED, 0)
-        Cpu.store64(state + SCREEN_CHANGED, 1) // remove what the program drew
-    }
-    end_print(saved)
+fn show_on_screen(number: u64, byte: u64) needs { Cpu, Place } {
+    if machine(SCREEN) == 0 { return }
+    show_byte(terminal_at(number), byte)
+    if Cpu.load64(terminal_at(number) + T_SHOWN) == 1 { changed() }
 }
 
 /// Whether a pixel of a letter's cell is part of the letter.
@@ -123,155 +45,72 @@ fn is_lit(letter: u64, x: u64, y: u64) -> bool {
     dot_x < 5 && dot_y >= 1 && dot_y < 9 && FONT[letter - 32] >> ((4 - dot_x) * 8 + dot_y - 1) & 1 == 1
 }
 
-/// Draws a letter, or its reverse, which marks where the next one will go.
-fn draw(column: u64, row: u64, letter: u64, reverse: bool) needs { Cpu, Place } {
-    if machine(GPU_SCREEN) != 0 { return }
-    let start = machine(SCREEN) + row * CELL_HEIGHT * machine(SCREEN_LINE) + column * CELL_WIDTH * 4
-    for y: u64 in 0..CELL_HEIGHT {
-        let line = start + y * machine(SCREEN_LINE)
-        for x: u64 in 0..CELL_WIDTH {
-            Cpu.store32(line + x * 4, if is_lit(letter, x, y) != reverse { TEXT_COLOUR } else { BACKGROUND })
+/// Draws a copy of the desktop in `memory`, which has the screen's size and `line` bytes for each line.
+fn draw_desktop(desktop: u64, memory: u64, line: u64) needs { Cpu, Place } {
+    let width = machine(SCREEN_WIDTH)
+    let height = machine(SCREEN_HEIGHT)
+    let all = Piece { shape: SOLID, x: 0, y: 0, width: width, height: height, colour: DESKTOP_COLOUR, strength: SOLID_ALL }
+    draw_piece(all, memory, line, width, height)
+    let frame = describe_desktop(desktop, NO_WINDOW)
+    for piece in frame.pieces {
+        if piece.shape >= TERMINAL_TEXT {
+            draw_terminal(terminal_in(desktop, piece.shape - TERMINAL_TEXT), piece, memory, line, width, height)
+        } else {
+            draw_piece(piece, memory, line, width, height)
         }
     }
 }
 
-fn text_at(column: u64, row: u64) -> u64 needs { Place } { Place.screen().raw() + SCREEN_TEXT + row * MOST_COLUMNS + column }
-
-fn set_letter(column: u64, row: u64, letter: u64) needs { Cpu, Place } {
-    if Cpu.load8(text_at(column, row)) == letter { return }
-    Cpu.store8(text_at(column, row), letter)
-    draw(column, row, letter, false)
-}
-
-fn move_cursor(column: u64, row: u64) needs { Cpu, Place } {
-    let state = Place.screen().raw()
-    let old_column = Cpu.load64(state + AT_COLUMN)
-    let old_row = Cpu.load64(state + AT_ROW)
-    draw(old_column, old_row, Cpu.load8(text_at(old_column, old_row)), false)
-    Cpu.store64(state + AT_COLUMN, column)
-    Cpu.store64(state + AT_ROW, row)
-    draw(column, row, Cpu.load8(text_at(column, row)), true)
-}
-
-fn scroll() needs { Cpu, Place } {
-    let last = rows() - 1
-    for row: u64 in 0..last {
-        for column: u64 in 0..columns() { set_letter(column, row, Cpu.load8(text_at(column, row + 1))) }
-    }
-    for column: u64 in 0..columns() { set_letter(column, last, SPACE) }
-}
-
-fn clear_screen() needs { Cpu, Place } {
-    for row: u64 in 0..rows() { for column: u64 in 0..columns() { set_letter(column, row, SPACE) } }
-    move_cursor(0, 0)
-}
-
-fn show_on_screen(byte: u64) needs { Cpu, Place } {
-    if machine(SCREEN) == 0 { return }
-    show_byte(byte)
-    if Cpu.load64(Place.screen().raw() + POINTER_SHOWN) == 1 { draw_pointer(true) } // it may have been drawn over
-    Cpu.store64(Place.screen().raw() + SCREEN_CHANGED, 1)
-}
-
-fn show_byte(byte: u64) needs { Cpu, Place } {
-    let state = Place.screen().raw()
-    let column = Cpu.load64(state + AT_COLUMN)
-    let row = Cpu.load64(state + AT_ROW)
-
-    // Commands start with Escape and end with a letter. The only one BloodOS sends is "clear".
-    if byte == 27 { Cpu.store64(state + IN_ESCAPE, 1); return }
-    if Cpu.load64(state + IN_ESCAPE) == 1 {
-        if byte >= 64 && byte != 91 {
-            Cpu.store64(state + IN_ESCAPE, 0)
-            if byte == 74 { clear_screen() } // J
-        }
-        return
-    }
-
-    if byte == 8 { // back
-        if column > 0 { move_cursor(column - 1, row) }
-        return
-    }
-    if byte != 10 {
-        Cpu.store8(text_at(column, row), byte) // moving the cursor draws it
-        if column + 1 < columns() { move_cursor(column + 1, row); return }
-    }
-    // A new line, asked for or because this one is full.
-    if row + 1 < rows() { move_cursor(0, row + 1); return }
-    move_cursor(0, row)
-    scroll()
-    move_cursor(0, row)
-}
-
-
-// ---- The mouse pointer ----
-
-/// X is its outline and . its inside.
-const POINTER: [str; 19] = [
-    "X           ",
-    "XX          ",
-    "X.X         ",
-    "X..X        ",
-    "X...X       ",
-    "X....X      ",
-    "X.....X     ",
-    "X......X    ",
-    "X.......X   ",
-    "X........X  ",
-    "X.........X ",
-    "X......XXXXX",
-    "X...X..X    ",
-    "X..XX..X    ",
-    "X.X  X..X   ",
-    "XX   X..X   ",
-    "X     X..X  ",
-    "      X..X  ",
-    "       XX   ",
-]
-const POINTER_COLOUR: u64 = 0xffffff
-const POINTER_PRESSED_COLOUR: u64 = 0xff3030
-const POINTER_OUTLINE: u64 = 0x404040
-
-fn pointer_x() -> u64 needs { Cpu, Place } { Cpu.load64(Place.screen().raw() + POINTER_X) }
-fn pointer_y() -> u64 needs { Cpu, Place } { Cpu.load64(Place.screen().raw() + POINTER_Y) }
-
-/// Shows the pointer at a new place. It turns red while a mouse button is down.
-fn move_pointer(x: u64, y: u64, pressed: bool) needs { Cpu, Place } {
-    if machine(SCREEN) == 0 { return }
-    let state = Place.screen().raw()
-    let saved = begin_print()
-    if Cpu.load64(state + POINTER_SHOWN) == 1 { draw_pointer(false) }
-    Cpu.store64(state + POINTER_X, x)
-    Cpu.store64(state + POINTER_Y, y)
-    Cpu.store64(state + POINTER_PRESSED, if pressed { 1 } else { 0 })
-    Cpu.store64(state + POINTER_SHOWN, 1)
-    draw_pointer(true)
-    Cpu.store64(state + SCREEN_CHANGED, 1)
-    end_print(saved)
-}
-
-/// Draws the pointer or, if not `visible`, what is behind it.
-fn draw_pointer(visible: bool) needs { Cpu, Place } {
-    if machine(GPU_SCREEN) != 0 { return }
-    let left = pointer_x()
-    let top = pointer_y()
-    let inside = if Cpu.load64(Place.screen().raw() + POINTER_PRESSED) == 1 { POINTER_PRESSED_COLOUR } else { POINTER_COLOUR }
-    for y: u64 in top..smaller(top + POINTER.len(), machine(SCREEN_HEIGHT)) {
-        let line = machine(SCREEN) + y * machine(SCREEN_LINE)
-        for x: u64 in left..smaller(left + 12, machine(SCREEN_WIDTH)) {
-            let part = POINTER[y - top].byte(x - left).to_u64()
-            if part == SPACE { continue }
-            Cpu.store32(line + x * 4, if !visible { text_colour_at(x, y) } else if part == 46 { inside } else { POINTER_OUTLINE })
+fn draw_piece(piece: Piece, memory: u64, line: u64, width: u64, height: u64) needs { Cpu } {
+    if piece.strength != SOLID_ALL || piece.x >= width || piece.y >= height { return }
+    let across = smaller(piece.width, width - piece.x)
+    let down = smaller(piece.height, height - piece.y)
+    let start = memory + piece.y * line + piece.x * 4
+    for y: u64 in 0..down {
+        let at = start + y * line
+        if piece.shape == SOLID && y > 0 { let _ = Cpu.copy(at, start, across * 4); continue } // the same as the first line
+        for x: u64 in 0..across {
+            let amount = coverage(piece.shape, x, y)
+            if amount == 255 { Cpu.store32(at + x * 4, piece.colour) } else if amount > 0 {
+                Cpu.store32(at + x * 4, mix_colours(Cpu.load32(at + x * 4), piece.colour, amount))
+            }
         }
     }
 }
 
-/// What colour the text makes a pixel.
-fn text_colour_at(x: u64, y: u64) -> u64 needs { Cpu, Place } {
-    let column = x / CELL_WIDTH
-    let row = y / CELL_HEIGHT
-    if column >= columns() || row >= rows() { return BACKGROUND }
-    let state = Place.screen().raw()
-    let is_cursor = column == Cpu.load64(state + AT_COLUMN) && row == Cpu.load64(state + AT_ROW)
-    if is_lit(Cpu.load8(text_at(column, row)), x % CELL_WIDTH, y % CELL_HEIGHT) != is_cursor { TEXT_COLOUR } else { BACKGROUND }
+fn mix_colours(old: u64, new: u64, amount: u64) -> u64 {
+    let mixed: u64 = 0
+    for i: u64 in 0..3 {
+        let part = ((old >> (i * 8) & 255) * (255 - amount) + (new >> (i * 8) & 255) * amount) / 255
+        mixed = mixed | part << (i * 8)
+    }
+    mixed
+}
+
+fn draw_terminal(t: u64, piece: Piece, memory: u64, line: u64, width: u64, height: u64) needs { Cpu } {
+    for row: u64 in 0..Cpu.load64(t + T_ROWS) {
+        for column: u64 in 0..Cpu.load64(t + T_COLUMNS) {
+            let letter = Cpu.load8(row_at(t, row) + column)
+            let x = piece.x + column * CELL_WIDTH
+            let y = piece.y + row * CELL_HEIGHT
+            if letter > 32 && letter < 127 && x + CELL_WIDTH <= width && y + CELL_HEIGHT <= height {
+                draw_letter(FONT[letter - 32], memory + y * line + x * 4, line, piece.colour)
+            }
+        }
+    }
+}
+
+/// Draws only the dots of a letter, each two pixels across and down.
+fn draw_letter(dots: u64, at: u64, line: u64, colour: u64) needs { Cpu } {
+    for x: u64 in 0..5 {
+        let part = dots >> ((4 - x) * 8) & 0xff
+        for y: u64 in 0..8 {
+            if part >> y & 1 == 0 { continue }
+            let dot = at + (y + 1) * 2 * line + x * 8
+            Cpu.store32(dot, colour)
+            Cpu.store32(dot + 4, colour)
+            Cpu.store32(dot + line, colour)
+            Cpu.store32(dot + line + 4, colour)
+        }
+    }
 }
