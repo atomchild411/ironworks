@@ -43,11 +43,11 @@ fn release_keys(mut keyboard: Keyboard) {
 }
 
 /// A report is a byte for Shift, Ctrl and so on, an unused byte, then up to six keys.
-fn handle_keys(mut keyboard: Keyboard, report: u64) needs { Cpu, Place } {
-    keyboard.modifiers = Cpu.load8(report)
+fn handle_keys(mut keyboard: Keyboard, report: Memory) needs { Cpu, Place } {
+    keyboard.modifiers = get8(report, 0)
     let down: Vec<u64> = []
     for i: u64 in 0..KEYS_AT_ONCE {
-        let key = Cpu.load8(report + 2 + i)
+        let key = get8(report, 2 + i)
         if key == 1 { return } // too many keys for it to tell
         if key >= FIRST_KEY { down.push(key) }
     }

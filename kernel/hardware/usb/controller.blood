@@ -61,18 +61,19 @@ const REFUSED: u64 = 6
 const SHORT: u64 = 13 // it worked, with less data than there was room for
 
 const QUEUE_SIZE: u64 = 256 // entries
-const PAGE: u64 = 4096
+const PORT_SIZE: u64 = 16
 
-struct Queue { start: u64, next: u64, new: u64 }
+struct Queue { memory: Memory, next: u64, new: u64 }
 
 struct Event { kind: u64, status: u64, slot: u64, endpoint: u64 }
 
 struct Usb {
-    registers: u64,
-    runtime: u64,
-    doorbells: u64,
+    registers: Memory,
+    runtime: Memory,
+    doorbells: Memory,
+    slot_count: u64,
     port_count: u64,
-    device_table: u64,
+    device_table: Memory,
     context_size: u64, // of each block that describes a device or endpoint
     commands: Queue,
     events: Queue,
@@ -82,66 +83,59 @@ struct Usb {
     keyboard: Keyboard,
 }
 
-/// Memory that the controller can use too, starting out as zeros.
-fn shared_memory(size: u64) -> u64 needs { Cpu, Place } {
-    let memory = allocate(size, PAGE)
-    if memory != 0 { let _ = Cpu.fill(memory, 0, size) }
-    memory
-}
-
-fn new_queue() -> Queue needs { Cpu, Place } { Queue { start: shared_memory(PAGE), next: 0, new: 1 } }
+fn new_queue() -> Queue needs { Cpu, Place } { Queue { memory: shared_memory(PAGE_SIZE), next: 0, new: 1 } }
 
 fn add_entry(mut queue: Queue, data: u64, status: u64, control: u64) needs { Cpu } {
-    write_entry(queue.start + queue.next * 16, data, status, control | queue.new)
+    write_entry(queue.memory, queue.next, data, status, control | queue.new)
     queue.next += 1
     if queue.next == QUEUE_SIZE - 1 {
         // The last entry sends the controller back to the first. 2 tells it to flip "new" too.
-        write_entry(queue.start + queue.next * 16, queue.start, 0, BACK_TO_START | 2 | queue.new)
+        write_entry(queue.memory, queue.next, queue.memory.start, 0, BACK_TO_START | 2 | queue.new)
         queue.next = 0
         queue.new = 1 - queue.new
     }
 }
 
 /// The control part goes last, because it's what makes the entry count.
-fn write_entry(at: u64, data: u64, status: u64, control: u64) needs { Cpu } {
-    Cpu.store64(at, data)
-    Cpu.store32(at + 8, status)
+fn write_entry(queue: Memory, number: u64, data: u64, status: u64, control: u64) needs { Cpu } {
+    let entry = part_of(queue, number * 16, 16)
+    set64(entry, 0, data)
+    set32(entry, 8, status)
     Cpu.finish_writes()
-    Cpu.store32(at + 12, control)
+    set32(entry, 12, control)
 }
 
-fn ring_doorbell(doorbells: u64, slot: u64, endpoint: u64) needs { Cpu } {
+fn ring_doorbell(doorbells: Memory, slot: u64, endpoint: u64) needs { Cpu } {
     Cpu.finish_writes()
-    Cpu.store32(doorbells + slot * 4, endpoint)
-}
-
-/// Waits up to a second for some bits of a register to have a value. Returns whether they did.
-fn wait_for_bits(register: u64, bits: u64, value: u64) -> bool needs { Cpu } {
-    for i: u64 in 0..100 {
-        if Cpu.load32(register) & bits == value { return true }
-        sleep_ms(5)
-    }
-    false
+    set32(doorbells, slot * 4, endpoint)
 }
 
 /// Resets the controller and starts it with empty queues. Returns whether that worked.
-fn start_controller(host: u64) -> Option<Usb> needs { Cpu, Place } {
-    let registers = host + Cpu.load8(host + HOST_LENGTH)
-    let limits = Cpu.load32(host + HOST_LIMITS)
-    let features = Cpu.load32(host + HOST_FEATURES)
+fn start_controller(host: Memory) -> Option<Usb> needs { Cpu, Place } {
+    // The controller says where its registers are, so make sure they're within reach.
+    if host.size < PAGE_SIZE { return Option.None }
+    let limits = get32(host, HOST_LIMITS)
+    let features = get32(host, HOST_FEATURES)
+    let slots = limits & 0xff
+    let ports = limits >> 24
+    let registers = registers_or_none(host, get8(host, HOST_LENGTH), USB_PORTS + ports * PORT_SIZE, 4)
+    let runtime = registers_or_none(host, get32(host, HOST_RUNTIME) & 0xffffffe0, EVENTS_READ + 8, 4)
+    let doorbells = registers_or_none(host, get32(host, HOST_DOORBELLS) & 0xfffffffc, (slots + 1) * 4, 4)
+    if registers.size == 0 || runtime.size == 0 || doorbells.size == 0 { return Option.None }
 
-    Cpu.store32(registers + USB_COMMAND, 0)
-    if !wait_for_bits(registers + USB_STATUS, STOPPED, STOPPED) { return Option.None }
-    Cpu.store32(registers + USB_COMMAND, RESET)
-    if !wait_for_bits(registers + USB_COMMAND, RESET, 0) { return Option.None }
-    if !wait_for_bits(registers + USB_STATUS, NOT_READY, 0) { return Option.None }
+    set32(registers, USB_COMMAND, 0)
+    if !wait_for_bits(registers, USB_STATUS, STOPPED, STOPPED) { return Option.None }
+    set32(registers, USB_COMMAND, RESET)
+    if !wait_for_bits(registers, USB_COMMAND, RESET, 0) { return Option.None }
+    if !wait_for_bits(registers, USB_STATUS, NOT_READY, 0) { return Option.None }
 
     let usb = Usb {
         registers: registers,
-        runtime: host + (Cpu.load32(host + HOST_RUNTIME) & 0xffffffe0),
-        doorbells: host + (Cpu.load32(host + HOST_DOORBELLS) & 0xfffffffc),
-        port_count: limits >> 24,
-        device_table: shared_memory(PAGE),
+        runtime: runtime,
+        doorbells: doorbells,
+        slot_count: slots,
+        port_count: ports,
+        device_table: shared_memory(PAGE_SIZE),
         context_size: if features & 4 != 0 { 64 } else { 32 },
         commands: new_queue(),
         events: new_queue(),
@@ -152,47 +146,45 @@ fn start_controller(host: u64) -> Option<Usb> needs { Cpu, Place } {
     }
 
     // Some controllers want memory for themselves. The table's first entry lists it.
-    let spare = Cpu.load32(host + HOST_SPARE_MEMORY)
+    let spare = get32(host, HOST_SPARE_MEMORY)
     let pages = (spare >> 21 & 31) << 5 | spare >> 27
     if pages > 0 {
-        let list = shared_memory(PAGE)
-        for i: u64 in 0..pages { Cpu.store64(list + i * 8, shared_memory(PAGE)) }
-        Cpu.store64(usb.device_table, list)
+        let list = shared_memory(pages * 8)
+        for i: u64 in 0..pages {
+            let page = shared_memory(PAGE_SIZE)
+            if page.size == 0 { return Option.None }
+            set64(list, i * 8, page.start)
+        }
+        set64(usb.device_table, 0, list.start)
     }
 
     // The queue for events is described by a table, here with a single row.
     let table = shared_memory(64)
-    Cpu.store64(table, usb.events.start)
-    Cpu.store64(table + 8, QUEUE_SIZE)
+    set64(table, 0, usb.events.memory.start)
+    set64(table, 8, QUEUE_SIZE)
     Cpu.finish_writes()
 
-    Cpu.store32(registers + USB_SLOTS, limits & 0xff)
-    write_address(registers + USB_DEVICE_TABLE, usb.device_table)
-    write_address(registers + USB_COMMAND_QUEUE, usb.commands.start | 1)
-    Cpu.store32(usb.runtime + EVENTS_TABLE_SIZE, 1)
-    write_address(usb.runtime + EVENTS_READ, usb.events.start)
-    write_address(usb.runtime + EVENTS_TABLE, table)
-    Cpu.store32(registers + USB_COMMAND, RUN)
-    if !wait_for_bits(registers + USB_STATUS, STOPPED, 0) { return Option.None }
+    set32(registers, USB_SLOTS, slots)
+    write_address(registers, USB_DEVICE_TABLE, usb.device_table.start)
+    write_address(registers, USB_COMMAND_QUEUE, usb.commands.memory.start | 1)
+    set32(runtime, EVENTS_TABLE_SIZE, 1)
+    write_address(runtime, EVENTS_READ, usb.events.memory.start)
+    write_address(runtime, EVENTS_TABLE, table.start)
+    set32(registers, USB_COMMAND, RUN)
+    if !wait_for_bits(registers, USB_STATUS, STOPPED, 0) { return Option.None }
     Option.Some(usb)
-}
-
-/// Not every controller takes 8 bytes at once.
-fn write_address(register: u64, address: u64) needs { Cpu } {
-    Cpu.store32(register, address & 0xffffffff)
-    Cpu.store32(register + 4, address >> 32)
 }
 
 /// Takes the next event, if there is one. Input from keyboards and mice is dealt with here,
 /// whatever else we're waiting for.
 fn next_event(mut usb: Usb) -> Event needs { Cpu, Place } {
-    let at = usb.events.start + usb.events.next * 16
-    let control = Cpu.load32(at + 12)
+    let entry = part_of(usb.events.memory, usb.events.next * 16, 16)
+    let control = get32(entry, 12)
     if control & 1 != usb.events.new { return Event { kind: NO_EVENT, status: 0, slot: 0, endpoint: 0 } }
     Cpu.finish_writes() // and don't read the rest of it early
     let event = Event {
         kind: control >> 10 & 63,
-        status: Cpu.load32(at + 8) >> 24,
+        status: get32(entry, 8) >> 24,
         slot: control >> 24,
         endpoint: control >> 16 & 31,
     }
@@ -203,7 +195,7 @@ fn next_event(mut usb: Usb) -> Event needs { Cpu, Place } {
         usb.events.next = 0
         usb.events.new = 1 - usb.events.new
     }
-    write_address(usb.runtime + EVENTS_READ, usb.events.start + usb.events.next * 16 | 8)
+    write_address(usb.runtime, EVENTS_READ, usb.events.memory.start + usb.events.next * 16 | 8)
 
     if event.kind == PORT_CHANGED { usb.ports_changed = true }
     if event.kind == TRANSFER_DONE && event.endpoint > 1 { handle_input(mut usb, event) }

@@ -6,6 +6,7 @@
 /// never wait for each other because of it.
 namespace bloodos
 
+@derive(Copy)
 struct Memory { start: u64, size: u64 }
 
 /// Where `at` is, if `bytes` bytes from there on are all inside.
@@ -21,6 +22,23 @@ fn set16(memory: Memory, at: u64, value: u64) needs { Cpu } { Cpu.store16(place_
 fn set32(memory: Memory, at: u64, value: u64) needs { Cpu } { Cpu.store32(place_in(memory, at, 4), value) }
 fn set64(memory: Memory, at: u64, value: u64) needs { Cpu } { Cpu.store64(place_in(memory, at, 8), value) }
 
+/// Reads a number of up to 8 bytes that may not be lined up, with its lowest byte first.
+fn get_little(memory: Memory, at: u64, size: u64) -> u64 needs { Cpu } {
+    let n: u64 = 0
+    for i: u64 in 0..size { n = n | get8(memory, at + i) << (i * 8) }
+    n
+}
+
+/// The same with the highest byte first.
+fn get_big(memory: Memory, at: u64, size: u64) -> u64 needs { Cpu } {
+    let n: u64 = 0
+    for i: u64 in 0..size { n = n << 8 | get8(memory, at + i) }
+    n
+}
+fn set_big(memory: Memory, at: u64, size: u64, value: u64) needs { Cpu } {
+    for i: u64 in 0..size { set8(memory, at + i, value >> ((size - 1 - i) * 8) & 0xff) }
+}
+
 fn clear(memory: Memory) needs { Cpu } { let _ = Cpu.fill(memory.start, 0, memory.size) }
 
 /// Copies all of `from` to a place in `to`.
@@ -28,6 +46,17 @@ fn copy_into(to: Memory, at: u64, from: Memory) needs { Cpu } { let _ = Cpu.copy
 
 /// A piece of it, which can't reach the rest.
 fn part_of(memory: Memory, at: u64, size: u64) -> Memory { Memory { start: place_in(memory, at, size), size: size } }
+
+/// The same for places that a device chose. If they aren't inside, the result has size 0, so the driver
+/// can give up on the device instead of stopping.
+fn part_or_none(memory: Memory, at: u64, size: u64) -> Memory {
+    if at > memory.size || size > memory.size - at { no_memory() } else { part_of(memory, at, size) }
+}
+
+/// The same for registers. Their addresses have to be multiples of `step`, or using them stops the CPU.
+fn registers_or_none(memory: Memory, at: u64, size: u64, step: u64) -> Memory {
+    if at % step != 0 { no_memory() } else { part_or_none(memory, at, size) }
+}
 
 fn no_memory() -> Memory { Memory { start: 0, size: 0 } }
 
@@ -38,3 +67,15 @@ fn take_memory(size: u64) -> Memory needs { Cpu, Place } {
 }
 
 fn return_memory(memory: Memory) needs { Cpu, Place } { release(memory.start) }
+
+/// Memory that devices can use too: whole pages, starting out as zeros.
+fn shared_memory(size: u64) -> Memory needs { Cpu, Place } {
+    let start = allocate(size, PAGE_SIZE)
+    if start == 0 { return no_memory() }
+    let memory = Memory { start: start, size: size }
+    clear(memory)
+    memory
+}
+
+/// A record that takes up a page, from its address. 0 stands for no record.
+fn record_at(start: u64) -> Memory { if start == 0 { no_memory() } else { Memory { start: start, size: PAGE_SIZE } } }

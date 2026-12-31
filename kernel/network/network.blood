@@ -32,8 +32,8 @@ extern service NetworkThread {
 pub fn blood_network(_unused: u64) needs { Cpu, Place } {
     let card = start_network_card()
     let inboxes = shared_memory(INBOX_COUNT * INBOX_SIZE)
-    if card == 0 || inboxes == 0 { return }
-    Cpu.store64(card + NET_INBOXES, inboxes)
+    if card == 0 || inboxes.size == 0 { return }
+    Cpu.store64(card + NET_INBOXES, inboxes.start)
     set_machine(NETWORK, card)
     let lease = new_lease()
     while true {

@@ -35,8 +35,9 @@ const VIRTIO_BLK_OLD_ID: u64 = 0x10011af4 // for devices that also know the olde
 const VIRTIO_SCSI_ID: u64 = 0x10481af4
 const VIRTIO_SCSI_OLD_ID: u64 = 0x10041af4
 
-fn disk_count() -> u64 needs { Cpu, Place } { Cpu.load64(Place.disks().raw()) }
-fn disk_info(disk: u64, what: u64) -> u64 needs { Cpu, Place } { Cpu.load64(Place.disks().raw() + DISK_LIST + disk * DISK_SIZE + what) }
+fn disk_records() -> Memory needs { Place } { Memory { start: Place.disks().raw(), size: DISK_LIST + MOST_DISKS * DISK_SIZE } }
+fn disk_count() -> u64 needs { Cpu, Place } { get64(disk_records(), 0) }
+fn disk_info(disk: u64, what: u64) -> u64 needs { Cpu, Place } { get64(disk_records(), DISK_LIST + disk * DISK_SIZE + what) }
 
 extern service DiskThread { @c_symbol("blood_find_disks") fn find_disks() -> std.ffi.CFn<u64> }
 
@@ -45,57 +46,61 @@ extern service DiskThread { @c_symbol("blood_find_disks") fn find_disks() -> std
 pub fn blood_find_disks(_unused: u64) needs { Cpu, Place } {
     for i: u64 in 0..PCI_MOST_DEVICES {
         let device = pci_device(i)
-        if device == 0 { continue }
-        let id = Cpu.load32(device + PCI_ID)
-        if Cpu.load32(device + PCI_CLASS) >> 8 == NVME_CLASS { start_nvme(device) }
+        if device.size == 0 { continue }
+        let id = get32(device, PCI_ID)
+        if get32(device, PCI_CLASS) >> 8 == NVME_CLASS { start_nvme(device) }
         if id == VIRTIO_BLK_ID || id == VIRTIO_BLK_OLD_ID { start_virtio_blk(device) }
         if id == VIRTIO_SCSI_ID || id == VIRTIO_SCSI_OLD_ID { start_virtio_scsi(device) }
     }
 }
 
-fn add_disk(kind: u64, controller: u64, unit: u64, sectors: u64, sector_size: u64) needs { Cpu, Place } {
+fn add_disk(kind: u64, controller: Memory, unit: u64, sectors: u64, sector_size: u64) needs { Cpu, Place } {
     let number = disk_count()
     if number == MOST_DISKS || sectors == 0 || sector_size < 512 || sector_size > PAGE_SIZE { return }
-    let at = Place.disks().raw() + DISK_LIST + number * DISK_SIZE
-    Cpu.store64(at + DISK_KIND, kind)
-    Cpu.store64(at + DISK_CONTROLLER, controller)
-    Cpu.store64(at + DISK_UNIT, unit)
-    Cpu.store64(at + DISK_SECTORS, sectors)
-    Cpu.store64(at + DISK_SECTOR_SIZE, sector_size)
-    Cpu.store64(Place.disks().raw(), number + 1)
+    let at = part_of(disk_records(), DISK_LIST + number * DISK_SIZE, DISK_SIZE)
+    set64(at, DISK_KIND, kind)
+    set64(at, DISK_CONTROLLER, controller.start)
+    set64(at, DISK_UNIT, unit)
+    set64(at, DISK_SECTORS, sectors)
+    set64(at, DISK_SECTOR_SIZE, sector_size)
+    set64(disk_records(), 0, number + 1)
 }
 
-/// Memory for a controller's record, or 0 if there's no room.
-fn new_controller() -> u64 needs { Cpu, Place } {
+/// Memory for a controller's record, or nothing if there's no room.
+fn new_controller() -> Memory needs { Cpu, Place } {
     let controller = shared_memory(PAGE_SIZE)
-    if controller != 0 { Cpu.store64(controller + CONTROLLER_BUFFER, shared_memory(PAGE_SIZE)) }
+    let buffer = shared_memory(PAGE_SIZE)
+    if controller.size == 0 || buffer.size == 0 { return no_memory() }
+    set64(controller, CONTROLLER_BUFFER, buffer.start)
     controller
 }
 
-fn claim(controller: u64) needs { Cpu, Place } {
+fn controller_buffer(controller: Memory) -> Memory needs { Cpu } { record_at(get64(controller, CONTROLLER_BUFFER)) }
+
+fn claim(controller: Memory) needs { Cpu, Place } {
     while true {
         let saved = Cpu.lock(Place.disks_lock().raw())
-        let busy = Cpu.load64(controller + CONTROLLER_BUSY)
-        Cpu.store64(controller + CONTROLLER_BUSY, 1)
+        let busy = get64(controller, CONTROLLER_BUSY)
+        set64(controller, CONTROLLER_BUSY, 1)
         Cpu.unlock(Place.disks_lock().raw(), saved)
         if busy == 0 { return }
         Cpu.request(REQUEST_TURN_OVER, 0)
     }
 }
 
-fn let_go(controller: u64) needs { Cpu, Place } {
+fn let_go(controller: Memory) needs { Cpu, Place } {
     let saved = Cpu.lock(Place.disks_lock().raw())
-    Cpu.store64(controller + CONTROLLER_BUSY, 0)
+    set64(controller, CONTROLLER_BUSY, 0)
     Cpu.unlock(Place.disks_lock().raw(), saved)
 }
 
-/// Waits up to 5 seconds for bits of the 16-bit number at `address` to have a value. Disks usually
+/// Waits up to 5 seconds for bits of a 16-bit number to have a value. Disks usually
 /// answer in much less time than a thread switch takes, so try for `busy_ms` before sleeping, which
 /// lasts until the next tick.
-fn wait_for_answer(address: u64, bits: u64, value: u64, busy_ms: u64) -> bool needs { Cpu } {
+fn wait_for_answer(memory: Memory, at: u64, bits: u64, value: u64, busy_ms: u64) -> bool needs { Cpu } {
     let start = Cpu.clock()
     let speed = Cpu.clock_speed()
-    while Cpu.load16(address) & bits != value {
+    while get16(memory, at) & bits != value {
         if Cpu.clock() - start > speed * 5 { return false }
         if Cpu.clock() - start > speed * busy_ms / 1000 { sleep_ms(1) }
     }
@@ -118,8 +123,8 @@ fn use_disk(disk: u64, what: u64, first: u64, count: u64, memory: Memory) -> boo
     if disk >= disk_count() { return false }
     let sectors = disk_info(disk, DISK_SECTORS)
     if count > sectors || first > sectors - count { return false }
-    let controller = disk_info(disk, DISK_CONTROLLER)
-    let buffer = Memory { start: Cpu.load64(controller + CONTROLLER_BUFFER), size: PAGE_SIZE }
+    let controller = record_at(disk_info(disk, DISK_CONTROLLER))
+    let buffer = controller_buffer(controller)
     let size = disk_info(disk, DISK_SECTOR_SIZE)
     let all = part_of(memory, 0, count * size) // stops here if there isn't room
 
@@ -129,9 +134,10 @@ fn use_disk(disk: u64, what: u64, first: u64, count: u64, memory: Memory) -> boo
     let done: u64 = 0
     while good && (done < count || what == FLUSH) {
         let now = smaller(count - done, PAGE_SIZE / size)
-        if what == WRITE { copy_into(buffer, 0, part_of(all, done * size, now * size)) }
-        good = ask_controller(disk, controller, what, first + done, now, now * size)
-        if good && what == READ { copy_into(all, done * size, part_of(buffer, 0, now * size)) }
+        let data = part_of(buffer, 0, now * size)
+        if what == WRITE { copy_into(data, 0, part_of(all, done * size, now * size)) }
+        good = ask_controller(disk, controller, what, first + done, now, data)
+        if good && what == READ { copy_into(all, done * size, data) }
         done += now
         if what == FLUSH { break }
     }
@@ -139,12 +145,12 @@ fn use_disk(disk: u64, what: u64, first: u64, count: u64, memory: Memory) -> boo
     good
 }
 
-fn ask_controller(disk: u64, controller: u64, what: u64, sector: u64, count: u64, bytes: u64) -> bool needs { Cpu, Place } {
+fn ask_controller(disk: u64, controller: Memory, what: u64, sector: u64, count: u64, data: Memory) -> bool needs { Cpu, Place } {
     let kind = disk_info(disk, DISK_KIND)
     let unit = disk_info(disk, DISK_UNIT)
-    if kind == NVME { return ask_nvme(controller, unit, what, sector, count) }
-    if kind == VIRTIO_BLK { return ask_virtio_blk(controller, what, sector, bytes) }
-    ask_virtio_scsi(controller, unit, what, sector, count, bytes)
+    if kind == NVME { return ask_nvme(controller, unit, what, sector, count, data) }
+    if kind == VIRTIO_BLK { return ask_virtio_blk(controller, what, sector, data) }
+    ask_virtio_scsi(controller, unit, what, sector, count, data)
 }
 
 fn disk_kind_name(kind: u64) -> str {

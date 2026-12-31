@@ -53,12 +53,12 @@ const LETTER_PIXEL_SHADER: str = "FRAG\nDCL IN[0], GENERIC[0], PERSPECTIVE\nDCL 
 fn start_gpu_screen(card: u64) -> bool needs { Cpu, Place } {
     let width = machine(SCREEN_WIDTH)
     let height = machine(SCREEN_HEIGHT)
-    let record = shared_memory(PAGE_SIZE)
-    let seen = shared_memory(WHOLE_DESKTOP)
-    let drawn = shared_memory(WHOLE_DESKTOP)
+    let record = shared_memory(PAGE_SIZE).start
+    let seen = shared_memory(WHOLE_DESKTOP).start
+    let drawn = shared_memory(WHOLE_DESKTOP).start
     if record == 0 || seen == 0 || drawn == 0 { return false }
-    Cpu.store64(record + GPU_SEEN, seen)
-    Cpu.store64(record + GPU_DRAWN, drawn) // all zeros, so every row counts as changed at first
+    set64(record_at(record), GPU_SEEN, seen)
+    set64(record_at(record), GPU_DRAWN, drawn) // all zeros, so every row counts as changed at first
 
     let picture_uses = FOR_DRAWING_ON | FOR_SHOWING
     let points_size = (FIRST_PIECE + MOST_PIECES) * LETTER_FLOATS * 4
@@ -151,10 +151,10 @@ fn begin_frame(program: u64) -> Frame needs { Cpu, Place } {
     let record = machine(GPU_SCREEN)
     // Without a record, we've gone back to drawing without the card's help.
     if record == 0 { return Frame { pieces: [], split: 0, x: 0, y: 0, width: 0, height: 0, good: false } }
-    let seen = Cpu.load64(record + GPU_SEEN)
+    let seen = get64(record_at(record), GPU_SEEN)
     copy_desktop(seen)
     let frame = describe_desktop(seen, program)
-    frame.good = send_text(seen, Cpu.load64(record + GPU_DRAWN)) && frame.pieces.len() <= MOST_PIECES
+    frame.good = send_text(seen, get64(record_at(record), GPU_DRAWN)) && frame.pieces.len() <= MOST_PIECES
     if !frame.good { return frame }
 
     let list: Vec<u64> = []
@@ -228,13 +228,13 @@ fn end_frame(frame: Frame, stays: bool) -> bool needs { Cpu, Place } {
     if record == 0 || !frame.good { return false }
     let list: Vec<u64> = []
     use_letters(mut list)
-    draw_pieces(mut list, Cpu.load64(record + GPU_SEEN), frame, frame.split, frame.pieces.len())
+    draw_pieces(mut list, get64(record_at(record), GPU_SEEN), frame, frame.split, frame.pieces.len())
     if !run_3d(SCREEN_CONTEXT, list) { return false }
     let card = machine(CARD)
     let width = machine(SCREEN_WIDTH)
     let height = machine(SCREEN_HEIGHT)
     let picture = next_picture()
-    Cpu.store64(record + GPU_FRAMES, Cpu.load64(record + GPU_FRAMES) + 1)
+    set64(record_at(record), GPU_FRAMES, get64(record_at(record), GPU_FRAMES) + 1)
     if !stays {
         return card_command(card, CONNECT_TO_SCREEN, 0, 0, [0, 0, width, height, 0, picture]) &&
             card_command(card, SHOW_CHANGES, 0, 0, [0, 0, width, height, picture, 0])
@@ -246,7 +246,7 @@ fn end_frame(frame: Frame, stays: bool) -> bool needs { Cpu, Place } {
 
 fn next_picture() -> u64 needs { Cpu, Place } {
     let record = machine(GPU_SCREEN)
-    if record == 0 { SCREEN_PICTURES } else { SCREEN_PICTURES + Cpu.load64(record + GPU_FRAMES) % 2 }
+    if record == 0 { SCREEN_PICTURES } else { SCREEN_PICTURES + get64(record_at(record), GPU_FRAMES) % 2 }
 }
 
 /// Surfaces 1 and 2 are for drawing on those pictures.
@@ -261,13 +261,13 @@ fn time_until(when: u64) -> u64 needs { Cpu } {
 /// there's time for that.
 fn wait_for_next_frame(record: u64) needs { Cpu, Place } {
     let second = Cpu.clock_speed()
-    let next = Cpu.load64(record + GPU_NEXT)
+    let next = get64(record_at(record), GPU_NEXT)
     while time_until(next) > 0 {
         if time_until(next) > second / 90 { sleep_ms(1) }
     }
     let now = Cpu.clock()
     let period = second / FRAMES_PER_SECOND
-    Cpu.store64(record + GPU_NEXT, if now > next + period { now + period } else { next + period })
+    set64(record_at(record), GPU_NEXT, if now > next + period { now + period } else { next + period })
 }
 
 /// Adds the two triangles for one letter or shape, with its top left corner at a pixel.

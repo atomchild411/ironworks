@@ -48,41 +48,49 @@ extern service GraphicsThread {
 pub fn blood_start_graphics(_unused: u64) needs { Cpu, Place, GraphicsThread } {
     for i: u64 in 0..PCI_MOST_DEVICES {
         let device = pci_device(i)
-        if device == 0 || Cpu.load32(device + PCI_ID) != GRAPHICS_ID { continue }
+        if device.size == 0 || get32(device, PCI_ID) != GRAPHICS_ID { continue }
         let _ = start_card(device)
         break
     }
     if machine(SCREEN) != 0 { let _ = start_thread(GraphicsThread.show_desktop(), 0) }
 }
 
-fn start_card(device: u64) -> bool needs { Cpu, Place } {
-    let setup = start_virtio(device, CARD_HAS_3D)
-    let card = new_controller()
-    if setup == 0 || card == 0 { return false }
-    Cpu.store64(card + CONTROLLER_BUFFER, shared_memory(COMMAND_ROOM))
-    if !start_virtio_queue(device, setup, 0, card + CARD_QUEUE) { return false }
-    Cpu.store8(setup + VIRTIO_STATUS, WORKING)
+fn card_queue(card: u64) -> Memory { part_of(record_at(card), CARD_QUEUE, VQ_RECORD) }
+fn card_answer(card: u64) -> Memory { part_of(record_at(card), CARD_ANSWER, ANSWER_ROOM) }
+
+fn start_card(device: Memory) -> bool needs { Cpu, Place } {
+    let virtio = start_virtio(device, CARD_HAS_3D)
+    let record = shared_memory(PAGE_SIZE)
+    let commands = shared_memory(COMMAND_ROOM)
+    if virtio.setup.size == 0 || record.size == 0 || commands.size == 0 { return false }
+    set64(record, CONTROLLER_BUFFER, commands.start)
+    let card = record.start
+    if !start_virtio_queue(virtio, 0, card_queue(card)) { return false }
+    set8(virtio.setup, VIRTIO_STATUS, WORKING)
 
     // How big does the machine's owner want the screen?
     if !card_command(card, GET_SCREENS, 0, 0, []) { return false }
-    let answer = card + CARD_ANSWER + COMMAND_HEADER
-    let width = smaller(Cpu.load32(answer + 8), LARGEST_WIDTH)
-    let height = smaller(Cpu.load32(answer + 12), LARGEST_HEIGHT)
+    let width = smaller(get32(card_answer(card), COMMAND_HEADER + 8), LARGEST_WIDTH)
+    let height = smaller(get32(card_answer(card), COMMAND_HEADER + 12), LARGEST_HEIGHT)
     if width < 320 || height < 200 { width = 1024; height = 768 }
 
-    let size = width * height * 4
-    let memory = shared_memory(size)
-    if memory == 0 { return false }
+    let memory = shared_memory(width * height * 4)
+    if memory.size == 0 { return false }
     let good = card_command(card, CREATE_PICTURE, 0, 0, [CONSOLE_PICTURE, FORMAT_BLUE_GREEN_RED, width, height]) &&
-        long_card_command(card, GIVE_MEMORY, 0, 0, [CONSOLE_PICTURE, 1], [memory & 0xffffffff, memory >> 32, size, 0]) &&
+        give_memory(card, CONSOLE_PICTURE, memory) &&
         card_command(card, CONNECT_TO_SCREEN, 0, 0, [0, 0, width, height, 0, CONSOLE_PICTURE])
-    if !good { release(memory); return false }
+    if !good { return_memory(memory); return false }
 
     set_machine(CARD, card)
-    set_machine(CARD_3D, if accepted_features(setup) & CARD_HAS_3D != 0 { 1 } else { 0 })
-    use_screen_memory(memory, width, height)
+    set_machine(CARD_3D, if accepted_features(virtio) & CARD_HAS_3D != 0 { 1 } else { 0 })
+    use_screen_memory(memory.start, width, height)
     if machine(CARD_3D) == 1 && !start_gpu_screen(card) { stop_gpu_screen() }
     true
+}
+
+/// Lets one of the card's pictures be copied to and from some memory.
+fn give_memory(card: u64, picture: u64, memory: Memory) -> bool needs { Cpu, Place } {
+    long_card_command(card, GIVE_MEMORY, 0, 0, [picture, 1], [memory.start & 0xffffffff, memory.start >> 32, memory.size, 0])
 }
 
 /// Shows the picture that's in our memory, at machine(SCREEN).
@@ -95,9 +103,7 @@ fn show_screen_memory(card: u64) -> bool needs { Cpu, Place } {
 
 /// Lets one of the card's pictures be copied to our memory for the screen.
 fn give_screen_memory(card: u64, picture: u64) -> bool needs { Cpu, Place } {
-    let memory = machine(SCREEN)
-    let size = machine(SCREEN_WIDTH) * machine(SCREEN_HEIGHT) * 4
-    long_card_command(card, GIVE_MEMORY, 0, 0, [picture, 1], [memory & 0xffffffff, memory >> 32, size, 0])
+    give_memory(card, picture, Memory { start: machine(SCREEN), size: machine(SCREEN_WIDTH) * machine(SCREEN_HEIGHT) * 4 })
 }
 
 /// Sends the card a command, and waits for the answer. Returns whether it worked.
@@ -110,22 +116,23 @@ fn card_command(card: u64, kind: u64, flags: u64, context: u64, details: Vec<u64
 fn long_card_command(card: u64, kind: u64, flags: u64, context: u64, details: Vec<u64>, rest: Vec<u64>) -> bool needs { Cpu, Place } {
     let size = COMMAND_HEADER + details.len() * 4
     if size + rest.len() * 4 > COMMAND_ROOM { return false }
-    claim(card)
-    let command = Cpu.load64(card + CONTROLLER_BUFFER)
-    let _ = Cpu.fill(command, 0, COMMAND_HEADER)
-    Cpu.store32(command, kind)
-    Cpu.store32(command + 4, flags)
-    Cpu.store32(command + 16, context)
-    for i: u64 in 0..details.len() { Cpu.store32(command + COMMAND_HEADER + i * 4, details[i]) }
-    for i: u64 in 0..rest.len() { Cpu.store32(command + size + i * 4, rest[i]) }
+    let record = record_at(card)
+    claim(record)
+    let command = Memory { start: get64(record, CONTROLLER_BUFFER), size: COMMAND_ROOM }
+    clear(part_of(command, 0, COMMAND_HEADER))
+    set32(command, 0, kind)
+    set32(command, 4, flags)
+    set32(command, 16, context)
+    for i: u64 in 0..details.len() { set32(command, COMMAND_HEADER + i * 4, details[i]) }
+    for i: u64 in 0..rest.len() { set32(command, size + i * 4, rest[i]) }
 
-    let answer = card + CARD_ANSWER
-    Cpu.store32(answer, FIRST_ERROR)
-    add_piece(card + CARD_QUEUE, command, size, false)
-    if rest.len() > 0 { add_piece(card + CARD_QUEUE, command + size, rest.len() * 4, false) }
-    add_piece(card + CARD_QUEUE, answer, ANSWER_ROOM, true)
-    let good = send_request_busily(card + CARD_QUEUE, CARD_BUSY_MS) && Cpu.load32(answer) < FIRST_ERROR
-    let_go(card)
+    let answer = card_answer(card)
+    set32(answer, 0, FIRST_ERROR)
+    add_piece(card_queue(card), part_of(command, 0, size), false)
+    if rest.len() > 0 { add_piece(card_queue(card), part_of(command, size, rest.len() * 4), false) }
+    add_piece(card_queue(card), answer, true)
+    let good = send_request_busily(card_queue(card), CARD_BUSY_MS) && get32(answer, 0) < FIRST_ERROR
+    let_go(record)
     good
 }
 
@@ -139,15 +146,16 @@ pub fn blood_show_desktop(_unused: u64) needs { Cpu, Place, GraphicsThread } {
     let card = machine(CARD)
     let line = machine(SCREEN_LINE)
     let size = line * machine(SCREEN_HEIGHT)
-    let desktop = shared_memory(WHOLE_DESKTOP)
+    let desktop = shared_memory(WHOLE_DESKTOP).start
     // Nobody sees the card's copy until it's finished. The firmware's screen shows everything at once.
-    let memory = if card != 0 { machine(SCREEN) } else { shared_memory(size) }
-    if desktop == 0 || memory == 0 { return }
+    let screen = Memory { start: machine(SCREEN), size: size }
+    let memory = if card != 0 { screen } else { shared_memory(size) }
+    if desktop == 0 || memory.size == 0 { return }
     while true {
         if screen_has_changed() {
             copy_desktop(desktop)
-            draw_desktop(desktop, memory, line)
-            if card != 0 { let _ = show_screen_memory(card) } else { let _ = Cpu.copy(machine(SCREEN), memory, size) }
+            draw_desktop(desktop, memory.start, line)
+            if card != 0 { let _ = show_screen_memory(card) } else { copy_into(screen, 0, memory) }
         }
         sleep_ms(1) // until the next tick
     }

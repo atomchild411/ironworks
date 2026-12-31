@@ -38,77 +38,84 @@ const QUEUE_NEW: u64 = 24
 const QUEUE_COMMAND_BELL: u64 = 32
 const QUEUE_ANSWER_BELL: u64 = 40
 
-fn start_nvme(device: u64) needs { Cpu, Place } {
+fn nvme_queue(controller: Memory, number: u64) -> Memory { part_of(controller, NVME_QUEUES + number * NVME_QUEUE_RECORD, NVME_QUEUE_RECORD) }
+
+fn start_nvme(device: Memory) needs { Cpu, Place } {
     let registers = start_pci_device(device)
     let controller = new_controller()
-    if registers == 0 || controller == 0 { return }
-    let limits = Cpu.load64(registers + NVME_LIMITS)
+    if registers.size <= NVME_DOORBELLS || controller.size == 0 { return }
+    let limits = get64(registers, NVME_LIMITS)
     let bell_size = 4 << (limits >> 32 & 15)
+    let bells = part_or_none(registers, NVME_DOORBELLS, bell_size * 4)
+    if bells.size == 0 { return }
 
-    Cpu.store32(registers + NVME_SETTINGS, 0)
-    if !wait_for_bits(registers + NVME_STATUS, 1, 0) { return }
+    set32(registers, NVME_SETTINGS, 0)
+    if !wait_for_bits(registers, NVME_STATUS, 1, 0) { return }
     for i: u64 in 0..2 {
-        let queue = controller + NVME_QUEUES + i * NVME_QUEUE_RECORD
-        Cpu.store64(queue + QUEUE_COMMANDS, shared_memory(PAGE_SIZE))
-        Cpu.store64(queue + QUEUE_ANSWERS, shared_memory(PAGE_SIZE))
-        Cpu.store64(queue + QUEUE_NEW, 1)
-        Cpu.store64(queue + QUEUE_COMMAND_BELL, registers + NVME_DOORBELLS + i * 2 * bell_size)
-        Cpu.store64(queue + QUEUE_ANSWER_BELL, registers + NVME_DOORBELLS + (i * 2 + 1) * bell_size)
+        let queue = nvme_queue(controller, i)
+        let commands = shared_memory(PAGE_SIZE)
+        let answers = shared_memory(PAGE_SIZE)
+        if commands.size == 0 || answers.size == 0 { return }
+        set64(queue, QUEUE_COMMANDS, commands.start)
+        set64(queue, QUEUE_ANSWERS, answers.start)
+        set64(queue, QUEUE_NEW, 1)
+        set64(queue, QUEUE_COMMAND_BELL, place_in(bells, i * 2 * bell_size, 4))
+        set64(queue, QUEUE_ANSWER_BELL, place_in(bells, (i * 2 + 1) * bell_size, 4))
     }
-    let manage = controller + NVME_QUEUES
-    let use_it = manage + NVME_QUEUE_RECORD
+    let manage = nvme_queue(controller, 0)
+    let use_it = nvme_queue(controller, 1)
     let last = NVME_QUEUE_SIZE - 1
-    Cpu.store32(registers + NVME_QUEUE_SIZES, last << 16 | last)
-    write_address(registers + NVME_COMMANDS, Cpu.load64(manage + QUEUE_COMMANDS))
-    write_address(registers + NVME_ANSWERS, Cpu.load64(manage + QUEUE_ANSWERS))
-    Cpu.store32(registers + NVME_SETTINGS, NVME_ON)
-    if !wait_for_bits(registers + NVME_STATUS, 1, 1) { return }
+    set32(registers, NVME_QUEUE_SIZES, last << 16 | last)
+    write_address(registers, NVME_COMMANDS, get64(manage, QUEUE_COMMANDS))
+    write_address(registers, NVME_ANSWERS, get64(manage, QUEUE_ANSWERS))
+    set32(registers, NVME_SETTINGS, NVME_ON)
+    if !wait_for_bits(registers, NVME_STATUS, 1, 1) { return }
 
     // The second pair of queues. Each is in one piece, which the lowest 1 means.
-    if !nvme_command(manage, MAKE_ANSWER_QUEUE, 0, Cpu.load64(use_it + QUEUE_ANSWERS), last << 16 | 1, 1, 0) { return }
-    if !nvme_command(manage, MAKE_COMMAND_QUEUE, 0, Cpu.load64(use_it + QUEUE_COMMANDS), last << 16 | 1, 1 << 16 | 1, 0) { return }
+    if !nvme_command(manage, MAKE_ANSWER_QUEUE, 0, record_at(get64(use_it, QUEUE_ANSWERS)), last << 16 | 1, 1, 0) { return }
+    if !nvme_command(manage, MAKE_COMMAND_QUEUE, 0, record_at(get64(use_it, QUEUE_COMMANDS)), last << 16 | 1, 1 << 16 | 1, 0) { return }
 
     // A controller can have several disks, which NVMe calls namespaces, numbered from 1.
-    let buffer = Cpu.load64(controller + CONTROLLER_BUFFER)
+    let buffer = controller_buffer(controller)
     if !nvme_command(manage, DESCRIBE, 0, buffer, 1, 0, 0) { return }
-    let count = smaller(Cpu.load32(buffer + 516), MOST_DISKS)
+    let count = smaller(get32(buffer, 516), MOST_DISKS)
     for unit: u64 in 1..count + 1 {
         if !nvme_command(manage, DESCRIBE, unit, buffer, 0, 0, 0) { continue }
-        let format = Cpu.load32(buffer + 128 + (Cpu.load8(buffer + 26) & 15) * 4)
-        add_disk(NVME, controller, unit, Cpu.load64(buffer), 1 << (format >> 16 & 31))
+        let format = get32(buffer, 128 + (get8(buffer, 26) & 15) * 4)
+        add_disk(NVME, controller, unit, get64(buffer, 0), 1 << (format >> 16 & 31))
     }
 }
 
 /// Sends a command, and waits for the answer. The last three are what the command's own details
 /// need. Returns whether it worked.
-fn nvme_command(queue: u64, kind: u64, unit: u64, memory: u64, a: u64, b: u64, c: u64) -> bool needs { Cpu } {
-    let next = Cpu.load64(queue + QUEUE_NEXT)
-    let new = Cpu.load64(queue + QUEUE_NEW)
-    let command = Cpu.load64(queue + QUEUE_COMMANDS) + next * NVME_COMMAND_SIZE
-    let answer = Cpu.load64(queue + QUEUE_ANSWERS) + next * NVME_ANSWER_SIZE
-    let _ = Cpu.fill(command, 0, NVME_COMMAND_SIZE)
-    Cpu.store32(command, kind | next << 16)
-    Cpu.store32(command + 4, unit)
-    Cpu.store64(command + 24, memory)
-    Cpu.store32(command + 40, a)
-    Cpu.store32(command + 44, b)
-    Cpu.store32(command + 48, c)
+fn nvme_command(queue: Memory, kind: u64, unit: u64, data: Memory, a: u64, b: u64, c: u64) -> bool needs { Cpu } {
+    let next = get64(queue, QUEUE_NEXT)
+    let new = get64(queue, QUEUE_NEW)
+    let command = part_of(record_at(get64(queue, QUEUE_COMMANDS)), next * NVME_COMMAND_SIZE, NVME_COMMAND_SIZE)
+    let answer = part_of(record_at(get64(queue, QUEUE_ANSWERS)), next * NVME_ANSWER_SIZE, NVME_ANSWER_SIZE)
+    clear(command)
+    set32(command, 0, kind | next << 16)
+    set32(command, 4, unit)
+    set64(command, 24, data.start)
+    set32(command, 40, a)
+    set32(command, 44, b)
+    set32(command, 48, c)
 
     // Only one command is ever on its way, so both queues move along together.
     let after = (next + 1) % NVME_QUEUE_SIZE
-    Cpu.store64(queue + QUEUE_NEXT, after)
-    if after == 0 { Cpu.store64(queue + QUEUE_NEW, 1 - new) }
+    set64(queue, QUEUE_NEXT, after)
+    if after == 0 { set64(queue, QUEUE_NEW, 1 - new) }
     Cpu.finish_writes()
-    Cpu.store32(Cpu.load64(queue + QUEUE_COMMAND_BELL), after)
-    if !wait_for_answer(answer + 14, 1, new, 1) { return false }
-    let result = Cpu.load16(answer + 14) >> 1
-    Cpu.store32(Cpu.load64(queue + QUEUE_ANSWER_BELL), after)
+    set32(Memory { start: get64(queue, QUEUE_COMMAND_BELL), size: 4 }, 0, after)
+    if !wait_for_answer(answer, 14, 1, new, 1) { return false }
+    let result = get16(answer, 14) >> 1
+    set32(Memory { start: get64(queue, QUEUE_ANSWER_BELL), size: 4 }, 0, after)
     result == 0
 }
 
-fn ask_nvme(controller: u64, unit: u64, what: u64, sector: u64, count: u64) -> bool needs { Cpu } {
-    let queue = controller + NVME_QUEUES + NVME_QUEUE_RECORD
-    if what == FLUSH { return nvme_command(queue, NVME_FLUSH, unit, 0, 0, 0, 0) }
+fn ask_nvme(controller: Memory, unit: u64, what: u64, sector: u64, count: u64, data: Memory) -> bool needs { Cpu } {
+    let queue = nvme_queue(controller, 1)
+    if what == FLUSH { return nvme_command(queue, NVME_FLUSH, unit, no_memory(), 0, 0, 0) }
     let kind = if what == READ { NVME_READ } else { NVME_WRITE }
-    nvme_command(queue, kind, unit, Cpu.load64(controller + CONTROLLER_BUFFER), sector & 0xffffffff, sector >> 32, count - 1)
+    nvme_command(queue, kind, unit, data, sector & 0xffffffff, sector >> 32, count - 1)
 }

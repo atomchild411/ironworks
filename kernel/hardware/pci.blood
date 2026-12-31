@@ -13,37 +13,63 @@ const PCI_USE_MEMORY: u64 = 0x406 // answer at its address, use memory itself, n
 const PCI_MOST_DEVICES: u64 = 256 // 32 devices with up to 8 functions each
 const DEVICES_END: u64 = 0x40000000 // device addresses are below this: see kernel/memory/mmu.blood
 
-/// The address of a device's settings, or 0 if there's nothing with that number.
-fn pci_device(number: u64) -> u64 needs { Cpu, Place } {
+/// A device's settings, or nothing if there's no device with that number.
+fn pci_device(number: u64) -> Memory needs { Cpu, Place } {
     let settings = machine(PCI)
-    if settings == 0 || settings >= DEVICES_END { return 0 }
-    let device = settings + number * 4096
-    if Cpu.load32(device + PCI_ID) == PCI_NOTHING_HERE { 0 } else { device }
+    if settings == 0 || settings >= DEVICES_END - PCI_MOST_DEVICES * PAGE_SIZE { return no_memory() }
+    let device = part_of(Memory { start: settings, size: PCI_MOST_DEVICES * PAGE_SIZE }, number * PAGE_SIZE, PAGE_SIZE)
+    if get32(device, PCI_ID) == PCI_NOTHING_HERE { no_memory() } else { device }
 }
 
-/// Finds the first device of a kind, or returns 0.
-fn find_pci_device(class: u64) -> u64 needs { Cpu, Place } {
+/// Finds the first device of a kind.
+fn find_pci_device(class: u64) -> Memory needs { Cpu, Place } {
     for i: u64 in 0..PCI_MOST_DEVICES {
         let device = pci_device(i)
-        if device != 0 && Cpu.load32(device + PCI_CLASS) >> 8 == class { return device }
+        if device.size > 0 && get32(device, PCI_CLASS) >> 8 == class { return device }
     }
-    0
+    no_memory()
 }
 
-/// A device can have up to six areas of registers. Returns where one starts, or 0 if that's out of
-/// reach.
-fn pci_address(device: u64, area: u64) -> u64 needs { Cpu } {
-    if area > 5 { return 0 }
-    let at = device + PCI_ADDRESS + area * 4
-    let low = Cpu.load32(at)
+/// A device can have up to six areas of registers. Returns one of them, or nothing if it's out of reach.
+/// Only for while a driver starts, because the device can't be reached for a moment.
+fn pci_area(device: Memory, area: u64) -> Memory needs { Cpu } {
+    if area > 5 { return no_memory() }
+    let at = PCI_ADDRESS + area * 4
+    let low = get32(device, at)
     let address = low & 0xfffffff0
-    if low & 6 == 4 { address = address | Cpu.load32(at + 4) << 32 }
-    if low & 1 == 1 || address >= DEVICES_END { 0 } else { address }
+    if low & 6 == 4 { address = address | get32(device, at + 4) << 32 }
+    if low & 1 == 1 || address == 0 || address >= DEVICES_END { return no_memory() }
+
+    // To learn the size, write an address of all ones. The device keeps the low bits at 0.
+    let command = get32(device, PCI_COMMAND) & 0xffff
+    set32(device, PCI_COMMAND, command & 0xfffd)
+    set32(device, at, 0xffffffff)
+    let kept = get32(device, at) & 0xfffffff0
+    set32(device, at, low)
+    set32(device, PCI_COMMAND, command)
+    if kept == 0 { return no_memory() }
+    let size = 0x100000000 - kept
+    if size > DEVICES_END - address { no_memory() } else { Memory { start: address, size: size } }
 }
 
-/// Switches a device on. Returns the address of its first area of registers, or 0.
-fn start_pci_device(device: u64) -> u64 needs { Cpu } {
-    let address = pci_address(device, 0)
-    if address != 0 { Cpu.store32(device + PCI_COMMAND, PCI_USE_MEMORY) }
-    address
+/// Switches a device on. Returns its first area of registers, or nothing.
+fn start_pci_device(device: Memory) -> Memory needs { Cpu } {
+    let area = pci_area(device, 0)
+    if area.size > 0 { set32(device, PCI_COMMAND, PCI_USE_MEMORY) }
+    area
+}
+
+/// Not every device takes 8 bytes at once.
+fn write_address(registers: Memory, at: u64, address: u64) needs { Cpu } {
+    set32(registers, at, address & 0xffffffff)
+    set32(registers, at + 4, address >> 32)
+}
+
+/// Waits up to half a second for some bits of a register to have a value. Returns whether they did.
+fn wait_for_bits(registers: Memory, at: u64, bits: u64, value: u64) -> bool needs { Cpu } {
+    for i: u64 in 0..100 {
+        if get32(registers, at) & bits == value { return true }
+        sleep_ms(5)
+    }
+    false
 }

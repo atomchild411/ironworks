@@ -11,12 +11,14 @@ anything. All of BloodOS shares one memory, so nothing contains the damage.
 1. Use `kernel/memory/checked.blood`. A `Memory` knows its size, and `get32`, `set32` and the others
    stop the thread, with a message, rather than go outside it.
 2. If that can't work, keep the unsafe part small, and add the file here with the reason.
-3. Never trust a number from a device, a disk or the network as an address or a size. Check it first.
+3. Never trust a number from a device, a disk or the network as an address or a size. `part_or_none` and
+   `registers_or_none` check it and give back nothing if it's wrong, so a driver can give up on the device.
 4. Don't use checked memory while holding a lock, unless you're sure it's inside. A thread that stops
    keeps its locks.
 
 A check compares numbers that the caller already has, and nothing is shared between cores. In
-Parallels, 3 million reads took about 4 ms with or without it, and `testdisk` took the same time.
+Parallels, 3 million reads took about 4 ms with or without it, and disks, downloads and 3D were as fast
+as before.
 
 ## Where it is
 
@@ -35,19 +37,11 @@ Parallels, 3 million reads took about 4 ms with or without it, and `testdisk` to
 | `kernel/hardware/console.blood` | Serial port registers |
 | `kernel/hardware/keyboard.blood` | Serial port registers |
 | `kernel/hardware/machine.blood` | Reads the firmware's tables |
-| `kernel/hardware/pci.blood` | Devices' settings |
-| `kernel/hardware/virtio.blood` | Queues shared with devices, and their registers |
 | `kernel/hardware/screen.blood` | Draws straight into the screen's memory |
-| `kernel/hardware/disks/disks.blood` | The list of disks and each controller's record. Data goes through checked memory |
-| `kernel/hardware/disks/nvme.blood` | Queues shared with the disk, and its registers |
-| `kernel/hardware/disks/virtio_disks.blood` | Requests shared with the disk |
-| `kernel/hardware/network/network_card.blood` | Packets and queues shared with the card |
+| `kernel/hardware/disks/disks.blood` | The list of disks and each controller's record. Data and records go through checked memory |
 | `kernel/hardware/graphics/card.blood` | Requests shared with the card |
 | `kernel/hardware/graphics/gpu_screen.blood` | Pictures shared with the card |
-| `kernel/hardware/usb/controller.blood` | Queues shared with the controller, and its registers |
 | `kernel/hardware/usb/devices.blood` | Descriptions that devices send |
-| `kernel/hardware/usb/keys.blood` | What a keyboard sends |
-| `kernel/hardware/usb/mouse.blood` | What a mouse sends |
 | `kernel/threads/scheduler.blood` | Threads' records and stacks |
 | `kernel/threads/thread.blood` | Threads' records and stacks |
 | `kernel/threads/turns.blood` | A number that several cores change |

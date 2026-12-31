@@ -11,6 +11,8 @@ const BUTTONS: u64 = 9
 const X: u64 = 0x30 // these two are in GENERAL
 const Y: u64 = 0x31
 
+const LARGEST_REPORT: u64 = PAGE_SIZE * 8 // in bits: the room we have for one
+
 /// One number in a report.
 struct Field {
     report: u64, // which report it's in, if there are several kinds; otherwise 0
@@ -23,8 +25,9 @@ struct Field {
 }
 
 /// The description is a list of items: a byte with the kind of item and its size, then a number.
-/// Items build up what we know until an "input" item says to create fields from that.
-fn read_fields(description: u64, size: u64) -> Vec<Field> needs { Cpu } {
+/// Items build up what we know until an "input" item says to create fields from that. The mouse wrote
+/// it, so it ends early if something makes no sense.
+fn read_fields(description: Memory) -> Vec<Field> needs { Cpu } {
     let fields: Vec<Field> = []
     let usages: Vec<u64> = []
     let first_usage: u64 = 0
@@ -35,11 +38,12 @@ fn read_fields(description: u64, size: u64) -> Vec<Field> needs { Cpu } {
     let report: u64 = 0
     let place: u64 = 0
 
-    let at = description
-    while at < description + size {
-        let item = Cpu.load8(at)
+    let at: u64 = 0
+    while at < description.size {
+        let item = get8(description, at)
         let item_size = if item & 3 == 3 { 4 } else { item & 3 }
-        let value = load_parts(at + 1, item_size)
+        if at + 1 + item_size > description.size { break }
+        let value = get_little(description, at + 1, item_size)
         at += 1 + item_size
         let kind = item & 0xfc
 
@@ -51,6 +55,7 @@ fn read_fields(description: u64, size: u64) -> Vec<Field> needs { Cpu } {
         else if kind == 0x08 { usages.push(value) }
         else if kind == 0x18 { first_usage = value }
         else if kind == 0x80 { // input
+            if count > LARGEST_REPORT || bits > LARGEST_REPORT || place + count * bits > LARGEST_REPORT { break }
             for i: u64 in 0..count {
                 let usage = if usages.len() == 0 { first_usage + i } else { usages[smaller(i, usages.len() - 1)] }
                 let is_padding = value & 1 != 0
@@ -74,18 +79,18 @@ fn is_mouse(fields: Vec<Field>) -> bool {
     false
 }
 
-fn field_value(field: Field, report: u64) -> u64 needs { Cpu } {
+fn field_value(field: Field, report: Memory) -> u64 needs { Cpu } {
     let first = field.at / 8
     let last = (field.at + field.size - 1) / 8
-    load_parts(report + first, last - first + 1) >> (field.at % 8) & ((1 << field.size) - 1)
+    get_little(report, first, last - first + 1) >> (field.at % 8) & ((1 << field.size) - 1)
 }
 
-fn handle_mouse(fields: Vec<Field>, report: u64) needs { Cpu, Place } {
+fn handle_mouse(fields: Vec<Field>, report: Memory) needs { Cpu, Place } {
     let x = pointer_x()
     let y = pointer_y()
     let pressed = false
     for field in fields {
-        if field.report != 0 && field.report != Cpu.load8(report) { continue }
+        if field.report != 0 && field.report != get8(report, 0) { continue }
         let value = field_value(field, report)
         if field.page == BUTTONS && value != 0 { pressed = true }
         if field.page == GENERAL && field.usage == X { x = new_position(field, value, x, machine(SCREEN_WIDTH)) }
