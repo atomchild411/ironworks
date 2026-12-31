@@ -106,7 +106,10 @@ fn run_command(line: Vec<u64>) needs { Cpu, Place, Command, DiskCommand } {
     } else if is_word(line, start, end, "devices") {
         show_devices()
     } else if is_word(line, start, end, "cube") {
-        if machine(CARD_3D) == 1 { run_thread_and_wait(Command.cube(), 0) } else { print("This machine has no 3D graphics card that BloodOS can use.\n") }
+        if machine(CARD_3D) == 1 {
+            run_thread_and_wait(Command.cube(), 0)
+            give_back_screen(DRAWN_BY_PROGRAM) // in case it crashed
+        } else { print("This machine has no 3D graphics card that BloodOS can use.\n") }
     } else if is_word(line, start, end, "disks") {
         show_disks()
     } else if is_word(line, start, end, "read") {

@@ -8,7 +8,8 @@
 /// Names and numbers come from virglrenderer's virgl_protocol.h.
 namespace bloodos
 
-// Commands to the card. A "context" is a separate set of 3D objects.
+// Commands to the card. A "context" is a separate set of 3D objects. Everything
+// on the screen shares one: see gpu_screen.blood.
 const CREATE_CONTEXT: u64 = 0x200
 const REMOVE_CONTEXT: u64 = 0x201
 const LET_CONTEXT_USE: u64 = 0x202
@@ -18,6 +19,7 @@ const RUN_3D_COMMANDS: u64 = 0x207
 // 3D commands.
 const CREATE_OBJECT: u64 = 1
 const BIND_OBJECT: u64 = 2
+const REMOVE_OBJECT: u64 = 3
 const SET_VIEWPORT: u64 = 4
 const SET_TARGET: u64 = 5
 const SET_POINTS: u64 = 6
@@ -54,12 +56,11 @@ fn add_3d(mut list: Vec<u64>, kind: u64, object: u64, details: Vec<u64>) {
     for n in details { list.push(n) }
 }
 
-/// Creates an object from its details, and starts using it.
+/// Creates an object from its details.
 fn add_object(mut list: Vec<u64>, object: u64, number: u64, details: Vec<u64>) {
     let all: Vec<u64> = [number]
     for n in details { all.push(n) }
     add_3d(mut list, CREATE_OBJECT, object, all)
-    add_3d(mut list, BIND_OBJECT, object, [number])
 }
 
 /// Creates a shader. Its program is text, in a language called TGSI.
@@ -71,7 +72,21 @@ fn add_shader(mut list: Vec<u64>, number: u64, kind: u64, program: str) {
         if i % 4 == 3 { details.push(word); word = 0 }
     }
     add_3d(mut list, CREATE_OBJECT, SHADER, details)
-    add_3d(mut list, BIND_SHADER, 0, [number, kind])
+}
+
+/// How to draw, as the numbers of objects made earlier.
+struct Style { blend: u64, rasterizer: u64, depth_test: u64, layout: u64, point_shader: u64, pixel_shader: u64 }
+
+/// Starts using a style, with points from `points`, each `size` bytes. Everything on the screen
+/// shares one context, so set this for every frame.
+fn use_style(mut list: Vec<u64>, style: Style, points: u64, size: u64) {
+    add_3d(mut list, BIND_OBJECT, BLEND, [style.blend])
+    add_3d(mut list, BIND_OBJECT, RASTERIZER, [style.rasterizer])
+    add_3d(mut list, BIND_OBJECT, DEPTH_TEST, [style.depth_test])
+    add_3d(mut list, BIND_OBJECT, POINT_LAYOUT, [style.layout])
+    add_3d(mut list, BIND_SHADER, 0, [style.point_shader, POINT_SHADER])
+    add_3d(mut list, BIND_SHADER, 0, [style.pixel_shader, PIXEL_SHADER])
+    add_3d(mut list, SET_POINTS, 0, [size, 0, points])
 }
 
 fn run_3d(context: u64, list: Vec<u64>) -> bool needs { Cpu, Place } {
@@ -90,3 +105,13 @@ fn create_3d_resource(context: u64, number: u64, kind: u64, format: u64, purpose
     card_command(card, CREATE_3D_RESOURCE, 0, context, [number, kind, format, purpose, width, height, 1, 1, 0, 0, 0, 0]) &&
         card_command(card, LET_CONTEXT_USE, 0, context, [number, 0])
 }
+
+/// Positions run from -1 to 1 across the screen, and up it. This turns them into pixels.
+fn add_viewport(mut list: Vec<u64>, width: u64, height: u64) {
+    let w = width.to_f32() / 2.0
+    let h = height.to_f32() / 2.0
+    add_3d(mut list, SET_VIEWPORT, 0, [0, bits(w), bits(0.0 - h), bits(0.5), bits(w), bits(h), bits(0.5)])
+}
+
+/// The card wants numbers with a fraction as the 32 bits that stand for them.
+fn bits(x: f32) -> u64 { x.to_bits().to_u64() }

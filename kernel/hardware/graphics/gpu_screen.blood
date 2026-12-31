@@ -1,0 +1,251 @@
+/// The screen, drawn by the graphics card: the text, then whatever a program draws in 3D, then the
+/// mouse pointer on top.
+///
+/// The card holds a picture with every letter in it, and a list of two triangles for each place on
+/// the screen where a letter can go. Printing only changes the triangles in the rows that changed.
+///
+/// If the card can't do this, or stops, the console draws its own pixels instead: see card.blood.
+namespace bloodos
+
+const SCREEN_CONTEXT: u64 = 1
+const SCREEN_PICTURES: u64 = 2 // two of them, 2 and 3: one is shown while we draw the other
+const LETTER_PICTURE: u64 = 4
+const LETTER_POINTS: u64 = 5
+const FOR_READING: u64 = 8 // by shaders
+const FORMAT_WITH_ALPHA: u64 = 1
+
+const SET_PICTURES: u64 = 10
+const SET_SAMPLERS: u64 = 18
+const SAMPLER_VIEW: u64 = 6
+const SAMPLER: u64 = 7
+
+// The picture of letters has slots of 16 by 24 pixels, 16 in each row. After the letters come:
+const LETTER_PICTURE_SIZE: u64 = 256
+const SLOT_WIDTH: u64 = 16
+const SLOT_HEIGHT: u64 = 24
+const SOLID_SLOT: u64 = 96
+const OUTLINE_SLOT: u64 = 97
+const INSIDE_SLOT: u64 = 98
+const SLOT_COUNT: u64 = 99
+
+const POINTS_PER_LETTER: u64 = 6
+const LETTER_FLOATS: u64 = 24 // for each point, its place on the screen and in the picture
+const EXTRA_LETTERS: u64 = 4 // the text cursor, the letter on it, and the two parts of the pointer
+const LONGEST_LIST: u64 = 40000
+
+// What we keep, at machine(GPU_SCREEN).
+const GPU_SEEN: u64 = 0 // a copy of the console's text, so it can change while we draw
+const GPU_DRAWN: u64 = 8 // the text that the card has
+const GPU_FRAMES: u64 = 16
+const SCREEN_SPACE: u64 = SCREEN_TEXT + MOST_COLUMNS * MOST_ROWS
+
+const LETTER_POINT_SHADER: str = "VERT\nDCL IN[0]\nDCL OUT[0], POSITION\nDCL OUT[1], GENERIC[0]\nDCL CONST[0]\nIMM[0] FLT32 { 0.00390625, 1.0, 0.0, 0.0 }\nMAD OUT[0].xy, IN[0].xyyy, CONST[0].xyyy, CONST[0].zwww\nMOV OUT[0].zw, IMM[0].zzzy\nMUL OUT[1], IN[0].zwzz, IMM[0].xxxx\nEND\n"
+
+/// The picture says how much of the colour to use.
+const LETTER_PIXEL_SHADER: str = "FRAG\nDCL IN[0], GENERIC[0], PERSPECTIVE\nDCL OUT[0], COLOR\nDCL SAMP[0]\nDCL SVIEW[0], 2D, FLOAT\nDCL CONST[0]\nDCL TEMP[0]\nTEX TEMP[0], IN[0], SAMP[0], 2D\nMOV OUT[0].xyz, CONST[0].xyzz\nMOV OUT[0].w, TEMP[0].xxxx\nEND\n"
+
+/// Returns whether the card can draw the screen. If so, it does from now on.
+fn start_gpu_screen(card: u64) -> bool needs { Cpu, Place } {
+    let width = machine(SCREEN_WIDTH)
+    let height = machine(SCREEN_HEIGHT)
+    let record = shared_memory(PAGE_SIZE)
+    let seen = shared_memory(SCREEN_SPACE)
+    let drawn = shared_memory(SCREEN_SPACE)
+    if record == 0 || seen == 0 || drawn == 0 { return false }
+    Cpu.store64(record + GPU_SEEN, seen)
+    Cpu.store64(record + GPU_DRAWN, drawn) // all zeros, so every row counts as changed at first
+
+    let picture_uses = FOR_DRAWING_ON | FOR_SHOWING
+    let points_size = (columns() * rows() + EXTRA_LETTERS) * LETTER_FLOATS * 4
+    let good = create_context(SCREEN_CONTEXT) &&
+        create_3d_resource(SCREEN_CONTEXT, SCREEN_PICTURES, KIND_PICTURE, FORMAT_BLUE_GREEN_RED, picture_uses, width, height) &&
+        create_3d_resource(SCREEN_CONTEXT, SCREEN_PICTURES + 1, KIND_PICTURE, FORMAT_BLUE_GREEN_RED, picture_uses, width, height) &&
+        create_3d_resource(SCREEN_CONTEXT, LETTER_PICTURE, KIND_PICTURE, FORMAT_WITH_ALPHA, FOR_READING, LETTER_PICTURE_SIZE, LETTER_PICTURE_SIZE) &&
+        create_3d_resource(SCREEN_CONTEXT, LETTER_POINTS, KIND_BUFFER, 0x40, FOR_POINTS, points_size, 1) &&
+        send_letter_picture() &&
+        run_3d(SCREEN_CONTEXT, set_up_letters(width, height))
+    if !good { return false }
+    set_machine(GPU_SCREEN, record)
+    begin_frame() && end_frame()
+}
+
+/// Draws the screen whenever it changes, unless a program is drawing it. Ends only if that fails.
+@export("blood_gpu_screen")
+pub fn blood_gpu_screen(_unused: u64) needs { Cpu, Place } {
+    while true {
+        if screen_has_changed() && take_screen(DRAWN_BY_CONSOLE) {
+            let good = begin_frame() && end_frame()
+            give_back_screen(DRAWN_BY_CONSOLE)
+            if !good { return }
+        } else {
+            sleep_ms(1) // until the next tick
+        }
+    }
+}
+
+fn set_up_letters(width: u64, height: u64) -> Vec<u64> {
+    let list: Vec<u64> = []
+    add_3d(mut list, CREATE_OBJECT, SURFACE, [1, SCREEN_PICTURES, FORMAT_BLUE_GREEN_RED, 0, 0])
+    add_3d(mut list, CREATE_OBJECT, SURFACE, [2, SCREEN_PICTURES + 1, FORMAT_BLUE_GREEN_RED, 0, 0])
+    add_viewport(mut list, width, height)
+
+    // Mix with what's there, by the amount that the shader says.
+    add_object(mut list, BLEND, 3, [0, 0, 1 | 3 << 4 | 0x13 << 9 | 1 << 17 | 0x13 << 22 | 0xf << 27, 0, 0, 0, 0, 0, 0, 0])
+    add_object(mut list, RASTERIZER, 4, [1 << 1 | 1 << 29, bits(1.0), 0, 0, bits(1.0), 0, 0, 0])
+    add_object(mut list, DEPTH_TEST, 5, [0, 0, 0, 0]) // draw everything, in order
+    add_object(mut list, POINT_LAYOUT, 6, [0, 0, 0, FORMAT_FOUR_FLOATS])
+    add_shader(mut list, 7, POINT_SHADER, LETTER_POINT_SHADER)
+    add_shader(mut list, 8, PIXEL_SHADER, LETTER_PIXEL_SHADER)
+
+    // Which picture the shader reads, and how: exactly the nearest pixel, never past the edge.
+    add_3d(mut list, CREATE_OBJECT, SAMPLER_VIEW, [9, LETTER_PICTURE, FORMAT_WITH_ALPHA, 0, 0, 1 << 3 | 2 << 6 | 3 << 9])
+    add_3d(mut list, CREATE_OBJECT, SAMPLER, [10, 2 | 2 << 3 | 2 << 6 | 2 << 11, 0, 0, 0, 0, 0, 0, 0])
+    list
+}
+
+/// Gets ready to draw letters on the next picture.
+fn use_letters(mut list: Vec<u64>) needs { Cpu, Place } {
+    add_3d(mut list, SET_TARGET, 0, [1, 0, next_surface()])
+    use_style(mut list, Style { blend: 3, rasterizer: 4, depth_test: 5, layout: 6, point_shader: 7, pixel_shader: 8 }, LETTER_POINTS, 16)
+    add_3d(mut list, SET_PICTURES, 0, [PIXEL_SHADER, 0, 9])
+    add_3d(mut list, SET_SAMPLERS, 0, [PIXEL_SHADER, 0, 10])
+
+    // From pixels, counted from the top left, to positions, which run from -1 to 1 and upwards.
+    let across = bits(2.0 / machine(SCREEN_WIDTH).to_f32())
+    let down = bits(-2.0 / machine(SCREEN_HEIGHT).to_f32())
+    add_3d(mut list, SET_CONSTANTS, 0, [POINT_SHADER, 0, across, down, bits(-1.0), bits(1.0)])
+}
+
+fn send_letter_picture() -> bool needs { Cpu, Place } {
+    let list: Vec<u64> = []
+    for slot: u64 in 0..SLOT_COUNT {
+        let fill: Vec<u64> = [LETTER_PICTURE, 0, 0, CELL_WIDTH * 4, 0, slot % 16 * SLOT_WIDTH, slot / 16 * SLOT_HEIGHT, 0, CELL_WIDTH, CELL_HEIGHT, 1]
+        for y: u64 in 0..CELL_HEIGHT {
+            for x: u64 in 0..CELL_WIDTH { fill.push(if is_slot_lit(slot, x, y) { 0xffffffff } else { 0 }) }
+        }
+        add_3d(mut list, FILL_RESOURCE, 0, fill)
+    }
+    run_3d(SCREEN_CONTEXT, list)
+}
+
+fn is_slot_lit(slot: u64, x: u64, y: u64) -> bool {
+    if slot < SOLID_SLOT { return is_lit(slot + 32, x, y) }
+    if slot == SOLID_SLOT { return true }
+    if y >= POINTER.len() { return false }
+    POINTER[y].byte(x).to_u64() == if slot == OUTLINE_SLOT { 88 } else { 46 } // X or .
+}
+
+/// Draws the text on the picture that isn't being shown. Afterwards a program can draw on it too:
+/// its surface is `next_surface()`, in SCREEN_CONTEXT. Only whoever took the screen may call this.
+fn begin_frame() -> bool needs { Cpu, Place } {
+    let record = machine(GPU_SCREEN)
+    if record == 0 { return false } // the console has gone back to drawing its own letters
+    let seen = Cpu.load64(record + GPU_SEEN)
+    let drawn = Cpu.load64(record + GPU_DRAWN)
+    copy_screen_text(seen)
+
+    // Send the rows that changed.
+    let list: Vec<u64> = []
+    for row: u64 in 0..rows() {
+        let at = SCREEN_TEXT + row * MOST_COLUMNS
+        let same = true
+        for i: u64 in 0..MOST_COLUMNS / 8 { if Cpu.load64(seen + at + i * 8) != Cpu.load64(drawn + at + i * 8) { same = false; break } }
+        if same { continue }
+        let points: Vec<u64> = []
+        for column: u64 in 0..columns() {
+            add_letter(mut points, column * CELL_WIDTH, row * CELL_HEIGHT, slot_for(Cpu.load8(seen + at + column)))
+        }
+        fill_points(mut list, row * columns(), points)
+        if list.len() > LONGEST_LIST {
+            if !run_3d(SCREEN_CONTEXT, list) { return false }
+            list = []
+        }
+    }
+    let _ = Cpu.copy(drawn, seen, SCREEN_SPACE)
+
+    // A solid block marks where the next letter goes, with the letter there drawn dark on top.
+    let extra: Vec<u64> = []
+    let column = Cpu.load64(seen + AT_COLUMN)
+    let row = Cpu.load64(seen + AT_ROW)
+    let x = Cpu.load64(seen + POINTER_X)
+    let y = Cpu.load64(seen + POINTER_Y)
+    add_letter(mut extra, column * CELL_WIDTH, row * CELL_HEIGHT, SOLID_SLOT)
+    add_letter(mut extra, column * CELL_WIDTH, row * CELL_HEIGHT, slot_for(Cpu.load8(seen + SCREEN_TEXT + row * MOST_COLUMNS + column)))
+    add_letter(mut extra, x, y, OUTLINE_SLOT)
+    add_letter(mut extra, x, y, INSIDE_SLOT)
+    let letters = columns() * rows()
+    fill_points(mut list, letters, extra)
+
+    use_letters(mut list)
+    add_3d(mut list, CLEAR, 0, [4, red_of(BACKGROUND), green_of(BACKGROUND), blue_of(BACKGROUND), bits(1.0), 0, 0, 0])
+    draw_letters(mut list, 0, letters + 1, TEXT_COLOUR)
+    draw_letters(mut list, letters + 1, 1, BACKGROUND)
+    run_3d(SCREEN_CONTEXT, list)
+}
+
+/// Adds the mouse pointer, and shows the result.
+fn end_frame() -> bool needs { Cpu, Place } {
+    let record = machine(GPU_SCREEN)
+    if record == 0 { return false }
+    let seen = Cpu.load64(record + GPU_SEEN)
+    let picture = next_picture()
+    if Cpu.load64(seen + POINTER_SHOWN) == 1 {
+        let list: Vec<u64> = []
+        let letters = columns() * rows()
+        use_letters(mut list)
+        draw_letters(mut list, letters + 2, 1, POINTER_OUTLINE)
+        draw_letters(mut list, letters + 3, 1, if Cpu.load64(seen + POINTER_PRESSED) == 1 { POINTER_PRESSED_COLOUR } else { POINTER_COLOUR })
+        if !run_3d(SCREEN_CONTEXT, list) { return false }
+    }
+    let card = machine(CARD)
+    let width = machine(SCREEN_WIDTH)
+    let height = machine(SCREEN_HEIGHT)
+    Cpu.store64(record + GPU_FRAMES, Cpu.load64(record + GPU_FRAMES) + 1)
+    card_command(card, CONNECT_TO_SCREEN, 0, 0, [0, 0, width, height, 0, picture]) &&
+        card_command(card, SHOW_CHANGES, 0, 0, [0, 0, width, height, picture, 0])
+}
+
+fn next_picture() -> u64 needs { Cpu, Place } {
+    let record = machine(GPU_SCREEN)
+    if record == 0 { SCREEN_PICTURES } else { SCREEN_PICTURES + Cpu.load64(record + GPU_FRAMES) % 2 }
+}
+
+/// Surfaces 1 and 2 are for drawing on those pictures.
+fn next_surface() -> u64 needs { Cpu, Place } { 1 + next_picture() - SCREEN_PICTURES }
+
+/// The slot of a letter, or SLOT_COUNT for one with nothing to draw.
+fn slot_for(letter: u64) -> u64 { if letter <= 32 || letter >= 127 { SLOT_COUNT } else { letter - 32 } }
+
+/// Adds the two triangles for one letter, with its top left corner at a pixel.
+fn add_letter(mut points: Vec<u64>, x: u64, y: u64, slot: u64) {
+    if slot == SLOT_COUNT { // all in one place, so there's nothing to see
+        for i: u64 in 0..LETTER_FLOATS { points.push(0) }
+        return
+    }
+    let across: [u64; 6] = [0, CELL_WIDTH, CELL_WIDTH, 0, CELL_WIDTH, 0]
+    let down: [u64; 6] = [0, 0, CELL_HEIGHT, 0, CELL_HEIGHT, CELL_HEIGHT]
+    for i: u64 in 0..POINTS_PER_LETTER {
+        points.push(bits((x + across[i]).to_f32()))
+        points.push(bits((y + down[i]).to_f32()))
+        points.push(bits((slot % 16 * SLOT_WIDTH + across[i]).to_f32()))
+        points.push(bits((slot / 16 * SLOT_HEIGHT + down[i]).to_f32()))
+    }
+}
+
+/// Replaces letters in the card's list, starting with number `first`.
+fn fill_points(mut list: Vec<u64>, first: u64, points: Vec<u64>) {
+    let fill: Vec<u64> = [LETTER_POINTS, 0, 0, 0, 0, first * LETTER_FLOATS * 4, 0, 0, points.len() * 4, 1, 1]
+    for n in points { fill.push(n) }
+    add_3d(mut list, FILL_RESOURCE, 0, fill)
+}
+
+fn draw_letters(mut list: Vec<u64>, first: u64, count: u64, colour: u64) {
+    add_3d(mut list, SET_CONSTANTS, 0, [PIXEL_SHADER, 0, red_of(colour), green_of(colour), blue_of(colour), bits(1.0)])
+    let start = first * POINTS_PER_LETTER
+    let points = count * POINTS_PER_LETTER
+    add_3d(mut list, DRAW, 0, [start, points, TRIANGLES, 0, 1, 0, 0, 0, 0, start, start + points - 1, 0])
+}
+
+fn red_of(colour: u64) -> u64 { bits((colour >> 16 & 0xff).to_f32() / 255.0) }
+fn green_of(colour: u64) -> u64 { bits((colour >> 8 & 0xff).to_f32() / 255.0) }
+fn blue_of(colour: u64) -> u64 { bits((colour & 0xff).to_f32() / 255.0) }

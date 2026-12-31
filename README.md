@@ -22,14 +22,15 @@ quit. Backspace works, Ctrl-U clears the line, and the up arrow brings back the 
 | **`kernel/hardware/`** | **Devices and the CPU** |
 | `machine.blood` | Finds out what hardware there is |
 | `console.blood` | Prints to the serial port and the screen |
-| `screen.blood`, `font.blood` | Draws text on the screen |
+| `screen.blood`, `font.blood` | Keeps track of the text, and draws it if the graphics card can't |
 | `interrupts.blood` | The interrupt controller, versions 2 and 3 |
 | `keyboard.blood` | Receives what you type, from the serial port or a USB keyboard |
 | `virtio.blood` | What all virtio devices have in common |
 | `disks/disks.blood` | Finds disks, and reads and writes them |
 | `disks/nvme.blood` | NVMe disks |
 | `disks/virtio_disks.blood` | virtio-blk and virtio-scsi disks |
-| `graphics/card.blood` | The virtio graphics card, and showing the console on it |
+| `graphics/card.blood` | The virtio graphics card, and the fallbacks for showing the console |
+| `graphics/gpu_screen.blood` | Draws the text and the mouse pointer with the graphics card |
 | `graphics/virgl.blood` | Drawing in 3D, by sending the card VirGL commands |
 | `pci.blood` | Finds devices that are plugged into the machine |
 | `usb/controller.blood` | The USB controller: queues of commands and events |
@@ -102,9 +103,12 @@ because without UEFI firmware nothing gives PCI devices their addresses.
 
 ## 3D graphics
 
-`cube` draws a spinning cube until you press a key. The Mac's own graphics hardware does the drawing:
-BloodOS sends VirGL commands to the virtual graphics card, and the virtual machine passes them on.
-This works in Parallels. Homebrew's QEMU has no VirGL, so there the card only shows the console.
+The Mac's own graphics hardware draws the screen: BloodOS sends VirGL commands to the virtual graphics
+card, and the virtual machine passes them on. Each frame is the text, then whatever a program draws in
+3D, then the mouse pointer. `cube` draws a spinning cube over the text until you press a key.
+
+This works in Parallels. Homebrew's QEMU has no VirGL, so there, or if the graphics card stops
+working, BloodOS draws the text itself, one pixel at a time, and `cube` isn't available.
 
 `kernel/shell/cube.blood` is the example to copy: it makes a list of points, two small shader
 programs, and a list of commands for each frame.
@@ -127,7 +131,7 @@ heap, the scheduler and the console) has a lock. The rules are in `kernel/hardwa
 - Wait for every thread you start, once. Until then its memory can't be used again.
 - The functions marked `signal_safe` have no crash recovery: a failed check in one stops the machine with a CPU fault.
 - A thread that crashes loses about 2 MB of memory until BloodOS restarts, because Blood's runtime doesn't give it back.
-- 3D has no textures yet, and only one program can use the screen at a time.
+- Only one program can draw in 3D at a time.
 - No files, only disk sectors, and no way to stop a command early.
 - Only tested in QEMU's `virt` machine and in Parallels Desktop 27 on Apple Silicon, not on a real board.
 - USB works only when started through UEFI, so not with plain `./run.sh`, and not for devices behind a hub. Keyboards are treated as US ones.

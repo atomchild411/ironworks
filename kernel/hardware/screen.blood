@@ -1,5 +1,8 @@
 /// Text on the screen, when the machine has one. It shows what goes to the serial port.
 ///
+/// Usually the graphics card draws the letters, and this only keeps track of which go where. If it
+/// can't, this draws them, one pixel at a time.
+///
 /// The console's lock covers all of this. A copy of the text is kept in ordinary memory, because
 /// reading the screen back is slow: scrolling redraws only the letters that change.
 namespace bloodos
@@ -22,7 +25,9 @@ const POINTER_Y: u64 = 32
 const POINTER_SHOWN: u64 = 40
 const POINTER_PRESSED: u64 = 48
 const SCREEN_CHANGED: u64 = 56 // 1 if the graphics card needs to know
-const SCREEN_TEXT: u64 = 64 // MOST_COLUMNS bytes for each row
+const SCREEN_TAKEN: u64 = 64 // who is drawing on it: see take_screen
+const SCREEN_WANTED: u64 = 72 // 1 while a program wants to draw, or is drawing
+const SCREEN_TEXT: u64 = 80 // MOST_COLUMNS bytes for each row
 
 fn columns() -> u64 needs { Cpu, Place } { smaller(machine(SCREEN_WIDTH) / CELL_WIDTH, MOST_COLUMNS) }
 fn rows() -> u64 needs { Cpu, Place } { smaller(machine(SCREEN_HEIGHT) / CELL_HEIGHT, MOST_ROWS) }
@@ -50,13 +55,63 @@ fn use_screen_memory(memory: u64, width: u64, height: u64) needs { Cpu, Place } 
     end_print(saved)
 }
 
-/// Whether the screen has changed since this was last asked.
+/// Whether the screen has changed since it was last drawn.
+fn screen_has_changed() -> bool needs { Cpu, Place } { Cpu.load64(Place.screen().raw() + SCREEN_CHANGED) == 1 }
+
+/// The same, but from now on it counts as drawn.
 fn take_screen_changed() -> bool needs { Cpu, Place } {
     let saved = begin_print()
-    let changed = Cpu.load64(Place.screen().raw() + SCREEN_CHANGED) == 1
+    let changed = screen_has_changed()
     Cpu.store64(Place.screen().raw() + SCREEN_CHANGED, 0)
     end_print(saved)
     changed
+}
+
+/// Copies everything above, with the text, for the graphics card.
+fn copy_screen_text(to: u64) needs { Cpu, Place } {
+    let saved = begin_print()
+    let _ = Cpu.copy(to, Place.screen().raw(), SCREEN_SPACE)
+    Cpu.store64(Place.screen().raw() + SCREEN_CHANGED, 0)
+    end_print(saved)
+}
+
+/// Starts drawing the letters here, after the graphics card did.
+fn draw_everything() needs { Cpu, Place } {
+    let saved = begin_print()
+    set_machine(GPU_SCREEN, 0)
+    for row: u64 in 0..rows() { for column: u64 in 0..columns() { draw(column, row, Cpu.load8(text_at(column, row)), false) } }
+    move_cursor(Cpu.load64(Place.screen().raw() + AT_COLUMN), Cpu.load64(Place.screen().raw() + AT_ROW))
+    if Cpu.load64(Place.screen().raw() + POINTER_SHOWN) == 1 { draw_pointer(true) }
+    Cpu.store64(Place.screen().raw() + SCREEN_CHANGED, 1)
+    end_print(saved)
+}
+
+// Only one thread at a time can put frames together on the graphics card.
+const DRAWN_BY_CONSOLE: u64 = 1
+const DRAWN_BY_PROGRAM: u64 = 2
+
+/// Returns whether it worked. A program can keep trying: the console, which may have something new to
+/// draw all the time, stops when a program is waiting.
+fn take_screen(who: u64) -> bool needs { Cpu, Place } {
+    let state = Place.screen().raw()
+    let saved = begin_print()
+    if who == DRAWN_BY_PROGRAM { Cpu.store64(state + SCREEN_WANTED, 1) }
+    let free = Cpu.load64(state + SCREEN_TAKEN) == 0 && (who == DRAWN_BY_PROGRAM || Cpu.load64(state + SCREEN_WANTED) == 0)
+    if free { Cpu.store64(state + SCREEN_TAKEN, who) }
+    end_print(saved)
+    free
+}
+
+/// Does nothing if someone else has it, so it's safe after a program that may have crashed.
+fn give_back_screen(who: u64) needs { Cpu, Place } {
+    let state = Place.screen().raw()
+    let saved = begin_print()
+    if Cpu.load64(state + SCREEN_TAKEN) == who { Cpu.store64(state + SCREEN_TAKEN, 0) }
+    if who == DRAWN_BY_PROGRAM {
+        Cpu.store64(state + SCREEN_WANTED, 0)
+        Cpu.store64(state + SCREEN_CHANGED, 1) // remove what the program drew
+    }
+    end_print(saved)
 }
 
 /// Whether a pixel of a letter's cell is part of the letter.
@@ -70,6 +125,7 @@ fn is_lit(letter: u64, x: u64, y: u64) -> bool {
 
 /// Draws a letter, or its reverse, which marks where the next one will go.
 fn draw(column: u64, row: u64, letter: u64, reverse: bool) needs { Cpu, Place } {
+    if machine(GPU_SCREEN) != 0 { return }
     let start = machine(SCREEN) + row * CELL_HEIGHT * machine(SCREEN_LINE) + column * CELL_WIDTH * 4
     for y: u64 in 0..CELL_HEIGHT {
         let line = start + y * machine(SCREEN_LINE)
@@ -196,6 +252,7 @@ fn move_pointer(x: u64, y: u64, pressed: bool) needs { Cpu, Place } {
 
 /// Draws the pointer or, if not `visible`, what is behind it.
 fn draw_pointer(visible: bool) needs { Cpu, Place } {
+    if machine(GPU_SCREEN) != 0 { return }
     let left = pointer_x()
     let top = pointer_y()
     let inside = if Cpu.load64(Place.screen().raw() + POINTER_PRESSED) == 1 { POINTER_PRESSED_COLOUR } else { POINTER_COLOUR }

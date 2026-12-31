@@ -305,7 +305,7 @@ cpu_disks_lock:     .skip 64
 
 // What the screen shows. kernel/hardware/screen.blood says how it works.
 .global cpu_screen
-cpu_screen:         .skip 64 + 160 * 72
+cpu_screen:         .skip 80 + 160 * 72
 .balign 64
 mmu_settings:       .skip 64
 
@@ -331,7 +331,7 @@ cpu_machine:
     .quad 0                         // call the firmware with hvc
     .quad 0, 0, 0, 0                // no screen
     .quad 0, 0, 0                   // no PCI, keyboards or mice
-    .quad 0, 0                      // no graphics card
+    .quad 0, 0, 0                   // no graphics card
 
 // The list of environment variables: empty.
 .balign 8
