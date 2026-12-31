@@ -1,0 +1,40 @@
+/// Memory that knows its own size. Reading or writing outside it stops the thread, with a message,
+/// instead of damaging something else.
+///
+/// Use this rather than Cpu.load and Cpu.store, which do whatever they're told. UNSAFE.md lists the
+/// code that still needs those. A check only compares numbers that the caller already has, so cores
+/// never wait for each other because of it.
+namespace bloodos
+
+struct Memory { start: u64, size: u64 }
+
+/// Where `at` is, if `bytes` bytes from there on are all inside.
+@inline
+fn place_in(memory: Memory, at: u64, bytes: u64) -> u64 requires at <= memory.size && bytes <= memory.size - at { memory.start + at }
+
+fn get8(memory: Memory, at: u64) -> u64 needs { Cpu } { Cpu.load8(place_in(memory, at, 1)) }
+fn get16(memory: Memory, at: u64) -> u64 needs { Cpu } { Cpu.load16(place_in(memory, at, 2)) }
+fn get32(memory: Memory, at: u64) -> u64 needs { Cpu } { Cpu.load32(place_in(memory, at, 4)) }
+fn get64(memory: Memory, at: u64) -> u64 needs { Cpu } { Cpu.load64(place_in(memory, at, 8)) }
+fn set8(memory: Memory, at: u64, value: u64) needs { Cpu } { Cpu.store8(place_in(memory, at, 1), value) }
+fn set16(memory: Memory, at: u64, value: u64) needs { Cpu } { Cpu.store16(place_in(memory, at, 2), value) }
+fn set32(memory: Memory, at: u64, value: u64) needs { Cpu } { Cpu.store32(place_in(memory, at, 4), value) }
+fn set64(memory: Memory, at: u64, value: u64) needs { Cpu } { Cpu.store64(place_in(memory, at, 8), value) }
+
+fn clear(memory: Memory) needs { Cpu } { let _ = Cpu.fill(memory.start, 0, memory.size) }
+
+/// Copies all of `from` to a place in `to`.
+fn copy_into(to: Memory, at: u64, from: Memory) needs { Cpu } { let _ = Cpu.copy(place_in(to, at, from.size), from.start, from.size) }
+
+/// A piece of it, which can't reach the rest.
+fn part_of(memory: Memory, at: u64, size: u64) -> Memory { Memory { start: place_in(memory, at, size), size: size } }
+
+fn no_memory() -> Memory { Memory { start: 0, size: 0 } }
+
+/// Takes memory from the heap. If there isn't enough, its size is 0. Give it back with return_memory.
+fn take_memory(size: u64) -> Memory needs { Cpu, Place } {
+    let start = allocate(size, HEADER)
+    if start == 0 { no_memory() } else { Memory { start: start, size: size } }
+}
+
+fn return_memory(memory: Memory) needs { Cpu, Place } { release(memory.start) }

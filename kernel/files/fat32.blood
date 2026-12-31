@@ -38,6 +38,10 @@ const NO_ROOM: u64 = 0xffffffff
 
 fn fact(what: u64) -> u64 needs { Cpu, Place } { Cpu.load64(Place.files().raw() + what) }
 fn set_fact(what: u64, value: u64) needs { Cpu, Place } { Cpu.store64(Place.files().raw() + what, value) }
+/// The FAT in memory, and the notes on which sectors of it changed.
+fn fat_memory() -> Memory needs { Cpu, Place } { Memory { start: fact(FILES_FAT), size: fact(FILES_FAT_SECTORS) * fact(FILES_SECTOR_SIZE) } }
+fn changed_memory() -> Memory needs { Cpu, Place } { Memory { start: fact(FILES_CHANGED), size: fact(FILES_FAT_SECTORS) } }
+
 fn cluster_size() -> u64 needs { Cpu, Place } { fact(FILES_CLUSTER_SECTORS) * fact(FILES_SECTOR_SIZE) }
 fn sector_of(cluster: u64) -> u64 needs { Cpu, Place } { fact(FILES_DATA_START) + (cluster - 2) * fact(FILES_CLUSTER_SECTORS) }
 fn is_cluster(n: u64) -> bool needs { Cpu, Place } { n >= 2 && n < fact(FILES_END) }
@@ -69,16 +73,16 @@ fn note(good: bool) -> bool needs { Cpu, Place } {
 /// Adds `count` sectors to the end of `data`.
 fn read_sectors(disk: u64, first: u64, count: u64, mut data: Vec<u8>) -> bool needs { Cpu, Place } {
     let size = disk_info(disk, DISK_SECTOR_SIZE)
-    let memory = allocate(TRANSFER_SIZE, HEADER)
-    let good = memory != 0
+    let memory = take_memory(TRANSFER_SIZE)
+    let good = memory.size > 0
     let done: u64 = 0
     while good && done < count {
         let now = smaller(count - done, TRANSFER_SIZE / size)
         good = read_disk(disk, first + done, now, memory)
-        if good { for i: u64 in 0..now * size { data.push(Cpu.load8(memory + i).to_u8()) } }
+        if good { for i: u64 in 0..now * size { data.push(get8(memory, i).to_u8()) } }
         done += now
     }
-    release(memory)
+    return_memory(memory)
     note(good)
 }
 
@@ -86,33 +90,33 @@ fn read_sectors(disk: u64, first: u64, count: u64, mut data: Vec<u8>) -> bool ne
 /// may not survive a power cut until settle().
 fn write_sectors(disk: u64, first: u64, count: u64, data: Vec<u8>, from: u64) -> bool needs { Cpu, Place } {
     let size = disk_info(disk, DISK_SECTOR_SIZE)
-    let memory = allocate(TRANSFER_SIZE, HEADER)
-    let good = memory != 0
+    let memory = take_memory(TRANSFER_SIZE)
+    let good = memory.size > 0
     let done: u64 = 0
     while good && done < count {
         let now = smaller(count - done, TRANSFER_SIZE / size)
         let at = from + done * size
-        for i: u64 in 0..now * size { Cpu.store8(memory + i, if at + i < data.len() { data[at + i].to_u64() } else { 0 }) }
+        for i: u64 in 0..now * size { set8(memory, i, if at + i < data.len() { data[at + i].to_u64() } else { 0 }) }
         good = use_disk(disk, WRITE, first + done, now, memory)
         done += now
     }
-    release(memory)
+    return_memory(memory)
     note(good)
 }
 
 /// Makes sure that everything written so far is really on the disk, before anything that comes later.
-fn settle(disk: u64) -> bool needs { Cpu, Place } { note(use_disk(disk, FLUSH, 0, 0, 0)) }
+fn settle(disk: u64) -> bool needs { Cpu, Place } { note(flush_disk(disk)) }
 
 
 // ---- Chains ----
 
 /// The top 4 bits of each number aren't ours.
-fn next_cluster(cluster: u64) -> u64 needs { Cpu, Place } { Cpu.load32(fact(FILES_FAT) + cluster * 4) & 0x0fffffff }
+fn next_cluster(cluster: u64) -> u64 needs { Cpu, Place } { get32(fat_memory(), cluster * 4) & 0x0fffffff }
 
 fn set_next_cluster(cluster: u64, next: u64) needs { Cpu, Place } {
-    let at = fact(FILES_FAT) + cluster * 4
-    Cpu.store32(at, Cpu.load32(at) & 0xf0000000 | next)
-    Cpu.store8(fact(FILES_CHANGED) + cluster * 4 / fact(FILES_SECTOR_SIZE), 1)
+    let fat = fat_memory()
+    set32(fat, cluster * 4, get32(fat, cluster * 4) & 0xf0000000 | next)
+    set8(changed_memory(), cluster * 4 / fact(FILES_SECTOR_SIZE), 1)
 }
 
 /// The clusters of a chain, or an empty list if it's damaged. `most` keeps a loop from going on for ever.
@@ -180,19 +184,20 @@ fn save_fat() -> bool needs { Cpu, Place } {
     let disk = fact(FILES_DISK)
     let size = fact(FILES_SECTOR_SIZE)
     let sectors = fact(FILES_FAT_SECTORS)
-    let changed_at = fact(FILES_CHANGED)
+    let changed = changed_memory()
+    let fat = fat_memory()
     if !forget_free_count() || !settle(disk) { return false }
     for copy: u64 in 0..fact(FILES_FAT_COUNT) {
         let at: u64 = 0
         while at < sectors {
             let count: u64 = 0
-            while at + count < sectors && Cpu.load8(changed_at + at + count) == 1 { count += 1 }
+            while at + count < sectors && get8(changed, at + count) == 1 { count += 1 }
             if count == 0 { at += 1; continue }
-            if !note(use_disk(disk, WRITE, fact(FILES_FAT_START) + copy * sectors + at, count, fact(FILES_FAT) + at * size)) { return false }
+            if !note(use_disk(disk, WRITE, fact(FILES_FAT_START) + copy * sectors + at, count, part_of(fat, at * size, count * size))) { return false }
             at += count
         }
     }
-    let _ = Cpu.fill(changed_at, 0, sectors)
+    clear(changed)
     settle(disk)
 }
 
@@ -241,11 +246,11 @@ fn use_files_on(disk: u64) -> bool needs { Cpu, Place } {
     let end = smaller((total - data_start) / cluster_sectors + 2, 0x0ffffff0)
     if end * 4 > fat_sectors * size || root < 2 || root >= end { return false }
 
-    let fat = allocate(fat_sectors * size, HEADER)
-    let changed_at = allocate(fat_sectors, HEADER)
-    let good = fat != 0 && changed_at != 0 && read_disk(disk, reserved, fat_sectors, fat)
-    if !good { release(fat); release(changed_at); return false }
-    let _ = Cpu.fill(changed_at, 0, fat_sectors)
+    let fat = take_memory(fat_sectors * size)
+    let changed = take_memory(fat_sectors)
+    let good = fat.size > 0 && changed.size > 0 && read_disk(disk, reserved, fat_sectors, fat)
+    if !good { return_memory(fat); return_memory(changed); return false }
+    clear(changed)
     set_fact(FILES_DISK, disk)
     set_fact(FILES_SECTOR_SIZE, size)
     set_fact(FILES_CLUSTER_SECTORS, cluster_sectors)
@@ -255,8 +260,8 @@ fn use_files_on(disk: u64) -> bool needs { Cpu, Place } {
     set_fact(FILES_DATA_START, data_start)
     set_fact(FILES_END, end)
     set_fact(FILES_ROOT, root)
-    set_fact(FILES_FAT, fat)
-    set_fact(FILES_CHANGED, changed_at)
+    set_fact(FILES_FAT, fat.start)
+    set_fact(FILES_CHANGED, changed.start)
     set_fact(FILES_NEXT, 2)
     set_fact(FILES_INFO, if info < reserved { info } else { 0 })
     set_fact(FILES_READY, 1)

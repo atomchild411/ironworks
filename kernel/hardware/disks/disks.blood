@@ -103,21 +103,25 @@ fn wait_for_answer(address: u64, bits: u64, value: u64, busy_ms: u64) -> bool ne
     true
 }
 
-/// Reads sectors into memory. Returns whether it worked.
-fn read_disk(disk: u64, first: u64, count: u64, memory: u64) -> bool needs { Cpu, Place } { use_disk(disk, READ, first, count, memory) }
+/// Reads sectors into memory, which has to have room for them. Returns whether it worked.
+fn read_disk(disk: u64, first: u64, count: u64, memory: Memory) -> bool needs { Cpu, Place } { use_disk(disk, READ, first, count, memory) }
 
 /// Writes sectors from memory, and makes sure they're really on the disk.
-fn write_disk(disk: u64, first: u64, count: u64, memory: u64) -> bool needs { Cpu, Place } {
-    use_disk(disk, WRITE, first, count, memory) && use_disk(disk, FLUSH, 0, 0, 0)
+fn write_disk(disk: u64, first: u64, count: u64, memory: Memory) -> bool needs { Cpu, Place } {
+    use_disk(disk, WRITE, first, count, memory) && flush_disk(disk)
 }
 
-fn use_disk(disk: u64, what: u64, first: u64, count: u64, memory: u64) -> bool needs { Cpu, Place } {
+/// Makes sure that everything written is really on the disk.
+fn flush_disk(disk: u64) -> bool needs { Cpu, Place } { use_disk(disk, FLUSH, 0, 0, no_memory()) }
+
+fn use_disk(disk: u64, what: u64, first: u64, count: u64, memory: Memory) -> bool needs { Cpu, Place } {
     if disk >= disk_count() { return false }
     let sectors = disk_info(disk, DISK_SECTORS)
     if count > sectors || first > sectors - count { return false }
     let controller = disk_info(disk, DISK_CONTROLLER)
-    let buffer = Cpu.load64(controller + CONTROLLER_BUFFER)
+    let buffer = Memory { start: Cpu.load64(controller + CONTROLLER_BUFFER), size: PAGE_SIZE }
     let size = disk_info(disk, DISK_SECTOR_SIZE)
+    let all = part_of(memory, 0, count * size) // stops here if there isn't room
 
     // A page at a time.
     claim(controller)
@@ -125,9 +129,9 @@ fn use_disk(disk: u64, what: u64, first: u64, count: u64, memory: u64) -> bool n
     let done: u64 = 0
     while good && (done < count || what == FLUSH) {
         let now = smaller(count - done, PAGE_SIZE / size)
-        if what == WRITE { let _ = Cpu.copy(buffer, memory + done * size, now * size) }
+        if what == WRITE { copy_into(buffer, 0, part_of(all, done * size, now * size)) }
         good = ask_controller(disk, controller, what, first + done, now, now * size)
-        if good && what == READ { let _ = Cpu.copy(memory + done * size, buffer, now * size) }
+        if good && what == READ { copy_into(all, done * size, part_of(buffer, 0, now * size)) }
         done += now
         if what == FLUSH { break }
     }
@@ -151,8 +155,8 @@ fn disk_kind_name(kind: u64) -> str {
 
 /// Whether a disk has a partition table, so something else probably uses it.
 fn has_partitions(disk: u64) -> bool needs { Cpu, Place } {
-    let memory = allocate(PAGE_SIZE, HEADER)
-    let yes = !read_disk(disk, 0, 1, memory) || Cpu.load8(memory + 510) == 0x55 && Cpu.load8(memory + 511) == 0xaa
-    release(memory)
+    let memory = take_memory(PAGE_SIZE)
+    let yes = memory.size == 0 || !read_disk(disk, 0, 1, memory) || get8(memory, 510) == 0x55 && get8(memory, 511) == 0xaa
+    return_memory(memory)
     yes // if it can't be read, be careful
 }

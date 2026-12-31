@@ -26,6 +26,8 @@ LLD=$RUST/$(rustc -vV | sed -n 's/^host: //p')/bin/rust-lld
 BUILTINS=$(ls "$RUST"/aarch64-unknown-none/lib/libcompiler_builtins-*.rlib 2>/dev/null | head -1 || true)
 [ -n "$BUILTINS" ] || { echo "run: rustup target add aarch64-unknown-none" >&2; exit 1; }
 
+./unsafe.sh
+
 # Blood has no bare-metal target, so build an ARM Linux library and link it without Linux.
 (cd kernel && "$BLOOD" build bloodos.main ${BLOODFLAGS[@]+"${BLOODFLAGS[@]}"} --emit staticlib \
   --target aarch64-unknown-linux-musl -o ../$OUT/libbloodos.a)

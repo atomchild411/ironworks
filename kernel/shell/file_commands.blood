@@ -110,13 +110,13 @@ fn format_command(line: Vec<u64>) needs { Cpu, Place } {
 /// Whether the start of a disk is all zeros.
 fn is_blank(disk: u64) -> bool needs { Cpu, Place } {
     let count = smaller(disk_info(disk, DISK_SECTORS), TRANSFER_SIZE / disk_info(disk, DISK_SECTOR_SIZE))
-    let memory = allocate(TRANSFER_SIZE, HEADER)
-    let blank = memory != 0 && read_disk(disk, 0, count, memory)
+    let memory = take_memory(TRANSFER_SIZE)
+    let blank = memory.size > 0 && read_disk(disk, 0, count, memory)
     let at: u64 = 0
     while blank && at < count * disk_info(disk, DISK_SECTOR_SIZE) {
-        if Cpu.load64(memory + at) != 0 { blank = false }
+        if get64(memory, at) != 0 { blank = false }
         at += 8
     }
-    release(memory)
+    return_memory(memory)
     blank
 }

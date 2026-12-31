@@ -57,28 +57,28 @@ fn read_command(line: Vec<u64>, from: u64) needs { Cpu, Place } {
     let sector = next_number(line, mut at) ?? 0xffffffffffffffff
     if disk == MOST_DISKS || sector == 0xffffffffffffffff { print("Say which disk and which sector, like: read 0 100\n"); return }
     if !is_good_sector(disk, sector) { return }
-    let memory = allocate(PAGE_SIZE, HEADER)
-    if read_disk(disk, sector, 1, memory) { show_sector(memory) } else { print("The disk couldn't read that.\n") }
-    release(memory)
+    let memory = take_memory(PAGE_SIZE)
+    if memory.size > 0 && read_disk(disk, sector, 1, memory) { show_sector(memory) } else { print("The disk couldn't read that.\n") }
+    return_memory(memory)
 }
 
 /// Shows the first 256 bytes, 16 to a line, as numbers and as text. Lines of zeros are left out.
-fn show_sector(memory: u64) needs { Cpu, Place } {
+fn show_sector(memory: Memory) needs { Cpu, Place } {
     let shown = false
     for row: u64 in 0..16 {
-        let at = memory + row * 16
-        if Cpu.load64(at) == 0 && Cpu.load64(at + 8) == 0 { continue }
+        let at = row * 16
+        if get64(memory, at) == 0 && get64(memory, at + 8) == 0 { continue }
         shown = true
         let saved = begin_print()
         put_text("  ")
         for i: u64 in 0..16 {
-            put_byte(hex_digit(Cpu.load8(at + i) >> 4))
-            put_byte(hex_digit(Cpu.load8(at + i) & 15))
+            put_byte(hex_digit(get8(memory, at + i) >> 4))
+            put_byte(hex_digit(get8(memory, at + i) & 15))
             put_text(" ")
         }
         put_text(" ")
         for i: u64 in 0..16 {
-            let byte = Cpu.load8(at + i)
+            let byte = get8(memory, at + i)
             put_byte(if byte >= 32 && byte < 127 { byte } else { 46 })
         }
         put_text("\n")
@@ -96,11 +96,12 @@ fn write_command(line: Vec<u64>, from: u64) needs { Cpu, Place } {
         return
     }
     if !is_good_sector(disk, sector) || !is_safe_to_write(disk) { return }
-    let memory = allocate(PAGE_SIZE, HEADER)
-    let _ = Cpu.fill(memory, 0, PAGE_SIZE)
-    for i: u64 in at + 1..line.len() { Cpu.store8(memory + i - at - 1, line[i]) }
+    let memory = take_memory(PAGE_SIZE)
+    if memory.size == 0 { print("Not enough memory.\n"); return }
+    clear(memory)
+    for i: u64 in at + 1..line.len() { set8(memory, i - at - 1, line[i]) }
     print(if write_disk(disk, sector, 1, memory) { "Written.\n" } else { "The disk couldn't write that.\n" })
-    release(memory)
+    return_memory(memory)
 }
 
 /// A turn, so that tests in two windows don't overwrite each other.
@@ -136,23 +137,23 @@ pub fn blood_test_disk_part(disk_and_part: u64) needs { Cpu, Place } {
     let disk = disk_and_part >> 8
     let part = disk_and_part & 0xff
     let sectors = TEST_BLOCK_SIZE / disk_info(disk, DISK_SECTOR_SIZE)
-    let memory = allocate(TEST_BLOCK_SIZE, HEADER)
+    let memory = take_memory(TEST_BLOCK_SIZE)
     let salt = Cpu.clock() // so that what an earlier test left behind doesn't pass
     let wrong: u64 = 0
     for pass: u64 in 0..2 {
         for block: u64 in 0..TEST_BLOCKS {
             let number = part * TEST_BLOCKS + block
             if pass == 0 {
-                for i: u64 in 0..TEST_BLOCK_SIZE / 8 { Cpu.store64(memory + i * 8, salt ^ (number << 32 | i)) }
+                for i: u64 in 0..TEST_BLOCK_SIZE / 8 { set64(memory, i * 8, salt ^ (number << 32 | i)) }
                 if !write_disk(disk, number * sectors, sectors, memory) { wrong += 1 }
             } else {
-                let _ = Cpu.fill(memory, 0, TEST_BLOCK_SIZE)
+                clear(memory)
                 if !read_disk(disk, number * sectors, sectors, memory) { wrong += 1; continue }
-                for i: u64 in 0..TEST_BLOCK_SIZE / 8 { if Cpu.load64(memory + i * 8) != salt ^ (number << 32 | i) { wrong += 1; break } }
+                for i: u64 in 0..TEST_BLOCK_SIZE / 8 { if get64(memory, i * 8) != salt ^ (number << 32 | i) { wrong += 1; break } }
             }
         }
     }
-    release(memory)
+    return_memory(memory)
     let saved = begin_print()
     put_text("  part ")
     put_decimal(part + 1)

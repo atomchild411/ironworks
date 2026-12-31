@@ -18,9 +18,14 @@ the commands, `demo` for a tour, and `off` or Ctrl-C to quit. Backspace works, C
 | `shell.blood` | Reads what you type and runs commands |
 | `demo.blood` | The `demo` command |
 | `disk_commands.blood` | The commands for disks |
-| `fetch.blood` | The `fetch` command: gets web pages |
+| `file_commands.blood` | The commands for files |
+| `fetch.blood` | The `fetch` command: gets web pages, and shows or saves them |
 | `network_commands.blood` | The commands for the network |
 | `cube.blood` | The `cube` command, which draws in 3D |
+| **`kernel/files/`** | **Files** |
+| `files.blood` | Reading, saving and deleting, for the rest of BloodOS |
+| `folders.blood` | Folders and names |
+| `fat32.blood` | How files are laid out on a disk |
 | **`kernel/windows/`** | **Windows** |
 | `desktop.blood` | Opens, closes, moves and resizes windows |
 | `terminal.blood` | Each terminal's text and keys, and which threads belong to it |
@@ -59,6 +64,7 @@ the commands, `demo` for a tour, and `off` or Ctrl-C to quit. Backspace works, C
 | `turns.blood` | Keeps commands in different windows out of each other's way |
 | **`kernel/memory/`** | **Memory** |
 | `heap.blood` | Hands out memory and takes it back |
+| `checked.blood` | Memory that knows its size, so mistakes can't reach outside it |
 | `mmu.blood` | Turns on virtual memory and caches, and blocks off single pages |
 | **`kernel/runtime/`** | **What Blood itself needs to run** |
 | `runtime.blood` | Functions the runtime provides |
@@ -127,12 +133,35 @@ The firmware's ACPI tables then say where the serial port and other hardware are
 ## Disks
 
 `disks` lists them. `write 0 100 hello` puts text in sector 100 of disk 0, `read 0 100` shows it, and
-`testdisk 0` tests the disk, wiping its first 4 MB. BloodOS won't write to a disk with partitions,
-such as the one it starts from. There are no files yet, only numbered sectors.
+`testdisk 0` tests the disk, wiping its first 4 MB. BloodOS won't do either to a disk with files or
+partitions, such as the one it starts from.
 
 In Parallels the disk is an NVMe one, in `parallels/data.hdd`. In a QEMU window there are a virtio-blk
 and a virtio-scsi one, in `disks/`. They keep what's on them. `./run.sh` on its own has no disks,
 because without UEFI firmware nothing gives PCI devices their addresses.
+
+## Files
+
+`format 0` makes disk 0 ready for files, once. If there's something on it already, that's lost, so it
+asks you to type `format 0 erase`.
+
+| Command | What it does |
+|---|---|
+| `files`, `files notes` | Lists the files, or the ones in a folder |
+| `save notes.txt some text` | Creates or replaces a file |
+| `add notes.txt more text` | Adds a line |
+| `show notes.txt` | Shows a file |
+| `folder notes` | Makes a folder. A file in it is `notes/today.txt` |
+| `delete notes.txt` | Deletes a file or an empty folder, for good |
+| `fetch example.com > page.html` | Saves a web page |
+
+They're on the first disk with FAT32, which Macs and Windows understand. To move files in or out, type
+`off` in BloodOS, then run `./parallels.sh files`: its disk opens in Finder. Eject it before you start
+BloodOS again. Macs leave hidden files whose names start with a dot, which `files` leaves out.
+
+If the power goes while a file is being saved, you get the old one or the new one. At worst some space
+is lost, which Disk Utility can get back. To use files in your own code, see the functions in
+`kernel/files/files.blood`: `read_file`, `save_file`, `delete_file`, `make_folder` and `list_files`.
 
 ## Network
 
@@ -174,6 +203,11 @@ Every core runs the scheduler for itself and takes the next thread that no other
 a thread can move between cores. Each core has its own block of data, and anything cores share (the
 heap, the scheduler and the console) has a lock. The rules are in `kernel/hardware/cpu.blood`.
 
+## Unsafe code
+
+[UNSAFE.md](UNSAFE.md) lists every file that uses memory directly, and why, with the rules for it. The
+build stops if a new one isn't listed.
+
 ## Limits
 
 - Wait for every thread you start, once. Until then its memory can't be used again.
@@ -182,7 +216,8 @@ heap, the scheduler and the console) has a lock. The rules are in `kernel/hardwa
 - BloodOS has no source of real randomness, so someone on the same network could forge answers to it.
 - The network is checked 100 times a second, so answers can take up to 10 ms longer than they should.
 - Only one program can draw in 3D at a time.
-- No files, only disk sectors, and no way to stop most commands early. Closing a window hides it at once, but its command carries on until it's done.
+- Files can be up to 32 MB, and all get the same date, because BloodOS doesn't know what day it is.
+- No way to stop most commands early. Closing a window hides it at once, but its command carries on until it's done.
 - Terminals don't keep text that scrolls off the top, and there's no copy and paste.
 - If the whole machine stops because of a CPU fault, only the serial port says why.
 - Only tested in QEMU's `virt` machine and in Parallels Desktop 27 on Apple Silicon, not on a real board.
