@@ -18,6 +18,7 @@ quit. Backspace works, Ctrl-U clears the line, and the up arrow brings back the 
 | `shell.blood` | Reads what you type and runs commands |
 | `demo.blood` | The `demo` command |
 | `disk_commands.blood` | The commands for disks |
+| `network_commands.blood` | The commands for the network |
 | `cube.blood` | The `cube` command, which draws in 3D |
 | **`kernel/hardware/`** | **Devices and the CPU** |
 | `machine.blood` | Finds out what hardware there is |
@@ -32,6 +33,7 @@ quit. Backspace works, Ctrl-U clears the line, and the up arrow brings back the 
 | `graphics/card.blood` | The virtio graphics card, and the fallbacks for showing the console |
 | `graphics/gpu_screen.blood` | Draws the text and the mouse pointer with the graphics card |
 | `graphics/virgl.blood` | Drawing in 3D, by sending the card VirGL commands |
+| `network/network_card.blood` | The virtio network card, in its old and new styles |
 | `pci.blood` | Finds devices that are plugged into the machine |
 | `usb/controller.blood` | The USB controller: queues of commands and events |
 | `usb/devices.blood` | Notices USB devices being plugged in and out, and sets them up |
@@ -39,6 +41,10 @@ quit. Backspace works, Ctrl-U clears the line, and the up arrow brings back the 
 | `timer.blood` | A timer that ticks 100 times a second |
 | `cores.blood` | Starts the other CPU cores |
 | `cpu.blood` | Assembly helpers, fixed addresses, and the rules for sharing data between cores |
+| **`kernel/network/`** | **The network** |
+| `network.blood` | The network thread, finding other computers, and ping |
+| `dhcp.blood` | Gets an address from the network and keeps it |
+| `packets.blood` | Puts packets together and takes them apart |
 | **`kernel/threads/`** | **Threads** |
 | `thread.blood` | Starts threads and waits for them |
 | `scheduler.blood` | Decides which thread runs next |
@@ -101,6 +107,13 @@ In Parallels the disk is an NVMe one, in `parallels/data.hdd`. In a QEMU window 
 and a virtio-scsi one, in `disks/`. They keep what's on them. `./run.sh` on its own has no disks,
 because without UEFI firmware nothing gives PCI devices their addresses.
 
+## Network
+
+BloodOS asks for an address with DHCP when it starts, and extends it before it runs out. `network`
+shows it. `ping 1.1.1.1` checks that another computer answers, and BloodOS answers pings too, so in
+Parallels you can ping it from the Mac. It has no TCP, no names such as example.com, and no IPv6 yet.
+Like disks, the network needs UEFI, so not plain `./run.sh`.
+
 ## 3D graphics
 
 The Mac's own graphics hardware draws the screen: BloodOS sends VirGL commands to the virtual graphics
@@ -131,6 +144,7 @@ heap, the scheduler and the console) has a lock. The rules are in `kernel/hardwa
 - Wait for every thread you start, once. Until then its memory can't be used again.
 - The functions marked `signal_safe` have no crash recovery: a failed check in one stops the machine with a CPU fault.
 - A thread that crashes loses about 2 MB of memory until BloodOS restarts, because Blood's runtime doesn't give it back.
+- The network is checked 100 times a second, so answers can take up to 10 ms longer than they should.
 - Only one program can draw in 3D at a time.
 - No files, only disk sectors, and no way to stop a command early.
 - Only tested in QEMU's `virt` machine and in Parallels Desktop 27 on Apple Silicon, not on a real board.

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Builds BloodOS and boots it in QEMU, in this terminal. Use
-#   ./run.sh window   for a window with a keyboard, mouse and disks, started by UEFI firmware
+#   ./run.sh window   for a window with a keyboard, mouse, disks and network, started by UEFI firmware
 #   ./run.sh build    to build only
 #   ./run.sh debug    to build with debug info and wait for a debugger on port 12399
 # See parallels.sh for running it in Parallels.
@@ -53,7 +53,7 @@ if [ $MODE = window ]; then
   for d in blk scsi; do [ -f disks/$d.img ] || dd if=/dev/zero of=disks/$d.img bs=1 count=0 seek=64m 2>/dev/null; done
   # highmem=off puts every device where BloodOS can reach it.
   exec "$QEMU" -M virt,gic-version=3,highmem=off -cpu max -smp ${CORES:-4} -m 512M -bios "$FIRMWARE" -no-reboot \
-    -monitor none -serial stdio -device virtio-gpu-pci -device qemu-xhci -device usb-kbd -device usb-tablet \
+    -monitor none -serial stdio -netdev ${NETDEV:-user},id=net -device virtio-net-pci,netdev=net -device virtio-gpu-pci -device qemu-xhci -device usb-kbd -device usb-tablet \
     -drive if=none,id=boot,format=raw,file=fat:rw:$OUT/disk -device virtio-blk-pci,drive=boot,bootindex=0 \
     -drive if=none,id=blk,format=raw,file=disks/blk.img -device virtio-blk-pci,drive=blk \
     -drive if=none,id=scsi,format=raw,file=disks/scsi.img -device virtio-scsi-pci -device scsi-hd,drive=scsi \

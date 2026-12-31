@@ -1,0 +1,100 @@
+/// The commands for the network.
+namespace bloodos
+
+/// Prints one address with a name before it. The caller holds the console.
+fn put_address_line(name: str, address: u64) needs { Cpu, Place } {
+    put_text(name)
+    if address == 0 { put_text("none") } else { put_address(address) }
+    put_text("\n")
+}
+
+fn put_address(address: u64) needs { Cpu, Place } {
+    for i: u64 in 0..4 {
+        if i > 0 { put_text(".") }
+        put_decimal(address >> ((3 - i) * 8) & 0xff)
+    }
+}
+
+fn put_card_address(address: u64) needs { Cpu, Place } {
+    for i: u64 in 0..12 {
+        if i > 0 && i % 2 == 0 { put_text(":") }
+        let digit = address >> ((11 - i) * 4) & 15
+        put_byte(if digit < 10 { 48 + digit } else { 87 + digit })
+    }
+}
+
+fn show_network() needs { Cpu, Place } {
+    let card = machine(NETWORK)
+    if card == 0 { print("There's no network card that BloodOS can use.\n"); return }
+    let address = Cpu.load64(card + NET_ADDRESS)
+    let end = Cpu.load64(card + NET_LEASE_END)
+    let now = Cpu.clock()
+    let saved = begin_print()
+    put_text("  card: ")
+    put_card_address(Cpu.load64(card + NET_CARD_ADDRESS))
+    if address == 0 {
+        put_text("\n  address: none yet, still asking for one\n")
+    } else {
+        put_address_line("\n  address: ", address)
+        put_address_line("  mask: ", Cpu.load64(card + NET_MASK))
+        put_address_line("  router: ", Cpu.load64(card + NET_ROUTER))
+        put_address_line("  name server: ", Cpu.load64(card + NET_NAME_SERVER))
+        put_address_line("  DHCP server: ", Cpu.load64(card + NET_DHCP_SERVER))
+        put_text("  the address is ours for another ")
+        put_decimal(if end > now { (end - now) / Cpu.clock_speed() } else { 0 })
+        put_text(" seconds, then it's extended\n")
+    }
+    put_text("  frames received: ")
+    put_decimal(Cpu.load64(card + NET_RECEIVED))
+    put_text(", sent: ")
+    put_decimal(Cpu.load64(card + NET_SENT))
+    put_text("\n")
+    end_print(saved)
+}
+
+/// Reads an address such as 10.0.0.1. Returns 0 if it isn't one.
+fn read_address(line: Vec<u64>, from: u64) -> u64 {
+    let at = from
+    while at < line.len() && line[at] == KEY_SPACE { at += 1 }
+    let address: u64 = 0
+    for part: u64 in 0..4 {
+        if part > 0 {
+            if at >= line.len() || line[at] != 46 { return 0 } // a dot
+            at += 1
+        }
+        let n: u64 = 0
+        let start = at
+        while at < line.len() && line[at] >= 48 && line[at] <= 57 && at - start < 3 {
+            n = n * 10 + line[at] - 48
+            at += 1
+        }
+        if at == start || n > 255 { return 0 }
+        address = address << 8 | n
+    }
+    while at < line.len() && line[at] == KEY_SPACE { at += 1 }
+    if at < line.len() { 0 } else { address }
+}
+
+fn ping_command(line: Vec<u64>, from: u64) needs { Cpu, Place } {
+    let to = read_address(line, from)
+    if !is_usable(to) { print("Give an address to ping, such as: ping 1.1.1.1\n"); return }
+    let card = machine(NETWORK)
+    if card == 0 || Cpu.load64(card + NET_ADDRESS) == 0 { print("BloodOS has no network address yet. Type network to see why.\n"); return }
+    if to == Cpu.load64(card + NET_ADDRESS) { print("That's this computer.\n"); return }
+    let to_card = find_card(card, to)
+    if to_card == 0 { print("Nothing at that address answers.\n"); return }
+
+    for i: u64 in 0..4 {
+        let took = ping(card, to_card, to)
+        let saved = begin_print()
+        put_text("  ")
+        put_address(to)
+        if took == 0 { put_text(" didn't answer\n") } else {
+            put_text(" answered within ")
+            put_decimal(took * 1000 / Cpu.clock_speed() + 1)
+            put_text(" ms\n")
+        }
+        end_print(saved)
+        if i < 3 { sleep_ms(250) }
+    }
+}

@@ -1,0 +1,115 @@
+/// Putting packets together, and taking them apart.
+///
+/// Numbers in packets have their biggest byte first. Internet addresses here are plain numbers:
+/// 10.0.0.1 is 0x0a000001. Everything that arrives may be wrong, by accident or on purpose, so
+/// check lengths before reading.
+namespace bloodos
+
+const TO_EVERYONE: u64 = 0xffffffffffff // a card address
+const ALL_ADDRESSES: u64 = 0xffffffff // the same, as an internet address
+const KIND_ARP: u64 = 0x806
+const KIND_IP: u64 = 0x800
+const FRAME_HEADER: u64 = 14
+const IP_HEADER: u64 = 20
+const UDP_HEADER: u64 = 8
+const PROTOCOL_ICMP: u64 = 1
+const PROTOCOL_UDP: u64 = 17
+
+/// A packet that arrived and passed its checks. `start` to `end` is what it carries.
+struct Packet { from_card: u64, from: u64, to: u64, protocol: u64, start: u64, end: u64 }
+
+fn number_at(data: Vec<u8>, at: u64, size: u64) -> u64 {
+    let n: u64 = 0
+    for i: u64 in at..at + size { n = n << 8 | data[i].to_u64() }
+    n
+}
+
+fn push_number(mut data: Vec<u8>, n: u64, size: u64) {
+    for i: u64 in 0..size { data.push((n >> ((size - 1 - i) * 8) & 0xff).to_u8()) }
+}
+
+fn set_number16(mut data: Vec<u8>, at: u64, n: u64) {
+    data[at] = (n >> 8 & 0xff).to_u8()
+    data[at + 1] = (n & 0xff).to_u8()
+}
+
+/// The internet's checksum: the 16-bit numbers added up, with what overflows added back in, then
+/// each bit flipped. With a good checksum included, the result is 0. `sum` is what to start from.
+fn checksum(data: Vec<u8>, start: u64, end: u64, sum: u64) -> u64 {
+    let total = sum
+    for i: u64 in start..end { total += if (i - start) % 2 == 0 { data[i].to_u64() << 8 } else { data[i].to_u64() } }
+    while total > 0xffff { total = (total & 0xffff) + (total >> 16) }
+    total ^ 0xffff
+}
+
+/// UDP's checksum also covers the addresses, protocol and size.
+fn udp_start_sum(from: u64, to: u64, size: u64) -> u64 {
+    (from >> 16) + (from & 0xffff) + (to >> 16) + (to & 0xffff) + PROTOCOL_UDP + size
+}
+
+fn new_frame(to_card: u64, from_card: u64, kind: u64) -> Vec<u8> {
+    let frame: Vec<u8> = []
+    push_number(mut frame, to_card, 6)
+    push_number(mut frame, from_card, 6)
+    push_number(mut frame, kind, 2)
+    frame
+}
+
+fn send_ip(card: u64, to_card: u64, from: u64, to: u64, protocol: u64, data: Vec<u8>) -> bool needs { Cpu, Place } {
+    let frame = new_frame(to_card, Cpu.load64(card + NET_CARD_ADDRESS), KIND_IP)
+    push_number(mut frame, 0x4500, 2) // version 4, with a header of 5 times 4 bytes
+    push_number(mut frame, IP_HEADER + data.len(), 2)
+    push_number(mut frame, 0x4000, 4) // it isn't, and mustn't be, split into parts
+    push_number(mut frame, 64, 1) // how many routers it may pass
+    push_number(mut frame, protocol, 1)
+    push_number(mut frame, 0, 2)
+    push_number(mut frame, from, 4)
+    push_number(mut frame, to, 4)
+    let sum = checksum(frame, FRAME_HEADER, FRAME_HEADER + IP_HEADER, 0)
+    set_number16(mut frame, FRAME_HEADER + 10, sum)
+    for b in data { frame.push(b) }
+    send_frame(card, frame)
+}
+
+fn send_udp(card: u64, to_card: u64, from: u64, to: u64, from_port: u64, to_port: u64, data: Vec<u8>) -> bool needs { Cpu, Place } {
+    let packet: Vec<u8> = []
+    let size = UDP_HEADER + data.len()
+    push_number(mut packet, from_port, 2)
+    push_number(mut packet, to_port, 2)
+    push_number(mut packet, size, 2)
+    push_number(mut packet, 0, 2)
+    for b in data { packet.push(b) }
+    let sum = checksum(packet, 0, size, udp_start_sum(from, to, size))
+    set_number16(mut packet, 6, if sum == 0 { 0xffff } else { sum }) // 0 would mean "no checksum"
+    send_ip(card, to_card, from, to, PROTOCOL_UDP, packet)
+}
+
+/// Checks an IP packet. Ones that were split into parts are ignored.
+fn read_ip(frame: Vec<u8>) -> Option<Packet> {
+    if frame.len() < FRAME_HEADER + IP_HEADER { return Option.None }
+    let first = frame[FRAME_HEADER].to_u64()
+    let header = (first & 15) * 4
+    let size = number_at(frame, FRAME_HEADER + 2, 2)
+    if first >> 4 != 4 || header < IP_HEADER || size < header || FRAME_HEADER + size > frame.len() { return Option.None }
+    if checksum(frame, FRAME_HEADER, FRAME_HEADER + header, 0) != 0 { return Option.None }
+    if number_at(frame, FRAME_HEADER + 6, 2) & 0x3fff != 0 { return Option.None }
+    Option.Some(Packet {
+        from_card: number_at(frame, 6, 6),
+        from: number_at(frame, FRAME_HEADER + 12, 4),
+        to: number_at(frame, FRAME_HEADER + 16, 4),
+        protocol: frame[FRAME_HEADER + 9].to_u64(),
+        start: FRAME_HEADER + header,
+        end: FRAME_HEADER + size,
+    })
+}
+
+/// Checks a UDP packet. Returns where its data ends, or 0 if it's bad.
+fn udp_end(frame: Vec<u8>, packet: Packet) -> u64 {
+    if packet.end - packet.start < UDP_HEADER { return 0 }
+    let size = number_at(frame, packet.start + 4, 2)
+    if size < UDP_HEADER || packet.start + size > packet.end { return 0 }
+    let end = packet.start + size
+    let has_sum = number_at(frame, packet.start + 6, 2) != 0
+    if has_sum && checksum(frame, packet.start, end, udp_start_sum(packet.from, packet.to, size)) != 0 { return 0 }
+    end
+}

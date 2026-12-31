@@ -1,0 +1,190 @@
+/// DHCP: borrowing an internet address from the network.
+///
+/// We ask everyone for an address, a server offers one, we ask for that one, and it confirms. The
+/// address is only ours for a while, called the lease, so halfway through we ask to extend it.
+namespace bloodos
+
+const DHCP_PORT: u64 = 68
+const DHCP_SERVER_PORT: u64 = 67
+const DHCP_COOKIE: u64 = 0x63825363 // marks the start of the options
+const DHCP_OPTIONS: u64 = 240 // where they start
+const DHCP_SHORTEST: u64 = 300
+
+// Kinds of message.
+const DISCOVER: u64 = 1
+const OFFER: u64 = 2
+const REQUEST: u64 = 3
+const CONFIRM: u64 = 5
+const REFUSE: u64 = 6
+
+// Options.
+const OPTION_MASK: u64 = 1
+const OPTION_ROUTER: u64 = 3
+const OPTION_NAME_SERVER: u64 = 6
+const OPTION_OUR_NAME: u64 = 12
+const OPTION_WANTED: u64 = 50
+const OPTION_SECONDS: u64 = 51
+const OPTION_KIND: u64 = 53
+const OPTION_SERVER: u64 = 54
+const OPTION_TELL_ME: u64 = 55
+const OPTION_END: u64 = 255
+
+enum Step { Looking, Asking, Have }
+
+/// How far we've got. Times are by the clock.
+struct Lease {
+    step: Step,
+    id: u64, // tells answers to us from answers to others
+    tries: u64,
+    next: u64, // when to send the next message
+    address: u64,
+    server: u64,
+    server_card: u64,
+    renew: u64, // from when to ask that server for longer
+    ask_anyone: u64, // from when to ask any server
+    end: u64,
+}
+
+fn new_lease() -> Lease {
+    Lease { step: Step.Looking, id: 0, tries: 0, next: 0, address: 0, server: 0, server_card: 0, renew: 0, ask_anyone: 0, end: 0 }
+}
+
+/// Sends whatever is due. The network thread calls this every tick.
+fn look_after_lease(card: u64, mut lease: Lease) needs { Cpu, Place } {
+    let now = Cpu.clock()
+    let second = Cpu.clock_speed()
+    if lease.step is Step.Have && now >= lease.end { start_again(card, mut lease, 0) }
+    if now < lease.next { return }
+
+    match lease.step {
+        Step.Looking => {
+            if lease.tries == 0 { lease.id = (now ^ Cpu.load64(card + NET_CARD_ADDRESS)) & 0xffffffff }
+            send_dhcp(card, lease, DISCOVER, TO_EVERYONE)
+            lease.next = now + (second << smaller(lease.tries, 5)) // 1 second, 2, 4, up to 32
+            lease.tries += 1
+        }
+        Step.Asking => {
+            if lease.tries == 4 { start_again(card, mut lease, 0); return }
+            send_dhcp(card, lease, REQUEST, TO_EVERYONE)
+            lease.next = now + (second << lease.tries)
+            lease.tries += 1
+        }
+        Step.Have => {
+            send_dhcp(card, lease, REQUEST, if now < lease.ask_anyone { lease.server_card } else { TO_EVERYONE })
+            let wait = (lease.end - now) / 4
+            lease.next = now + if wait < second { second } else { wait }
+        }
+    }
+}
+
+/// Gives up the address, if we had one, and looks for a new one after `wait`.
+fn start_again(card: u64, mut lease: Lease, wait: u64) needs { Cpu } {
+    Cpu.store64(card + NET_ADDRESS, 0)
+    lease.step = Step.Looking
+    lease.tries = 0
+    lease.next = Cpu.clock() + wait
+}
+
+fn send_dhcp(card: u64, lease: Lease, kind: u64, to_card: u64) needs { Cpu, Place } {
+    let have = lease.step is Step.Have
+    let own: u64 = if have { lease.address } else { 0 }
+    let m: Vec<u8> = []
+    push_number(mut m, 0x01010600, 4) // a question, about a 6-byte card address
+    push_number(mut m, lease.id, 4)
+    push_number(mut m, if have { 0 } else { 0x8000 }, 4) // without an address, have answers sent to everyone
+    push_number(mut m, own, 4)
+    push_number(mut m, 0, 4)
+    push_number(mut m, 0, 4)
+    push_number(mut m, 0, 4)
+    push_number(mut m, Cpu.load64(card + NET_CARD_ADDRESS), 6)
+    while m.len() < DHCP_OPTIONS - 4 { m.push(0) }
+    push_number(mut m, DHCP_COOKIE, 4)
+
+    add_option(mut m, OPTION_KIND, kind, 1)
+    if lease.step is Step.Asking {
+        add_option(mut m, OPTION_WANTED, lease.address, 4)
+        add_option(mut m, OPTION_SERVER, lease.server, 4)
+    }
+    add_option(mut m, OPTION_OUR_NAME, 0x426c6f6f644f53, 7) // BloodOS
+    add_option(mut m, OPTION_TELL_ME, OPTION_MASK << 24 | OPTION_ROUTER << 16 | OPTION_NAME_SERVER << 8 | OPTION_SECONDS, 4)
+    push_number(mut m, OPTION_END, 1)
+    while m.len() < DHCP_SHORTEST { m.push(0) }
+
+    let to = if to_card == TO_EVERYONE { ALL_ADDRESSES } else { lease.server }
+    let _ = send_udp(card, to_card, own, to, DHCP_PORT, DHCP_SERVER_PORT, m)
+}
+
+fn add_option(mut m: Vec<u8>, option: u64, value: u64, size: u64) {
+    push_number(mut m, option, 1)
+    push_number(mut m, size, 1)
+    push_number(mut m, value, size)
+}
+
+/// Finds an option and reads the number at its start. Returns 0 if it's missing or too short.
+fn find_option(frame: Vec<u8>, start: u64, end: u64, option: u64, size: u64) -> u64 {
+    let at = start
+    while at + 1 < end {
+        let kind = frame[at].to_u64()
+        if kind == OPTION_END { return 0 }
+        if kind == 0 { at += 1; continue } // padding
+        let length = frame[at + 1].to_u64()
+        if at + 2 + length > end { return 0 }
+        if kind == option { return if length < size { 0 } else { number_at(frame, at + 2, size) } }
+        at += 2 + length
+    }
+    0
+}
+
+/// `start` to `end` is the message.
+fn handle_dhcp(card: u64, frame: Vec<u8>, start: u64, end: u64, from_card: u64, mut lease: Lease) needs { Cpu, Place } {
+    if end - start < DHCP_OPTIONS || frame[start].to_u64() != 2 { return }
+    if number_at(frame, start + 4, 4) != lease.id || number_at(frame, start + DHCP_OPTIONS - 4, 4) != DHCP_COOKIE { return }
+    if number_at(frame, start + 28, 6) != Cpu.load64(card + NET_CARD_ADDRESS) { return }
+
+    let options = start + DHCP_OPTIONS
+    let kind = find_option(frame, options, end, OPTION_KIND, 1)
+    let server = find_option(frame, options, end, OPTION_SERVER, 4)
+    let address = number_at(frame, start + 16, 4)
+    let now = Cpu.clock()
+    let second = Cpu.clock_speed()
+
+    if kind == OFFER && lease.step is Step.Looking && server != 0 && is_usable(address) {
+        lease.step = Step.Asking
+        lease.address = address
+        lease.server = server
+        lease.tries = 0
+        lease.next = now
+        return
+    }
+
+    // The rest only makes sense if we asked for it.
+    let asked = lease.step is Step.Asking && server == lease.server || lease.step is Step.Have && now >= lease.renew
+    if !asked { return }
+    if kind == REFUSE { start_again(card, mut lease, second) }
+    if kind == CONFIRM && is_usable(address) {
+        let seconds = find_option(frame, options, end, OPTION_SECONDS, 4)
+        let length = second * if seconds < 10 { 10 } else { smaller(seconds, 0x7fffffff) }
+        lease.step = Step.Have
+        lease.address = address
+        if server != 0 { lease.server = server }
+        lease.server_card = from_card
+        lease.renew = now + length / 2
+        lease.ask_anyone = now + length / 8 * 7
+        lease.end = now + length
+        lease.next = lease.renew
+
+        let mask = find_option(frame, options, end, OPTION_MASK, 4)
+        Cpu.store64(card + NET_MASK, if mask == 0 { 0xffffff00 } else { mask })
+        Cpu.store64(card + NET_ROUTER, find_option(frame, options, end, OPTION_ROUTER, 4))
+        Cpu.store64(card + NET_NAME_SERVER, find_option(frame, options, end, OPTION_NAME_SERVER, 4))
+        Cpu.store64(card + NET_DHCP_SERVER, lease.server)
+        Cpu.store64(card + NET_LEASE_END, lease.end)
+        Cpu.store64(card + NET_ADDRESS, address) // last, because it says the others are ready
+    }
+}
+
+/// Whether a computer can have this address. From 224 up they're for groups, and 127 is for itself.
+fn is_usable(address: u64) -> bool {
+    let first = address >> 24
+    first != 0 && first != 127 && first < 224
+}

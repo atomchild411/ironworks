@@ -1,0 +1,146 @@
+/// The network card, a virtio-net. It sends and receives frames: up to 1514 bytes that start with
+/// the card addresses of the receiver and the sender.
+///
+/// Parallels' card predates version 1 of the virtio standard, so its registers are laid out
+/// differently. Its queues work the same way, which is all that matters once it has started.
+namespace bloodos
+
+const NETWORK_CARD_ID: u64 = 0x10411af4
+const NETWORK_CARD_OLD_ID: u64 = 0x10001af4 // may still offer the new registers as well
+const HAS_ADDRESS: u64 = 1 << 5 // a virtio feature: it knows its own card address
+
+// The registers of a card with only the old layout.
+const OLD_OFFERS: u64 = 0
+const OLD_ACCEPTS: u64 = 4
+const OLD_QUEUE_PLACE: u64 = 8 // in pages
+const OLD_QUEUE_LENGTH: u64 = 12
+const OLD_QUEUE_WHICH: u64 = 14
+const OLD_BELL: u64 = 16
+const OLD_STATUS: u64 = 18
+const OLD_DETAILS: u64 = 20
+const OLD_WORKING: u64 = 7
+
+// In the card's record, after what every controller has.
+const RECEIVE_QUEUE: u64 = CONTROLLER_REST
+const SEND_QUEUE: u64 = CONTROLLER_REST + 128
+const NET_BUFFERS: u64 = 1024 // where received frames go
+const NET_NOTES: u64 = 1032 // how many bytes of the card's own notes come before each frame
+const NET_CARD_ADDRESS: u64 = 1040
+const NET_RECEIVED: u64 = 1048
+const NET_SENT: u64 = 1056
+// More follow in kernel/network/network.blood.
+
+const RECEIVE_BUFFERS: u64 = 16
+const BUFFER_SIZE: u64 = 2048
+const SHORTEST_FRAME: u64 = 60
+const LONGEST_FRAME: u64 = 1514
+
+/// Finds the first network card and starts it. Returns its record, or 0.
+fn start_network_card() -> u64 needs { Cpu, Place } {
+    for i: u64 in 0..PCI_MOST_DEVICES {
+        let device = pci_device(i)
+        if device == 0 { continue }
+        let id = Cpu.load32(device + PCI_ID)
+        if id != NETWORK_CARD_ID && id != NETWORK_CARD_OLD_ID { continue }
+
+        let card = new_controller()
+        let buffers = shared_memory(RECEIVE_BUFFERS * BUFFER_SIZE)
+        let sending = shared_memory(BUFFER_SIZE)
+        if card == 0 || buffers == 0 || sending == 0 { return 0 }
+        Cpu.store64(card + NET_BUFFERS, buffers)
+        Cpu.store64(card + CONTROLLER_BUFFER, sending)
+        let good = if virtio_place(device, VIRTIO_SETUP) != 0 { start_new_card(device, card) } else { start_old_card(device, card) }
+        if !good { return 0 }
+        for b: u64 in 0..RECEIVE_BUFFERS { offer_buffer(card, b) }
+        return card
+    }
+    0
+}
+
+fn start_new_card(device: u64, card: u64) -> bool needs { Cpu, Place } {
+    let setup = start_virtio(device, HAS_ADDRESS)
+    let details = virtio_place(device, VIRTIO_DETAILS)
+    if setup == 0 || details == 0 || accepted_features(setup) & HAS_ADDRESS == 0 { return false }
+    if !start_virtio_queue(device, setup, 0, card + RECEIVE_QUEUE) { return false }
+    if !start_virtio_queue(device, setup, 1, card + SEND_QUEUE) { return false }
+    Cpu.store8(setup + VIRTIO_STATUS, WORKING)
+    Cpu.store64(card + NET_NOTES, 12)
+    read_card_address(card, details)
+    true
+}
+
+fn start_old_card(device: u64, card: u64) -> bool needs { Cpu, Place } {
+    let start = start_pci_device(device)
+    if start == 0 { return false }
+    Cpu.store8(start + OLD_STATUS, 0) // reset
+    Cpu.store8(start + OLD_STATUS, NOTICED)
+    if Cpu.load32(start + OLD_OFFERS) & HAS_ADDRESS == 0 { return false }
+    Cpu.store32(start + OLD_ACCEPTS, HAS_ADDRESS)
+    if !start_old_queue(start, 0, card + RECEIVE_QUEUE) { return false }
+    if !start_old_queue(start, 1, card + SEND_QUEUE) { return false }
+    Cpu.store8(start + OLD_STATUS, OLD_WORKING)
+    Cpu.store64(card + NET_NOTES, 10)
+    read_card_address(card, start + OLD_DETAILS)
+    true
+}
+
+fn start_old_queue(start: u64, number: u64, queue: u64) -> bool needs { Cpu, Place } {
+    Cpu.store16(start + OLD_QUEUE_WHICH, number)
+    if !make_virtio_queue(queue, number, Cpu.load16(start + OLD_QUEUE_LENGTH)) { return false }
+    Cpu.store64(queue + VQ_BELL, start + OLD_BELL)
+    Cpu.store32(start + OLD_QUEUE_PLACE, Cpu.load64(queue + VQ_PIECES) / PAGE_SIZE)
+    true
+}
+
+fn read_card_address(card: u64, at: u64) needs { Cpu } {
+    let address: u64 = 0
+    for i: u64 in 0..6 { address = address << 8 | Cpu.load8(at + i) }
+    Cpu.store64(card + NET_CARD_ADDRESS, address)
+}
+
+/// Lets the card put a frame in one of the buffers.
+fn offer_buffer(card: u64, number: u64) needs { Cpu } {
+    let queue = card + RECEIVE_QUEUE
+    let piece = Cpu.load64(queue + VQ_PIECES) + number * PIECE_SIZE
+    Cpu.store64(piece, Cpu.load64(card + NET_BUFFERS) + number * BUFFER_SIZE)
+    Cpu.store32(piece + 8, BUFFER_SIZE)
+    Cpu.store16(piece + 12, PIECE_IS_ANSWER)
+    hand_over(queue, number)
+}
+
+/// The next frame that arrived, or an empty list. Only the network thread calls this. It copies the
+/// frame, so whatever reads it gets Blood's checks against reading past the end.
+fn receive_frame(card: u64) -> Vec<u8> needs { Cpu } {
+    let frame: Vec<u8> = []
+    let queue = card + RECEIVE_QUEUE
+    let taken = Cpu.load64(card + NET_RECEIVED)
+    let done = Cpu.load64(queue + VQ_DONE)
+    if Cpu.load16(done + 2) == taken & 0xffff { return frame }
+    Cpu.finish_writes() // don't read the entry itself early
+
+    let entry = done + 4 + taken % Cpu.load64(queue + VQ_SIZE) * 8
+    let number = Cpu.load32(entry)
+    let size = smaller(Cpu.load32(entry + 4), BUFFER_SIZE)
+    Cpu.store64(card + NET_RECEIVED, taken + 1)
+    if number >= RECEIVE_BUFFERS { return frame }
+    let buffer = Cpu.load64(card + NET_BUFFERS) + number * BUFFER_SIZE
+    for i: u64 in Cpu.load64(card + NET_NOTES)..size { frame.push(Cpu.load8(buffer + i).to_u8()) }
+    offer_buffer(card, number)
+    frame
+}
+
+/// Sends a frame, and waits until the card has taken it.
+fn send_frame(card: u64, frame: Vec<u8>) -> bool needs { Cpu, Place } {
+    if frame.len() > LONGEST_FRAME { return false }
+    claim(card)
+    let notes = Cpu.load64(card + NET_NOTES)
+    let buffer = Cpu.load64(card + CONTROLLER_BUFFER)
+    let _ = Cpu.fill(buffer, 0, BUFFER_SIZE)
+    for i: u64 in 0..frame.len() { Cpu.store8(buffer + notes + i, frame[i].to_u64()) }
+    add_piece(card + SEND_QUEUE, buffer, notes, false)
+    add_piece(card + SEND_QUEUE, buffer + notes, if frame.len() < SHORTEST_FRAME { SHORTEST_FRAME } else { frame.len() }, false)
+    let good = send_request(card + SEND_QUEUE)
+    if good { Cpu.store64(card + NET_SENT, Cpu.load64(card + NET_SENT) + 1) }
+    let_go(card)
+    good
+}

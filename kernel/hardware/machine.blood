@@ -23,6 +23,7 @@ const MICE: u64 = 104
 const CARD: u64 = 112 // the graphics card's record; 0 if there isn't one we can use
 const CARD_3D: u64 = 120 // 1 if it can draw in 3D
 const GPU_SCREEN: u64 = 128 // what gpu_screen.blood keeps; 0 while the console draws its own letters
+const NETWORK: u64 = 136 // the network card's record; 0 if there isn't one we can use
 
 fn machine(what: u64) -> u64 needs { Cpu, Place } { Cpu.load64(Place.machine().raw() + what) }
 fn set_machine(what: u64, value: u64) needs { Cpu, Place } { Cpu.store64(Place.machine().raw() + what, value) }

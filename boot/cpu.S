@@ -332,6 +332,7 @@ cpu_machine:
     .quad 0, 0, 0, 0                // no screen
     .quad 0, 0, 0                   // no PCI, keyboards or mice
     .quad 0, 0, 0                   // no graphics card
+    .quad 0                         // no network card
 
 // The list of environment variables: empty.
 .balign 8

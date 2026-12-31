@@ -118,6 +118,10 @@ fn run_command(line: Vec<u64>) needs { Cpu, Place, Command, DiskCommand } {
         write_command(line, end)
     } else if is_word(line, start, end, "testdisk") {
         test_disk_command(line, end)
+    } else if is_word(line, start, end, "network") {
+        show_network()
+    } else if is_word(line, start, end, "ping") {
+        ping_command(line, end)
     } else if is_word(line, start, end, "memory") {
         show_memory()
     } else if is_word(line, start, end, "uptime") {
@@ -146,6 +150,8 @@ fn help() needs { Cpu, Place } {
     print("  read D S  show sector S of disk D\n")
     print("  write D S TEXT  replace sector S of disk D with some text\n")
     print("  testdisk D  test disk D. This wipes its first 4 MB\n")
+    print("  network   show the network address\n")
+    print("  ping A    check that the computer at address A answers\n")
     print("  memory    show how much memory is used\n")
     print("  uptime    show how long BloodOS has been running\n")
     print("  crash     crash a thread on purpose\n")

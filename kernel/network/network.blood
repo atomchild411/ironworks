@@ -1,0 +1,152 @@
+/// The network thread: gets an address, and answers when other computers ask about it.
+///
+/// Only this thread receives. Others may send, and read the fields below. Each field is one number,
+/// so nobody can see half of a change.
+namespace bloodos
+
+// In the card's record, after the card's own fields. All 0 until known.
+const NET_ADDRESS: u64 = 1064
+const NET_MASK: u64 = 1072 // which bits of an address are the same for everyone on this network
+const NET_ROUTER: u64 = 1080
+const NET_NAME_SERVER: u64 = 1088
+const NET_DHCP_SERVER: u64 = 1096
+const NET_LEASE_END: u64 = 1104 // when the address stops being ours, by the clock
+// For `ping`:
+const NET_LOOKING_FOR: u64 = 1112 // the internet address whose card we want to find
+const NET_FOUND_CARD: u64 = 1120
+const NET_PING_NUMBER: u64 = 1128 // the ping we're waiting for
+const NET_PING_ANSWERED: u64 = 1136 // when its answer came, by the clock
+
+const PING_ID: u64 = 0xb100d
+
+extern service NetworkThread {
+    @c_symbol("blood_network") fn network() -> std.ffi.CFn<u64>
+}
+
+@export("blood_network")
+pub fn blood_network(_unused: u64) needs { Cpu, Place } {
+    let card = start_network_card()
+    if card == 0 { return }
+    set_machine(NETWORK, card)
+    let lease = new_lease()
+    while true {
+        let frame = receive_frame(card)
+        while frame.len() > 0 {
+            handle_frame(card, frame, mut lease)
+            frame = receive_frame(card)
+        }
+        look_after_lease(card, mut lease)
+        sleep_ms(1) // until the next tick
+    }
+}
+
+fn handle_frame(card: u64, frame: Vec<u8>, mut lease: Lease) needs { Cpu, Place } {
+    if frame.len() < FRAME_HEADER { return }
+    let to_card = number_at(frame, 0, 6)
+    if to_card != TO_EVERYONE && to_card != Cpu.load64(card + NET_CARD_ADDRESS) { return }
+    let kind = number_at(frame, 12, 2)
+    if kind == KIND_ARP { handle_arp(card, frame) }
+    if kind != KIND_IP { return }
+    match read_ip(frame) {
+        Option.None => {}
+        Option.Some(packet) => {
+            if packet.protocol == PROTOCOL_ICMP { handle_ping(card, frame, packet) }
+            if packet.protocol == PROTOCOL_UDP { handle_udp(card, frame, packet, mut lease) }
+        }
+    }
+}
+
+fn handle_udp(card: u64, frame: Vec<u8>, packet: Packet, mut lease: Lease) needs { Cpu, Place } {
+    let end = udp_end(frame, packet)
+    if end == 0 { return }
+    if number_at(frame, packet.start, 2) == DHCP_SERVER_PORT && number_at(frame, packet.start + 2, 2) == DHCP_PORT {
+        handle_dhcp(card, frame, packet.start + UDP_HEADER, end, packet.from_card, mut lease)
+    }
+}
+
+/// ARP finds the card that has an internet address: "who has it?", then "I do".
+const ARP_ASK: u64 = 1
+const ARP_ANSWER: u64 = 2
+
+fn handle_arp(card: u64, frame: Vec<u8>) needs { Cpu, Place } {
+    // Only ever about 6-byte card addresses and 4-byte internet addresses.
+    if frame.len() < FRAME_HEADER + 28 || number_at(frame, FRAME_HEADER, 6) != 0x000108000604 { return }
+    let what = number_at(frame, FRAME_HEADER + 6, 2)
+    let from_card = number_at(frame, FRAME_HEADER + 8, 6)
+    let from = number_at(frame, FRAME_HEADER + 14, 4)
+    let about = number_at(frame, FRAME_HEADER + 24, 4)
+    let address = Cpu.load64(card + NET_ADDRESS)
+    if address == 0 || about != address { return }
+    if what == ARP_ASK { let _ = send_arp(card, ARP_ANSWER, from_card, from) }
+    if what == ARP_ANSWER && from == Cpu.load64(card + NET_LOOKING_FOR) { Cpu.store64(card + NET_FOUND_CARD, from_card) }
+}
+
+fn send_arp(card: u64, what: u64, to_card: u64, to: u64) -> bool needs { Cpu, Place } {
+    let own = Cpu.load64(card + NET_CARD_ADDRESS)
+    let frame = new_frame(to_card, own, KIND_ARP)
+    push_number(mut frame, 0x000108000604, 6)
+    push_number(mut frame, what, 2)
+    push_number(mut frame, own, 6)
+    push_number(mut frame, Cpu.load64(card + NET_ADDRESS), 4)
+    push_number(mut frame, if what == ARP_ASK { 0 } else { to_card }, 6)
+    push_number(mut frame, to, 4)
+    send_frame(card, frame)
+}
+
+/// A ping asks "are you there?", with some data to send back.
+const PING_ASK: u64 = 8
+const PING_ANSWER: u64 = 0
+
+fn handle_ping(card: u64, frame: Vec<u8>, packet: Packet) needs { Cpu, Place } {
+    let address = Cpu.load64(card + NET_ADDRESS)
+    if address == 0 || packet.to != address || packet.end - packet.start < 8 { return }
+    if checksum(frame, packet.start, packet.end, 0) != 0 { return }
+    let what = frame[packet.start].to_u64()
+    if what == PING_ASK {
+        let answer: Vec<u8> = []
+        push_number(mut answer, PING_ANSWER, 4)
+        for i: u64 in packet.start + 4..packet.end { answer.push(frame[i]) }
+        let sum = checksum(answer, 0, answer.len(), 0)
+        set_number16(mut answer, 2, sum)
+        let _ = send_ip(card, packet.from_card, address, packet.from, PROTOCOL_ICMP, answer)
+    }
+    if what == PING_ANSWER && number_at(frame, packet.start + 4, 4) == ping_number(Cpu.load64(card + NET_PING_NUMBER)) {
+        if Cpu.load64(card + NET_PING_ANSWERED) == 0 { Cpu.store64(card + NET_PING_ANSWERED, Cpu.clock()) }
+    }
+}
+
+/// A ping carries two 16-bit numbers: which program sent it, and a count.
+fn ping_number(number: u64) -> u64 { (PING_ID & 0xffff) << 16 | number & 0xffff }
+
+/// Finds which card to send to for an address: its own, or the router's if it's on another network.
+/// Returns 0 if nobody answers within a second.
+fn find_card(card: u64, to: u64) -> u64 needs { Cpu, Place } {
+    let mask = Cpu.load64(card + NET_MASK)
+    let next = if to & mask == Cpu.load64(card + NET_ADDRESS) & mask { to } else { Cpu.load64(card + NET_ROUTER) }
+    if next == 0 { return 0 }
+    Cpu.store64(card + NET_FOUND_CARD, 0)
+    Cpu.store64(card + NET_LOOKING_FOR, next)
+    let _ = send_arp(card, ARP_ASK, TO_EVERYONE, next)
+    let start = Cpu.clock()
+    while Cpu.load64(card + NET_FOUND_CARD) == 0 && ms_since(start) < 1000 { sleep_ms(1) }
+    Cpu.store64(card + NET_LOOKING_FOR, 0)
+    Cpu.load64(card + NET_FOUND_CARD)
+}
+
+/// Sends one ping and waits up to a second. Returns how long the answer took, by the clock, or 0.
+fn ping(card: u64, to_card: u64, to: u64) -> u64 needs { Cpu, Place } {
+    let number = Cpu.load64(card + NET_PING_NUMBER) + 1
+    Cpu.store64(card + NET_PING_ANSWERED, 0)
+    Cpu.store64(card + NET_PING_NUMBER, number)
+    let data: Vec<u8> = []
+    push_number(mut data, PING_ASK << 24, 4)
+    push_number(mut data, ping_number(number), 4)
+    for i: u64 in 0..32 { push_number(mut data, i, 1) }
+    let sum = checksum(data, 0, data.len(), 0)
+    set_number16(mut data, 2, sum)
+    let start = Cpu.clock()
+    let _ = send_ip(card, to_card, Cpu.load64(card + NET_ADDRESS), to, PROTOCOL_ICMP, data)
+    while Cpu.load64(card + NET_PING_ANSWERED) == 0 && ms_since(start) < 1000 { sleep_ms(1) }
+    let answered = Cpu.load64(card + NET_PING_ANSWERED)
+    if answered > start { answered - start } else { 0 }
+}

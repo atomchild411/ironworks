@@ -2,7 +2,7 @@
 ///
 /// A device has one or more queues in memory. Each queue has three parts: a table of pieces of
 /// memory, a list we add to when we want something done, and a list the device adds to when it's
-/// done. This uses a queue for one request at a time.
+/// done. This uses a queue for one request at a time, except when receiving from the network.
 namespace bloodos
 
 const VIRTIO: u64 = 0x1af4 // the maker, in every virtio device's ID
@@ -113,26 +113,33 @@ fn start_virtio_queue(device: u64, setup: u64, number: u64, queue: u64) -> bool 
     if Cpu.load16(setup + QUEUE_LENGTH) < VIRTIO_QUEUE_SIZE { return false }
     Cpu.store16(setup + QUEUE_LENGTH, VIRTIO_QUEUE_SIZE)
     let size = Cpu.load16(setup + QUEUE_LENGTH)
-    if size > LARGEST_QUEUE { return false }
 
-    // The table takes 16 bytes for each entry, and the lists 2 and 8, with a little more for counts.
+    if !make_virtio_queue(queue, number, size) { return false }
+    let memory = Cpu.load64(queue + VQ_PIECES)
+    let bell_size = Cpu.load32(find_virtio_place(device, VIRTIO_NOTIFY) + 16)
+    Cpu.store64(queue + VQ_BELL, virtio_place(device, VIRTIO_NOTIFY) + Cpu.load16(setup + QUEUE_BELL) * bell_size)
+
+    write_address(setup + QUEUE_PIECES, memory)
+    write_address(setup + QUEUE_ASKED, Cpu.load64(queue + VQ_ASKED))
+    write_address(setup + QUEUE_DONE, Cpu.load64(queue + VQ_DONE))
+    Cpu.store16(setup + QUEUE_ON, 1)
+    true
+}
+
+/// Sets aside memory for a queue. The table takes 16 bytes for each entry, and the lists 2 and 8, with
+/// a little more for counts. Old devices want the last list at the start of a page.
+fn make_virtio_queue(queue: u64, number: u64, size: u64) -> bool needs { Cpu, Place } {
+    if size < VIRTIO_QUEUE_SIZE || size > LARGEST_QUEUE { return false }
     let asked = size * PIECE_SIZE
-    let done = asked + size * 4
-    let memory = shared_memory(done + size * 16)
+    let done = (asked + size * 2 + 6 + PAGE_SIZE - 1) / PAGE_SIZE * PAGE_SIZE
+    let memory = shared_memory(done + size * 8 + 6)
     if memory == 0 { return false }
     Cpu.store64(queue + VQ_SIZE, size)
     Cpu.store64(queue + VQ_PIECES, memory)
     Cpu.store64(queue + VQ_ASKED, memory + asked)
     Cpu.store64(queue + VQ_DONE, memory + done)
     Cpu.store64(queue + VQ_NUMBER, number)
-    let bell_size = Cpu.load32(find_virtio_place(device, VIRTIO_NOTIFY) + 16)
-    Cpu.store64(queue + VQ_BELL, virtio_place(device, VIRTIO_NOTIFY) + Cpu.load16(setup + QUEUE_BELL) * bell_size)
     Cpu.store16(memory + asked, 1) // we'll look for answers ourselves, so don't interrupt
-
-    write_address(setup + QUEUE_PIECES, memory)
-    write_address(setup + QUEUE_ASKED, memory + asked)
-    write_address(setup + QUEUE_DONE, memory + done)
-    Cpu.store16(setup + QUEUE_ON, 1)
     true
 }
 
@@ -154,15 +161,20 @@ fn send_request(queue: u64) -> bool needs { Cpu } { send_request_busily(queue, 1
 
 /// The same, but keeps checking for the answer for this long before it sleeps.
 fn send_request_busily(queue: u64, busy_ms: u64) -> bool needs { Cpu } {
+    let after = (Cpu.load64(queue + VQ_COUNT) + 1) & 0xffff
+    Cpu.store64(queue + VQ_ADDED, 0)
+    hand_over(queue, 0)
+    wait_for_answer(Cpu.load64(queue + VQ_DONE) + 2, 0xffff, after, busy_ms)
+}
+
+/// Gives the device a request that starts at this piece.
+fn hand_over(queue: u64, piece: u64) needs { Cpu } {
     let count = Cpu.load64(queue + VQ_COUNT)
     let asked = Cpu.load64(queue + VQ_ASKED)
-    let after = (count + 1) & 0xffff // the counts are 16 bits, and start again from 0
     Cpu.store64(queue + VQ_COUNT, count + 1)
-    Cpu.store64(queue + VQ_ADDED, 0)
-    Cpu.store16(asked + 4 + count % Cpu.load64(queue + VQ_SIZE) * 2, 0) // it starts at the first piece
+    Cpu.store16(asked + 4 + count % Cpu.load64(queue + VQ_SIZE) * 2, piece)
     Cpu.finish_writes()
-    Cpu.store16(asked + 2, after)
+    Cpu.store16(asked + 2, (count + 1) & 0xffff) // counts are 16 bits, and start again from 0
     Cpu.finish_writes()
     Cpu.store16(Cpu.load64(queue + VQ_BELL), Cpu.load64(queue + VQ_NUMBER))
-    wait_for_answer(Cpu.load64(queue + VQ_DONE) + 2, 0xffff, after, busy_ms)
 }
