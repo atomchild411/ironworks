@@ -152,6 +152,8 @@ asks you to type `format 0 erase`.
 | `files`, `files notes` | Lists the files, or the ones in a folder |
 | `save notes.txt some text` | Creates or replaces a file |
 | `add notes.txt more text` | Adds a line |
+| `echo hello > notes.txt` | The same as `save`. With `>>` it's the same as `add`, and on its own it just prints |
+| `edit notes.txt` | Edits a file, or a new one. See below |
 | `show notes.txt` | Shows a file |
 | `folder notes` | Makes a folder. A file in it is `notes/today.txt` |
 | `delete notes.txt` | Deletes a file or an empty folder, for good |
@@ -171,7 +173,28 @@ BloodOS again. Macs leave hidden files whose names start with a dot, which `file
 
 If the power goes while a file is being saved, you get the old one or the new one. At worst some space
 is lost, which Disk Utility can get back. To use files in your own code, see the functions in
-`kernel/files/files.blood`: `read_file`, `save_file`, `copy_file`, `move_file`, `delete_file`, `make_folder`, `change_folder` and `list_files`.
+`kernel/files/files.blood`: `read_file`, `save_file`, `add_to_file`, `copy_file`, `move_file`, `delete_file`, `make_folder`, `change_folder` and `list_files`.
+
+## Editor
+
+`edit notes.txt`, or `vi notes.txt`, opens an editor with the keys of vi. It's written in Blood, in `kernel/editor/`.
+If you're new to vi: press `i` to type, Escape when you're done, then type `:wq` and Enter to save and leave, or
+`:q!` to leave without saving.
+
+| Keys | What they do |
+|---|---|
+| `h` `j` `k` `l`, arrows, `w` `b` `e` `0` `^` `$` `gg` `G` `{` `}` `%` `f` `t` `;` | Move |
+| `/text` `?text` `n` `N` | Search, for plain text |
+| `i` `a` `I` `A` `o` `O` | Type |
+| `d` `c` `y` and a move, `dd` `cc` `yy` `x` `s` `D` `C` | Delete, change or copy |
+| `p` `P` `J` `r` `~` | Paste, join lines, replace a letter, switch its case |
+| `u` Ctrl-R `.` | Undo, redo, repeat |
+| Ctrl-F Ctrl-B Ctrl-D Ctrl-U `zz` | Scroll |
+| `:w` `:q` `:wq` `:x` `:12` | Save, leave, go to a line |
+
+Numbers in front work, such as `3dd`. Visual mode, `:s`, named registers and patterns in searches don't yet. Files
+can be up to 4 MB, and letters outside ASCII show as `?` but are kept. If you close a window with unsaved changes, they
+go in a file with `.save` after its name. Ctrl-W closes the window here, so don't use it to delete a word.
 
 ## Network
 

@@ -1,0 +1,146 @@
+/// The editor's lines, and undo.
+///
+/// Every change to the text goes through `change_lines`, which keeps what was there before. The changes
+/// that one command makes are a step, and u takes back a step.
+namespace bloodos
+
+const MOST_STEPS: u64 = 1000
+
+/// Before it, the `count` lines from `at` were `old`.
+struct Change { at: u64, old: Vec<Vec<u8>>, count: u64 }
+struct EditStep { row: u64, column: u64, changes: Vec<Change> } // with where the cursor was
+
+/// Replaces `count` lines from `at` with `new`.
+fn change_lines(mut e: Editor, at: u64, count: u64, move new: Vec<Vec<u8>>) {
+    if !e.is_step_open {
+        e.is_step_open = true
+        if e.saved_at != NEVER && e.saved_at > e.undo.len() { e.saved_at = NEVER } // that step is about to go
+        e.redo = []
+        if e.undo.len() == MOST_STEPS {
+            let _ = e.undo.remove(0) ?? EditStep { row: 0, column: 0, changes: [] }
+            e.saved_at = if e.saved_at == 0 || e.saved_at == NEVER { NEVER } else { e.saved_at - 1 }
+        }
+        e.undo.push(EditStep { row: e.row, column: e.column, changes: [] })
+    }
+    let new_count = new.len()
+    let old = replace_lines(mut e.lines, at, count, move new)
+    let step = e.undo.len() - 1
+    let last = e.undo[step].changes.len()
+    if last > 0 {
+        // While typing, it's the same lines over and over. We only need them as they were at first.
+        let start = e.undo[step].changes[last - 1].at
+        let end = start + e.undo[step].changes[last - 1].count
+        if at >= start && at + count <= end {
+            e.undo[step].changes[last - 1].count = end - start - count + new_count
+            return
+        }
+    }
+    e.undo[step].changes.push(Change { at: at, old: move old, count: new_count })
+}
+
+/// Returns the lines it took out.
+fn replace_lines(mut lines: Vec<Vec<u8>>, at: u64, count: u64, move new: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
+    // Take everything from `at` off the end, then put the rest back. These come out backwards.
+    let after: Vec<Vec<u8>> = []
+    let old: Vec<Vec<u8>> = []
+    while lines.len() > at + count { after.push(lines.pop() ?? []) }
+    while lines.len() > at { old.push(lines.pop() ?? []) }
+    new.reverse()
+    while new.len() > 0 { lines.push(new.pop() ?? []) }
+    while after.len() > 0 { lines.push(after.pop() ?? []) }
+    old.reverse()
+    old
+}
+
+/// Undoes a step, or redoes one. Returns false if there are none left.
+fn step_back(mut e: Editor, is_undo: bool) -> bool {
+    if (if is_undo { e.undo.len() } else { e.redo.len() }) == 0 {
+        e.message = bytes_of(if is_undo { "Nothing left to undo" } else { "Nothing left to redo" })
+        return false
+    }
+    let none = EditStep { row: 0, column: 0, changes: [] }
+    let step = if is_undo { e.undo.pop() ?? none } else { e.redo.pop() ?? none }
+    let other = EditStep { row: step.row, column: step.column, changes: [] }
+    let first = e.lines.len()
+    while step.changes.len() > 0 {
+        let change = step.changes.pop() ?? Change { at: 0, old: [], count: 0 }
+        let at = change.at
+        let count = change.old.len()
+        first = smaller(first, at)
+        let old = replace_lines(mut e.lines, at, change.count, move change.old)
+        other.changes.push(Change { at: at, old: move old, count: count })
+    }
+    if is_undo {
+        e.row = other.row
+        e.column = other.column
+        e.redo.push(move other)
+    } else {
+        e.row = smaller(first, e.lines.len() - 1)
+        e.column = if e.row == other.row { other.column } else { first_letter(e.lines[e.row]) }
+        e.undo.push(move other)
+    }
+    keep_cursor_in_text(mut e)
+    true
+}
+
+fn is_changed(e: Editor) -> bool { e.undo.len() != e.saved_at }
+
+/// Outside insert mode, the cursor is always on a letter if there is one.
+fn keep_cursor_in_text(mut e: Editor) {
+    e.row = smaller(e.row, e.lines.len() - 1)
+    let length = e.lines[e.row].len()
+    e.column = smaller(e.column, if length == 0 { 0 } else { length - 1 })
+}
+
+fn part(line: Vec<u8>, from: u64, to: u64) -> Vec<u8> {
+    let result: Vec<u8> = []
+    for i: u64 in from..smaller(to, line.len()) { result.push(line[i]) }
+    result
+}
+
+/// `line` with the bytes from `from` to `to` replaced by `new`.
+fn with_part(line: Vec<u8>, from: u64, to: u64, new: Vec<u8>) -> Vec<u8> {
+    let result = part(line, 0, from)
+    for b in new { result.push(b) }
+    for i: u64 in to..line.len() { result.push(line[i]) }
+    result
+}
+
+fn split_lines(data: Vec<u8>) -> Vec<Vec<u8>> {
+    let lines: Vec<Vec<u8>> = []
+    let line: Vec<u8> = []
+    for b in data {
+        if b == 10 { lines.push(move line); line = [] } else { line.push(b) }
+    }
+    if line.len() > 0 || lines.len() == 0 { lines.push(move line) }
+    lines
+}
+
+/// Every line gets a line end, even the last. An empty file stays empty.
+fn join_lines(lines: Vec<Vec<u8>>) -> Vec<u8> {
+    let data: Vec<u8> = []
+    if lines.len() == 1 && lines[0].len() == 0 { return data }
+    for line in lines { for b in line { data.push(b) }; data.push(10) }
+    data
+}
+
+/// How big a file it makes.
+fn size_of_lines(lines: Vec<Vec<u8>>) -> u64 {
+    let size: u64 = 0
+    for line in lines { size += line.len() + 1 }
+    size
+}
+
+/// The first one that isn't a space or a tab, or the last if they all are.
+fn first_letter(line: Vec<u8>) -> u64 {
+    for i: u64 in 0..line.len() { if !is_blank_byte(line[i]) { return i } }
+    if line.len() == 0 { 0 } else { line.len() - 1 }
+}
+
+fn is_blank_byte(b: u8) -> bool { b == 32 || b == 9 }
+
+/// Whether there's nothing but spaces and tabs before `column`.
+fn is_in_indent(line: Vec<u8>, column: u64) -> bool {
+    for i: u64 in 0..smaller(column, line.len()) { if !is_blank_byte(line[i]) { return false } }
+    true
+}

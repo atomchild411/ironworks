@@ -40,12 +40,21 @@ const T_TEXT: u64 = T_KEYS + KEYS_SIZE // MOST_COLUMNS bytes for each row
 const T_FOLDER_LENGTH: u64 = T_TEXT + MOST_COLUMNS * MOST_ROWS // its current folder, as a path like /notes/old. 0 is the main one.
 const T_FOLDER: u64 = T_FOLDER_LENGTH + 8
 const LONGEST_FOLDER: u64 = 512
+const T_FIRST_NUMBER: u64 = T_FOLDER + LONGEST_FOLDER // the numbers in the command being received, such as 5;10
+const T_NUMBER: u64 = T_FIRST_NUMBER + 8
+const T_SIZE_WATCH: u64 = T_FIRST_NUMBER + 16 // whether a program wants to know when the size changes
+const T_FROM_SERIAL: u64 = T_FIRST_NUMBER + 24 // 1 if its last key came over the serial port, 0 if it was typed in its window
 const TERMINAL_SIZE: u64 = 13312
 
 // States.
 const T_FREE: u64 = 0
 const T_OPENING: u64 = 1 // it needs a prompt
 const T_RUNNING: u64 = 2
+
+// For T_SIZE_WATCH.
+const NOT_WATCHING: u64 = 0
+const WATCHING: u64 = 1
+const SIZE_CHANGED: u64 = 2
 
 extern service Shell { @c_symbol("blood_shell") fn shell() -> std.ffi.CFn<u64> }
 
@@ -152,18 +161,48 @@ fn fit_text(t: u64) needs { Cpu } {
     Cpu.store64(t + T_COLUMN, smaller(Cpu.load64(t + T_COLUMN), columns - 1))
     Cpu.store64(t + T_COLUMNS, columns)
     Cpu.store64(t + T_ROWS, rows)
+    if Cpu.load64(t + T_SIZE_WATCH) == WATCHING { Cpu.store64(t + T_SIZE_WATCH, SIZE_CHANGED) }
+}
+
+fn terminal_columns() -> u64 needs { Cpu, Place } { Cpu.load64(terminal_at(this_terminal()) + T_COLUMNS) }
+fn terminal_rows() -> u64 needs { Cpu, Place } { Cpu.load64(terminal_at(this_terminal()) + T_ROWS) }
+fn is_typed_on_serial() -> bool needs { Cpu, Place } { Cpu.load64(terminal_at(this_terminal()) + T_FROM_SERIAL) == 1 }
+fn has_a_window() -> bool needs { Cpu, Place } { Cpu.load64(terminal_at(this_terminal()) + T_SHOWN) == 1 }
+
+/// While this is on, read_key returns KEY_RESIZED after the size of the terminal or its text changes.
+fn watch_size(is_on: bool) needs { Cpu, Place } {
+    let saved = begin_print()
+    Cpu.store64(terminal_at(this_terminal()) + T_SIZE_WATCH, if is_on { WATCHING } else { NOT_WATCHING })
+    end_print(saved)
 }
 
 fn larger(a: u64, b: u64) -> u64 { if a > b { a } else { b } }
 
 /// Adds a byte to a terminal's text.
 fn show_byte(t: u64, byte: u64) needs { Cpu } {
-    // Commands start with Escape and end with a letter. The only one BloodOS sends is "clear".
-    if byte == 27 { Cpu.store64(t + T_IN_ESCAPE, 1); return }
+    // Commands start with Escape and [, may have numbers, and end with a letter.
+    if byte == 27 {
+        Cpu.store64(t + T_IN_ESCAPE, 1)
+        Cpu.store64(t + T_FIRST_NUMBER, 0)
+        Cpu.store64(t + T_NUMBER, 0)
+        return
+    }
     if Cpu.load64(t + T_IN_ESCAPE) == 1 {
         if byte >= 64 && byte != 91 {
             Cpu.store64(t + T_IN_ESCAPE, 0)
             if byte == 74 { clear_terminal(t) } // J
+            else if byte == 72 { // H: go to a row and column, which count from 1
+                Cpu.store64(t + T_ROW, smaller(larger(Cpu.load64(t + T_FIRST_NUMBER), 1), Cpu.load64(t + T_ROWS)) - 1)
+                Cpu.store64(t + T_COLUMN, smaller(larger(Cpu.load64(t + T_NUMBER), 1), Cpu.load64(t + T_COLUMNS)) - 1)
+            } else if byte == 75 { // K: blank the rest of the row
+                let from = Cpu.load64(t + T_COLUMN)
+                let _ = Cpu.fill(row_at(t, Cpu.load64(t + T_ROW)) + from, 32, MOST_COLUMNS - from)
+            }
+        } else if byte >= 48 && byte <= 57 {
+            Cpu.store64(t + T_NUMBER, smaller(Cpu.load64(t + T_NUMBER) * 10 + byte - 48, 9999))
+        } else if byte == 59 { // ;
+            Cpu.store64(t + T_FIRST_NUMBER, Cpu.load64(t + T_NUMBER))
+            Cpu.store64(t + T_NUMBER, 0)
         }
         return
     }
@@ -187,6 +226,7 @@ fn show_byte(t: u64, byte: u64) needs { Cpu } {
 // ---- Keys ----
 
 const KEY_CLOSED: u64 = 256 // what read_key returns when the window has been closed
+const KEY_RESIZED: u64 = 257 // and when its size has changed, after watch_size(true)
 
 fn has_room_for_key(t: u64) -> bool needs { Cpu } { Cpu.load64(t + T_KEYS_ADDED) - Cpu.load64(t + T_KEYS_TAKEN) < KEYS_SIZE }
 
@@ -203,7 +243,7 @@ fn add_key(key: u64) needs { Cpu, Place } {
     if number == NO_WINDOW { return }
     let t = terminal_at(number)
     let saved = Cpu.lock(Place.keys_lock().raw())
-    if has_room_for_key(t) { put_key(t, key) }
+    if has_room_for_key(t) { put_key(t, key); Cpu.store64(t + T_FROM_SERIAL, 0) }
     Cpu.unlock(Place.keys_lock().raw(), saved)
 }
 
@@ -212,7 +252,7 @@ fn add_key(key: u64) needs { Cpu, Place } {
 /// looks again, and so does the scheduler.
 fn key_waits_for(thread: u64) -> bool needs { Cpu, Place } {
     let t = terminal_at(Cpu.load64(thread + THREAD_TERMINAL))
-    Cpu.load64(t + T_KEYS_ADDED) != Cpu.load64(t + T_KEYS_TAKEN) || Cpu.load64(t + T_CLOSING) == 1
+    Cpu.load64(t + T_KEYS_ADDED) != Cpu.load64(t + T_KEYS_TAKEN) || Cpu.load64(t + T_CLOSING) == 1 || Cpu.load64(t + T_SIZE_WATCH) == SIZE_CHANGED
 }
 
 /// Whether there's a key for the running thread, or its window has been closed.
@@ -224,6 +264,7 @@ fn read_key() -> u64 needs { Cpu, Place } {
     let t = terminal_at(number)
     while true {
         if is_closing() { return KEY_CLOSED }
+        if Cpu.load64(t + T_SIZE_WATCH) == SIZE_CHANGED { watch_size(true); return KEY_RESIZED }
         let saved = Cpu.lock(Place.keys_lock().raw())
         let taken = Cpu.load64(t + T_KEYS_TAKEN)
         let found = Cpu.load64(t + T_KEYS_ADDED) != taken

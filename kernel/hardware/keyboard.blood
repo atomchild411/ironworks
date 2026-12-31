@@ -26,6 +26,7 @@ fn handle_keyboard() needs { Cpu, Place } {
             break
         }
         put_key(t, Cpu.load32(uart + UART_DATA) & 0xff) // this takes it
+        Cpu.store64(t + T_FROM_SERIAL, 1)
     }
     Cpu.unlock(Place.keys_lock().raw(), saved)
 }

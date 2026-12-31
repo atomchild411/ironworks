@@ -25,7 +25,7 @@ extern service Command {
 }
 
 @export("blood_shell")
-pub fn blood_shell(_unused: u64) needs { Cpu, Place, Command, DiskCommand } {
+pub fn blood_shell(_unused: u64) needs { Cpu, Place, Command, DiskCommand, EditorThread } {
     end_turn(testing_disks()) // these two are in case an earlier prompt here crashed
     clean_up_files()
     let last: Vec<u64> = []
@@ -97,7 +97,7 @@ fn print_keys(line: Vec<u64>, from: u64, to: u64) needs { Cpu, Place } {
     end_print(saved)
 }
 
-fn run_command(line: Vec<u64>) needs { Cpu, Place, Command, DiskCommand } {
+fn run_command(line: Vec<u64>) needs { Cpu, Place, Command, DiskCommand, EditorThread } {
     // Find the first word, then what comes after it.
     let start: u64 = 0
     while start < line.len() && line[start] == KEY_SPACE { start += 1 }
@@ -128,6 +128,10 @@ fn run_command(line: Vec<u64>) needs { Cpu, Place, Command, DiskCommand } {
         run_file_command(COMMAND_GO, line, end)
     } else if is_word(line, start, end, "show") || is_word(line, start, end, "cat") {
         run_file_command(COMMAND_SHOW, line, end)
+    } else if is_word(line, start, end, "echo") {
+        run_file_command(COMMAND_ECHO, line, end)
+    } else if is_word(line, start, end, "edit") || is_word(line, start, end, "vi") {
+        edit_command(line, end)
     } else if is_word(line, start, end, "save") {
         run_file_command(COMMAND_SAVE, line, end)
     } else if is_word(line, start, end, "add") {
@@ -188,6 +192,8 @@ fn help() needs { Cpu, Place } {
     print("  ls -l     list them with dates and exact sizes\n")
     print("  cd F      go into folder F. cd .. goes back out, and cd alone to the main folder\n")
     print("  show F    show what's in file F. Or cat\n")
+    print("  edit F    edit file F, with the keys of vi. :wq saves and quits. Or vi\n")
+    print("  echo TEXT  print some text. Add > F to put it in file F, or >> F to add it\n")
     print("  save F TEXT  put some text in file F, replacing what's there\n")
     print("  add F TEXT  add a line to file F\n")
     print("  folder F  make a folder. A file in it is called F/notes.txt. Or mkdir\n")

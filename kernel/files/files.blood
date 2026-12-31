@@ -1,4 +1,4 @@
-/// Files, for the rest of BloodOS: read_file, save_file, copy_file, move_file, delete_file, make_folder
+/// Files, for the rest of BloodOS: read_file, save_file, add_to_file, copy_file, move_file, delete_file, make_folder
 /// and list_files.
 ///
 /// A path is a name, or folders and a name with / between them, as bytes. It starts at the current folder
@@ -156,6 +156,20 @@ fn save_file(path: Vec<u8>, data: Vec<u8>) -> str needs { Cpu, Place } {
     let problem = begin_files()
     if problem.len() > 0 { return problem }
     problem = save_file_now(path, data)
+    end_files()
+    problem
+}
+
+/// Adds to the end of a file, or creates it.
+fn add_to_file(path: Vec<u8>, new: Vec<u8>) -> str needs { Cpu, Place } {
+    let problem = begin_files()
+    if problem.len() > 0 { return problem }
+    let data: Vec<u8> = []
+    problem = read_file_now(path, mut data)
+    if problem.len() == 0 || problem == FILE_NOT_FOUND {
+        for b in new { data.push(b) }
+        problem = save_file_now(path, data)
+    }
     end_files()
     problem
 }

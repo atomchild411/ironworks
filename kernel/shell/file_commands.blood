@@ -12,6 +12,7 @@ const COMMAND_FORMAT: u64 = 7
 const COMMAND_COPY: u64 = 8
 const COMMAND_MOVE: u64 = 9
 const COMMAND_GO: u64 = 10
+const COMMAND_ECHO: u64 = 11
 
 fn run_file_command(command: u64, line: Vec<u64>, from: u64) needs { Cpu, Place, Command } {
     run_with_line(Command.files(), command, line, from)
@@ -25,6 +26,7 @@ pub fn blood_file_command(memory: u64) needs { Cpu, Place } {
     let at: u64 = 0
     if command == COMMAND_FORMAT { format_command(line); return }
     if command == COMMAND_FILES { files_command(line); return }
+    if command == COMMAND_ECHO { echo_command(line); return }
     let path = next_word(line, mut at)
     if command == COMMAND_GO { print(if next_word(line, mut at).len() > 0 { "One folder at a time, please. Names can't have spaces.\n" } else { change_folder(path) }); return }
     if path.len() == 0 { print("Say which one, such as: notes.txt\n"); return }
@@ -50,6 +52,47 @@ pub fn blood_file_command(memory: u64) needs { Cpu, Place } {
     for i: u64 in at..line.len() { data.push((line[i] & 0x7f).to_u8()) }
     data.push(10)
     print(save_file(path, data))
+}
+
+/// Prints some text, or puts it in a file with > or adds it to one with >>. Inside quotes, spaces and >
+/// are part of the text. A quote on its own is just an apostrophe.
+fn echo_command(line: Vec<u64>) needs { Cpu, Place } {
+    let text: Vec<u8> = []
+    let quote: u64 = 0
+    let has_words = false
+    let is_after_space = false
+    let at: u64 = 0
+    while at < line.len() {
+        let key = line[at]
+        if quote == 0 && key == 62 { break } // >
+        at += 1
+        if quote != 0 && key == quote { quote = 0; continue }
+        if quote == 0 && key == KEY_SPACE { is_after_space = true; continue }
+        if is_after_space && has_words { text.push(32) } // one space between words, however many were typed
+        is_after_space = false
+        has_words = true
+        if quote == 0 && (key == 34 || key == 39) && has_key_after(line, at, key) { quote = key; continue }
+        text.push((key & 0x7f).to_u8())
+    }
+    text.push(10)
+
+    if at == line.len() {
+        let saved = begin_print()
+        for b in text { put_byte(b.to_u64()) }
+        end_print(saved)
+        return
+    }
+    let adds = at + 1 < line.len() && line[at + 1] == 62
+    at += if adds { 2 } else { 1 }
+    let path = next_word(line, mut at)
+    if path.len() == 0 { print("Say which file, such as: echo hello > notes.txt\n"); return }
+    if next_word(line, mut at).len() > 0 { print("Put the name of the file last. Names can't have spaces.\n"); return }
+    print(if adds { add_to_file(path, text) } else { save_file(path, text) })
+}
+
+fn has_key_after(line: Vec<u64>, from: u64, key: u64) -> bool {
+    for i: u64 in from..line.len() { if line[i] == key { return true } }
+    false
 }
 
 /// Reads up to the next space, and moves `at` there.

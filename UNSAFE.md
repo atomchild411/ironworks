@@ -64,5 +64,6 @@ as before.
 | `kernel/shell/file_commands.blood` | Reads which command to run |
 | `kernel/shell/disk_commands.blood` | Says what its thread function is |
 | `kernel/shell/demo.blood` | Says what its thread functions are |
+| `kernel/editor/editor.blood` | Says what its thread function is |
 | `kernel/runtime/runtime.blood` | Says what the functions of Blood's runtime are |
 | `kernel/runtime/keep.blood` | Lists functions that only the linker uses |

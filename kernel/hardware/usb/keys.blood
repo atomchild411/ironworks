@@ -5,7 +5,9 @@ namespace bloodos
 const KEYS_AT_ONCE: u64 = 6
 const FIRST_KEY: u64 = 4
 const CAPS_LOCK: u64 = 57
-const DELETE_FORWARD: u64 = 76
+const HOME: u64 = 74 // then page up, delete, end and page down
+const PAGE_DOWN: u64 = 78
+const EDITING_DIGITS: str = "15346" // what each one sends, between Escape, [ and ~
 const ARROW_RIGHT: u64 = 79 // then left, down and up
 const ARROW_UP: u64 = 82
 const ARROW_LETTERS: str = "CDBA" // what each one ends with
@@ -100,7 +102,13 @@ fn send_key(keyboard: Keyboard, key: u64) needs { Cpu, Place } {
         add_key(ARROW_LETTERS.byte(key - ARROW_RIGHT).to_u64())
         return
     }
-    if key == DELETE_FORWARD { return }
+    if key >= HOME && key <= PAGE_DOWN {
+        add_key(27)
+        add_key(91)
+        add_key(EDITING_DIGITS.byte(key - HOME).to_u64())
+        add_key(126) // ~
+        return
+    }
     let byte: u64 = 0
     if key - FIRST_KEY < PLAIN.len() {
         let shift = keyboard.modifiers & SHIFT != 0

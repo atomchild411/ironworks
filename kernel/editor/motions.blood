@@ -1,0 +1,350 @@
+/// Where the keys that move the cursor go. With d, c and y, the text up to there is what they act on.
+///
+/// These follow Vim where it differs from the first vi, down to its odd cases.
+namespace bloodos
+
+// How d, c and y treat where a motion ends.
+const UP_TO: u64 = 0 // not the letter it ends on
+const INCLUDING: u64 = 1
+const WHOLE_LINES: u64 = 2
+
+struct Motion { is_motion: bool, is_good: bool, row: u64, column: u64, kind: u64 }
+
+const DELETES: u64 = 100 // d
+const CHANGES: u64 = 99 // c
+const COPIES: u64 = 121 // y
+
+/// Works out where `key` goes. `action` is d, c or y if this comes after one, or 0.
+fn find_motion(mut e: Editor, key: u64, action: u64) -> Motion needs { Cpu, Place } {
+    let n = larger(e.count, 1)
+    let last = e.lines.len() - 1
+    let length = e.lines[e.row].len()
+    let m = Motion { is_motion: true, is_good: true, row: e.row, column: e.column, kind: UP_TO }
+
+    if key == 104 || key == KEY_LEFT || key == KEY_BACKSPACE || key == KEY_DELETE { // h
+        m.column = e.column - smaller(n, e.column)
+    } else if key == 108 || key == KEY_RIGHT || key == KEY_SPACE { // l
+        m.column = smaller(e.column + n, length) // d can go past the end
+    } else if key == 106 || key == KEY_DOWN || key == 10 || key == 107 || key == KEY_UP { // j, k
+        let is_down = key != 107 && key != KEY_UP
+        m.kind = WHOLE_LINES
+        m.is_good = if is_down { e.row < last } else { e.row > 0 }
+        m.row = if is_down { smaller(e.row + n, last) } else { e.row - smaller(n, e.row) }
+        m.column = column_at(e.lines[m.row], e.want)
+        e.keep_want = true
+    } else if key == 43 || key == KEY_ENTER || key == 45 { // +, -
+        m.kind = WHOLE_LINES
+        m.is_good = if key == 45 { e.row > 0 } else { e.row < last }
+        m.row = if key == 45 { e.row - smaller(n, e.row) } else { smaller(e.row + n, last) }
+        m.column = first_letter(e.lines[m.row])
+    } else if key == 48 || key == KEY_HOME { // 0
+        m.column = 0
+    } else if key == 94 { // ^
+        m.column = first_letter(e.lines[e.row])
+    } else if key == 36 || key == KEY_END { // $
+        m.kind = INCLUDING
+        m.is_good = n == 1 || e.row < last
+        m.row = smaller(e.row + n - 1, last)
+        let end = e.lines[m.row].len()
+        m.column = if end == 0 { 0 } else { end - 1 }
+        if m.is_good { e.want = NEVER; e.keep_want = true }
+    } else if key == 124 { // |
+        m.column = column_at(e.lines[e.row], n - 1)
+    } else if key == 71 || key == 103 { // G, gg
+        if key == 103 && next_key(mut e) != 103 { m.is_good = false; return m }
+        m.kind = WHOLE_LINES
+        m.row = if e.count > 0 { smaller(e.count - 1, last) } else if key == 71 { last } else { 0 }
+        m.column = first_letter(e.lines[m.row])
+    } else if key == 72 || key == 76 || key == 77 { // H, L, M
+        let bottom = smaller(e.top + e.rows - 2, last)
+        m.kind = WHOLE_LINES
+        m.row = if key == 72 { smaller(e.top + n - 1, bottom) } else if key == 76 { larger(bottom - smaller(n - 1, bottom), e.top) } else { (e.top + bottom) / 2 }
+        m.column = first_letter(e.lines[m.row])
+    } else if key == 119 || key == 87 { // w, W
+        // On a word, cw changes up to its end, so it leaves the space after it.
+        if action == CHANGES && e.column < length && !is_blank_byte(e.lines[e.row][e.column]) {
+            return end_of_word(e, n, key == 87, true)
+        }
+        return next_word_start(e, n, key == 87, action)
+    } else if key == 98 || key == 66 { // b, B
+        return last_word_start(mut e, n, key == 66, action)
+    } else if key == 101 || key == 69 { // e, E
+        return end_of_word(e, n, key == 69, false)
+    } else if key == 102 || key == 70 || key == 116 || key == 84 { // f, F, t, T
+        let byte = next_key(mut e)
+        if byte == KEY_ESCAPE || byte >= 128 { m.is_good = false; return m }
+        e.find_key = key
+        e.find_byte = byte
+        return find_byte_in_line(e, key, n, false)
+    } else if key == 59 || key == 44 { // ; and ,
+        if e.find_key == 0 { m.is_good = false; return m }
+        let other = if e.find_key >= 97 { e.find_key - 32 } else { e.find_key + 32 } // the capital goes the other way
+        return find_byte_in_line(e, if key == 59 { e.find_key } else { other }, n, true)
+    } else if key == 123 || key == 125 { // { and }
+        return find_paragraph(e, n, key == 125)
+    } else if key == 37 { // %
+        if e.count > 0 { // 50% is halfway through the file
+            m.is_good = e.count <= 100
+            m.kind = WHOLE_LINES
+            m.row = smaller(larger((e.count * e.lines.len() + 99) / 100, 1) - 1, last)
+            m.column = first_letter(e.lines[m.row])
+            return m
+        }
+        return find_bracket(e)
+    } else if key == 47 || key == 63 { // / and ?
+        match read_bottom_line(mut e, key) {
+            .None => { m.is_good = false; return m }
+            .Some(text) => { if text.len() > 0 { e.pattern = text } }
+        }
+        e.is_pattern_forward = key == 47
+        return find_pattern(mut e, n, key == 47)
+    } else if key == 110 || key == 78 { // n, N
+        return find_pattern(mut e, n, e.is_pattern_forward == (key == 110))
+    } else {
+        m.is_motion = false
+    }
+    m
+}
+
+/// The column in the text that's at `wanted` on the screen.
+fn column_at(line: Vec<u8>, wanted: u64) -> u64 {
+    let at: u64 = 0
+    for i: u64 in 0..line.len() {
+        at += width_on_screen(line[i], at)
+        if at > wanted { return i }
+    }
+    if line.len() == 0 { 0 } else { line.len() - 1 }
+}
+
+
+// ---- Words ----
+
+// These step through the text one letter at a time. The end of a line counts as a place too.
+const STEPPED: u64 = 0
+const NEW_LINE: u64 = 1
+const AT_LINE_END: u64 = 2
+const NO_MORE: u64 = 3
+
+fn step_forward(e: Editor, mut m: Motion) -> u64 {
+    let length = e.lines[m.row].len()
+    if m.column < length {
+        m.column += 1
+        return if m.column < length { STEPPED } else { AT_LINE_END }
+    }
+    if m.row + 1 == e.lines.len() { return NO_MORE }
+    m.row += 1
+    m.column = 0
+    NEW_LINE
+}
+
+fn step_backward(e: Editor, mut m: Motion) -> u64 {
+    if m.column > 0 { m.column -= 1; return STEPPED }
+    if m.row == 0 { return NO_MORE }
+    m.row -= 1
+    m.column = e.lines[m.row].len()
+    NEW_LINE
+}
+
+/// 0 for space, 1 for punctuation, 2 for letters and numbers. W, B and E only care whether it's space.
+fn kind_at(e: Editor, m: Motion, is_big: bool) -> u64 {
+    if m.column >= e.lines[m.row].len() { return 0 }
+    let b = e.lines[m.row][m.column]
+    if is_blank_byte(b) { return 0 }
+    if is_big { return 1 }
+    if b >= 48 && b <= 57 || b >= 65 && b <= 90 || b >= 97 && b <= 122 || b == 95 || b >= 128 { 2 } else { 1 }
+}
+
+fn is_empty_line(e: Editor, m: Motion) -> bool { m.column == 0 && e.lines[m.row].len() == 0 }
+
+fn here(e: Editor, kind: u64) -> Motion { Motion { is_motion: true, is_good: true, row: e.row, column: e.column, kind: kind } }
+
+fn next_word_start(e: Editor, n: u64, is_big: bool, action: u64) -> Motion {
+    let m = here(e, UP_TO)
+    let left = n
+    let is_over = false
+    while left > 0 && !is_over {
+        left -= 1
+        // dw on the last word of a line stops at the end of that line.
+        let stops_at_end = action != 0 && left == 0
+        let kind = kind_at(e, m, is_big)
+        let is_last_line = m.row + 1 == e.lines.len()
+        let step = step_forward(e, mut m)
+        if step == NO_MORE || step != STEPPED && is_last_line { is_over = true; continue }
+        if step != STEPPED && stops_at_end { is_over = true; continue }
+        if kind != 0 {
+            while kind_at(e, m, is_big) == kind {
+                step = step_forward(e, mut m)
+                if step == NO_MORE || step != STEPPED && stops_at_end { is_over = true; break }
+            }
+            if is_over { continue }
+        }
+        while kind_at(e, m, is_big) == 0 {
+            if is_empty_line(e, m) { break }
+            step = step_forward(e, mut m)
+            if step == NO_MORE || step != STEPPED && is_last_line { is_over = true; break }
+        }
+    }
+    // Don't stay past the end of the line.
+    if (m.row > e.row || m.column > e.column) && m.column > 0 && m.column >= e.lines[m.row].len() {
+        m.column -= 1
+        m.kind = INCLUDING
+    }
+    m
+}
+
+fn last_word_start(mut e: Editor, n: u64, is_big: bool, action: u64) -> Motion {
+    let m = here(e, UP_TO)
+    for i: u64 in 0..n {
+        if step_backward(e, mut m) == NO_MORE {
+            // There aren't that many words. d gives up, but the cursor still goes there.
+            if action != 0 { e.row = m.row; e.column = m.column; m.is_good = false }
+            return m
+        }
+        let is_there = false
+        while kind_at(e, m, is_big) == 0 {
+            if is_empty_line(e, m) { is_there = true; break }
+            if step_backward(e, mut m) == NO_MORE { return m }
+        }
+        if is_there { continue }
+        let word = kind_at(e, m, is_big)
+        while kind_at(e, m, is_big) == word { if step_backward(e, mut m) == NO_MORE { return m } }
+        let _ = step_forward(e, mut m)
+    }
+    m
+}
+
+/// With `can_stay`, the end of the word it's on counts even if it's there already.
+fn end_of_word(e: Editor, n: u64, is_big: bool, can_stay: bool) -> Motion {
+    let m = here(e, INCLUDING)
+    for i: u64 in 0..n {
+        let kind = kind_at(e, m, is_big)
+        if step_forward(e, mut m) == NO_MORE { return in_line(e, m) }
+        let is_inside = kind != 0 && kind_at(e, m, is_big) == kind
+        if is_inside || kind == 0 || !can_stay || i > 0 {
+            while kind_at(e, m, is_big) == 0 { if step_forward(e, mut m) == NO_MORE { return in_line(e, m) } }
+            let word = kind_at(e, m, is_big)
+            while kind_at(e, m, is_big) == word { let _ = step_forward(e, mut m) }
+        }
+        let _ = step_backward(e, mut m)
+    }
+    m
+}
+
+/// Not past the last letter.
+fn in_line(e: Editor, m: Motion) -> Motion {
+    let result = m.clone()
+    let length = e.lines[m.row].len()
+    if length > 0 && m.column >= length { result.column = length - 1 }
+    result
+}
+
+
+// ---- Searching ----
+
+/// f, F, t and T.
+fn find_byte_in_line(e: Editor, key: u64, n: u64, is_again: bool) -> Motion {
+    let is_forward = key >= 97
+    let is_before = key == 116 || key == 84
+    let m = here(e, if is_forward { INCLUDING } else { UP_TO })
+    let left = n
+    // ; after t would find the same one again, so skip that.
+    let skips = is_before && is_again && n == 1
+    while left > 0 {
+        if is_forward && m.column + 1 >= e.lines[m.row].len() || !is_forward && m.column == 0 { m.is_good = false; return m }
+        m.column = if is_forward { m.column + 1 } else { m.column - 1 }
+        if e.lines[m.row][m.column].to_u64() == e.find_byte && !skips { left -= 1 }
+        skips = false
+    }
+    if is_before { m.column = if is_forward { m.column - 1 } else { m.column + 1 } }
+    m
+}
+
+/// To the next empty line, or the one before.
+fn find_paragraph(e: Editor, n: u64, is_forward: bool) -> Motion {
+    let m = here(e, UP_TO)
+    let last = e.lines.len() - 1
+    for i: u64 in 0..n {
+        let has_text = false
+        let is_first = true
+        while true {
+            let is_empty = e.lines[m.row].len() == 0
+            if !is_empty { has_text = true }
+            if !is_first && has_text && is_empty { break }
+            is_first = false
+            if m.row == (if is_forward { last } else { 0 }) {
+                if i + 1 < n { m.is_good = false; return m }
+                break
+            }
+            m.row = if is_forward { m.row + 1 } else { m.row - 1 }
+        }
+    }
+    m.column = 0
+    let length = e.lines[m.row].len()
+    if is_forward && m.row == last && length > 0 { m.column = length - 1; m.kind = INCLUDING }
+    m
+}
+
+/// From the first bracket at or after the cursor, to the one that goes with it.
+fn find_bracket(e: Editor) -> Motion {
+    let m = here(e, INCLUDING)
+    let brackets = "()[]{}"
+    let which: u64 = brackets.len()
+    while m.column < e.lines[m.row].len() {
+        for i: u64 in 0..brackets.len() { if e.lines[m.row][m.column] == brackets.byte(i) { which = i } }
+        if which < brackets.len() { break }
+        m.column += 1
+    }
+    if which == brackets.len() { m.is_good = false; return m }
+    let is_forward = which % 2 == 0
+    let same = brackets.byte(which)
+    let other = brackets.byte(if is_forward { which + 1 } else { which - 1 })
+    let depth: u64 = 1
+    while depth > 0 {
+        if (if is_forward { step_forward(e, mut m) } else { step_backward(e, mut m) }) == NO_MORE { m.is_good = false; return m }
+        if m.column >= e.lines[m.row].len() { continue }
+        let b = e.lines[m.row][m.column]
+        if b == same { depth += 1 } else if b == other { depth -= 1 }
+    }
+    m
+}
+
+/// Finds the pattern, as plain text. Goes round from the end of the file to the start.
+fn find_pattern(mut e: Editor, n: u64, is_forward: bool) -> Motion {
+    let m = here(e, UP_TO)
+    if e.pattern.len() == 0 { m.is_good = false; return m }
+    for i: u64 in 0..n {
+        // The rest of this line, then every other one, then the start of this one.
+        let is_found = false
+        for tries: u64 in 0..e.lines.len() + 1 {
+            let count = e.lines.len()
+            let row = if is_forward { (m.row + tries) % count } else { (m.row + count - tries % count) % count }
+            let found = find_in_line(e.lines[row], e.pattern, is_forward, tries == 0, m.column)
+            if found == NEVER { continue }
+            m.row = row
+            m.column = found
+            is_found = true
+            break
+        }
+        if !is_found {
+            m.is_good = false
+            e.message = bytes_of("Not found: ")
+            for b in e.pattern { e.message.push(b) }
+            return m
+        }
+    }
+    m
+}
+
+/// The first match, or the last one if it's backwards. If it's `limited`, only after or before `column`.
+fn find_in_line(line: Vec<u8>, pattern: Vec<u8>, is_forward: bool, limited: bool, column: u64) -> u64 {
+    let found = NEVER
+    let at = if limited && is_forward { column + 1 } else { 0 }
+    while at + pattern.len() <= line.len() {
+        if limited && !is_forward && at >= column { break }
+        let is_match = true
+        for i: u64 in 0..pattern.len() { if line[at + i] != pattern[i] { is_match = false; break } }
+        if is_match { found = at; if is_forward { break } }
+        at += 1
+    }
+    found
+}
