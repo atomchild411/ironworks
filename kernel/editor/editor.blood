@@ -36,6 +36,7 @@ struct Editor {
     is_inserting: bool,
     is_done: bool,
     is_closed: bool, // the window was closed
+    has_numbers: bool, // in front of the lines: see :set
 
     // Undo. See text.blood.
     undo: Vec<EditStep>,
@@ -122,7 +123,7 @@ pub fn blood_edit(memory: u64) needs { Cpu, Place } {
 
 fn new_editor() -> Editor {
     Editor {
-        path: [], lines: [[]], row: 0, column: 0, want: 0, keep_want: false, is_inserting: false, is_done: false, is_closed: false,
+        path: [], lines: [[]], row: 0, column: 0, want: 0, keep_want: false, is_inserting: false, is_done: false, is_closed: false, has_numbers: false,
         undo: [], redo: [], is_step_open: false, saved_at: 0, clip: [], clip_is_lines: false,
         waiting: 0, record: [], replay: [], replay_at: 0, last_change: [], last_count: 0, count: 0,
         find_key: 0, find_byte: 0, pattern: [], is_pattern_forward: true,
@@ -278,7 +279,7 @@ fn read_bottom_line(mut e: Editor, start: u64) -> std.Option<Vec<u8>> needs { Cp
     .None
 }
 
-/// :w, :q, :wq and :x, with ! to insist, and :12 or :$ to go to a line.
+/// :w, :q, :wq and :x, with ! to insist, :12 or :$ to go to a line, and :set.
 fn colon_command(mut e: Editor) needs { Cpu, Place } {
     match read_bottom_line(mut e, 58) {
         .None => {}
@@ -306,6 +307,7 @@ fn do_colon_command(mut e: Editor, text: Vec<u8>) needs { Cpu, Place } {
         return
     }
 
+    if same_bytes(word, bytes_of("set")) { set_option(mut e, name); return }
     let quits = same_bytes(word, [113]) // q
     let saves = same_bytes(word, [119]) // w
     let does_both = same_bytes(word, [119, 113]) // wq
@@ -322,6 +324,14 @@ fn do_colon_command(mut e: Editor, text: Vec<u8>) needs { Cpu, Place } {
     }
     if is_x && !is_changed(e) && name.len() == 0 { e.is_done = true; return }
     if save_editor(mut e, name, insists) && !saves { e.is_done = true }
+}
+
+/// :set number and :set nonumber, or nu and nonu. With ! after it, it switches to the other.
+fn set_option(mut e: Editor, option: Vec<u8>) {
+    if same_bytes(option, bytes_of("number")) || same_bytes(option, bytes_of("nu")) { e.has_numbers = true }
+    else if same_bytes(option, bytes_of("nonumber")) || same_bytes(option, bytes_of("nonu")) { e.has_numbers = false }
+    else if same_bytes(option, bytes_of("number!")) || same_bytes(option, bytes_of("nu!")) { e.has_numbers = !e.has_numbers }
+    else { e.message = bytes_of("You can use :set number and :set nonumber") }
 }
 
 fn save_and_quit(mut e: Editor) needs { Cpu, Place } {

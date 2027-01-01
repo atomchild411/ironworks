@@ -232,6 +232,7 @@ If you're new to vi: press `i` to type, Escape when you're done, then type `:wq`
 | `u` Ctrl-R `.` | Undo, redo, repeat |
 | Ctrl-F Ctrl-B Ctrl-D Ctrl-U `zz` | Scroll |
 | `:w` `:q` `:wq` `:x` `:12` | Save, leave, go to a line |
+| `:set number` `:set nonumber` | Show or hide line numbers. `:set nu` and `:set nonu` work too |
 
 Numbers in front work, such as `3dd`. Visual mode, `:s`, named registers and patterns in searches don't yet. Files
 can be up to 4 MB, and letters outside ASCII show as `?` but are kept. If you close a window with unsaved changes, they

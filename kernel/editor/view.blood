@@ -36,9 +36,34 @@ fn cursor_on_screen(e: Editor) -> u64 {
     at
 }
 
+/// How many columns the line numbers take, with the space after them. None if that leaves too little for the text.
+fn numbers_width(e: Editor) -> u64 {
+    if !e.has_numbers { return 0 }
+    let width: u64 = 4
+    let most: u64 = 999
+    while e.lines.len() > most { most = most * 10 + 9; width += 1 }
+    if width * 2 > e.columns { 0 } else { width }
+}
+
+/// A line with its number in front, if there's room for numbers.
+fn text_row(e: Editor, number: u64, numbers: u64, width: u64) -> Vec<u8> {
+    let text = visible_part(e.lines[number], e.left, width)
+    if numbers == 0 { return text }
+    let digits: Vec<u8> = []
+    push_digits(mut digits, number + 1)
+    let row: Vec<u8> = []
+    while row.len() + digits.len() + 1 < numbers { row.push(32) }
+    for b in digits { row.push(b) }
+    if text.len() > 0 { row.push(32) }
+    for b in text { row.push(b) }
+    row
+}
+
 fn draw_editor(mut e: Editor) needs { Cpu, Place } {
     let text_rows = e.rows - 1
-    let width = e.columns - 1 // the last column would start a new row
+    let whole = e.columns - 1 // the last column would start a new row
+    let numbers = numbers_width(e)
+    let width = whole - numbers // for the text
     if e.row < e.top { e.top = e.row }
     if e.row >= e.top + text_rows { e.top = e.row + 1 - text_rows }
     let cursor = cursor_on_screen(e)
@@ -52,8 +77,8 @@ fn draw_editor(mut e: Editor) needs { Cpu, Place } {
         print("\x1b[2J\x1b[H")
     }
     for i: u64 in 0..e.rows {
-        let row = if i == text_rows { bottom_row(e, width, cursor) }
-            else if e.top + i < e.lines.len() { visible_part(e.lines[e.top + i], e.left, width) }
+        let row = if i == text_rows { bottom_row(e, whole, cursor) }
+            else if e.top + i < e.lines.len() { text_row(e, e.top + i, numbers, width) }
             else { bytes_of("~") }
         if same_bytes(row, e.shown[i]) { continue }
         let saved = begin_print()
@@ -65,7 +90,7 @@ fn draw_editor(mut e: Editor) needs { Cpu, Place } {
     }
     let is_typing_below = e.message.len() > 0 && !e.is_inserting && (e.message[0] == 58 || e.message[0] == 47 || e.message[0] == 63)
     let saved = begin_print()
-    if is_typing_below { put_place(text_rows, smaller(e.message.len(), width)) } else { put_place(e.row - e.top, cursor - e.left) }
+    if is_typing_below { put_place(text_rows, smaller(e.message.len(), whole)) } else { put_place(e.row - e.top, numbers + cursor - e.left) }
     end_print(saved)
 }
 
