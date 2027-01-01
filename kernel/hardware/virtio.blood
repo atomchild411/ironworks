@@ -34,7 +34,8 @@ const WORKING: u64 = 15
 
 const MODERN: u64 = 1 // in the second group of features: it follows version 1 of the standard
 
-const VIRTIO_QUEUE_SIZE: u64 = 16 // what we ask for. Some devices insist on their own size.
+const SMALLEST_QUEUE: u64 = 16
+const LONG_QUEUE: u64 = 64 // for the network, where a lot can arrive at once. Devices can have their own idea
 const LARGEST_QUEUE: u64 = 1024
 
 // A queue's record.
@@ -118,11 +119,10 @@ fn accepted_features(device: Virtio) -> u64 needs { Cpu } {
 }
 
 /// Sets up one of a device's queues, with its record at `queue`.
-fn start_virtio_queue(device: Virtio, number: u64, queue: Memory) -> bool needs { Cpu, Place } {
+fn start_virtio_queue(device: Virtio, number: u64, queue: Memory, length: u64) -> bool needs { Cpu, Place } {
     let setup = device.setup
     set16(setup, QUEUE_WHICH, number)
-    if get16(setup, QUEUE_LENGTH) < VIRTIO_QUEUE_SIZE { return false }
-    set16(setup, QUEUE_LENGTH, VIRTIO_QUEUE_SIZE)
+    set16(setup, QUEUE_LENGTH, smaller(get16(setup, QUEUE_LENGTH), length))
     let size = get16(setup, QUEUE_LENGTH)
     let bell = registers_or_none(device.notify, get16(setup, QUEUE_BELL) * device.bell_size, 2, 2)
     if bell.size == 0 || !make_virtio_queue(queue, number, size, bell) { return false }
@@ -137,7 +137,7 @@ fn start_virtio_queue(device: Virtio, number: u64, queue: Memory) -> bool needs 
 /// Sets aside memory for a queue. The table takes 16 bytes for each entry, and the lists 2 and 8, with
 /// a little more for counts. Old devices want the last list at the start of a page.
 fn make_virtio_queue(queue: Memory, number: u64, size: u64, bell: Memory) -> bool needs { Cpu, Place } {
-    if size < VIRTIO_QUEUE_SIZE || size > LARGEST_QUEUE { return false }
+    if size < SMALLEST_QUEUE || size > LARGEST_QUEUE { return false }
     let asked = size * PIECE_SIZE
     let done = (asked + size * 2 + 6 + PAGE_SIZE - 1) / PAGE_SIZE * PAGE_SIZE
     let memory = shared_memory(done + size * 8 + 6)

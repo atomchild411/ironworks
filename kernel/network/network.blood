@@ -37,8 +37,11 @@ extern service NetworkThread {
 @export("blood_network")
 pub fn blood_network(_unused: u64) needs { Cpu, Place } {
     let card = start_network_card()
+    if card == 0 { return }
     let inboxes = shared_memory(INBOX_COUNT * INBOX_SIZE)
-    if card == 0 || inboxes.size == 0 { return }
+    let connections = shared_memory(MOST_CONNECTIONS * C_SIZE)
+    if inboxes.size == 0 || connections.size == 0 { return }
+    set_machine(CONNECTIONS, connections.start)
     Cpu.store64(card + NET_INBOXES, inboxes.start)
     set_machine(NETWORK, card)
     let lease = new_lease()

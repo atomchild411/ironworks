@@ -42,6 +42,8 @@ const CORE_LIST: u64 = 240 // the firmware's table that lists the CPU's cores, o
 const CORE_COUNT: u64 = 248 // how many are running
 
 const PICTURE_SET: u64 = 256 // which pictures on the graphics card the screen uses: see resolution.blood
+const RANDOM: u64 = 264 // the record in random.blood; 0 until we have random numbers
+const CONNECTIONS: u64 = 272 // the list in kernel/programs/connections.blood, once there's a network
 
 const ACPI_CORE: u64 = 11 // an entry about a core
 

@@ -1,0 +1,133 @@
+/// Random numbers that nobody can foresee, such as for the keys of secure connections.
+///
+/// Parallels gives us no device for this, and Apple's CPUs have no instruction for it. So we do a little work many times, and
+/// count the steps it takes the CPU. That depends on what the caches, the other cores and the rest of the machine happen to be
+/// doing. If the CPU doesn't count its steps, we count how much work fits in a few ticks of the clock instead.
+///
+/// We rely on 1/8 bit of surprise each time. In Parallels on an M4 Pro with nothing else going on, the strictest of five
+/// estimates gave 0.49 for the first way and 0.15 for the second. We need 256 bits in all and do it 65,536 times.
+///
+/// SHA-256 boils all that down to one secret. Each request gets a key made from the secret, and the secret is replaced
+/// at the same moment, so what was handed out before can't be worked out from what's in memory later.
+///
+/// If the counts look too regular, it starts over. If they still do after a few tries, there are no random numbers, and whoever
+/// asks is told so. That's better than weak ones.
+namespace ironworks
+
+// The record. The lock protects the rest.
+const RANDOM_LOCK: u64 = 0
+const RANDOM_SECRET: u64 = 8 // 32 bytes
+const RANDOM_IS_READY: u64 = 40
+const RANDOM_RECORD: u64 = 64
+
+const TIMINGS: u64 = 65536
+const TIMINGS_AT_ONCE: u64 = 512 // for SHA-256, and for the check below
+const TICKS: u64 = 6 // of the clock, for each
+const TRIES: u64 = 8
+const WALK_SIZE: u64 = 0x100000 // memory to walk through, more than the nearest cache holds
+
+// The standard for this (NIST SP 800-90B) has two checks. If each time is worth 1/8 bit, which is all we count on, these
+// would fail by chance less than once in a billion starts.
+const MOST_ALIKE_IN_A_ROW: u64 = 241
+const MOST_ALIKE_AT_ONCE: u64 = 506 // of TIMINGS_AT_ONCE
+
+/// Gathers the secret. Runs once, before the other cores need it.
+fn start_random() needs { Cpu, Place } {
+    let record = take_memory(RANDOM_RECORD)
+    let walk = take_memory(WALK_SIZE)
+    if record.size == 0 || walk.size == 0 { return }
+    clear(record)
+    clear(walk)
+
+    let hash = std.crypto.Sha256.new()
+    let good = false
+    for try_number: u64 in 0..TRIES { if !good { good = time_work(mut hash, walk) } }
+    let secret = hash.finish()
+    for i: u64 in 0..32 { set8(record, RANDOM_SECRET + i, secret[i].to_u64()) }
+    set64(record, RANDOM_IS_READY, if good { 1 } else { 0 })
+    clear(walk)
+    return_memory(walk)
+    set_machine(RANDOM, record.start)
+}
+
+/// Times the work TIMINGS times and adds what it found to `hash`. Returns whether it varied enough to count on.
+fn time_work(mut hash: std.crypto.Sha256, walk: Memory) -> bool needs { Cpu } {
+    let good = true
+    let at: u64 = Cpu.clock() % WALK_SIZE
+    let before: u64 = 0
+    let in_a_row: u64 = 0
+    for round: u64 in 0..TIMINGS / TIMINGS_AT_ONCE {
+        let counts: [u8; 512] = [0u8; 512]
+        for i: u64 in 0..TIMINGS_AT_ONCE {
+            let count = time_once(walk, mut at) & 0xff
+            counts[i] = count.to_u8()
+            if count == before { in_a_row += 1 } else { in_a_row = 1 }
+            if in_a_row >= MOST_ALIKE_IN_A_ROW { good = false }
+            before = count
+        }
+        let alike: u64 = 0
+        for c in counts { if c == counts[0] { alike += 1 } }
+        if alike >= MOST_ALIKE_AT_ONCE { good = false }
+        hash.update(counts)
+    }
+    good
+}
+
+/// How many of its own steps the CPU takes for some work. If it doesn't count those, how much work fits in a few ticks of the clock.
+fn time_once(walk: Memory, mut at: u64) -> u64 needs { Cpu } {
+    let start = Cpu.cycles()
+    if start != 0 {
+        for step: u64 in 0..64 { walk_on(walk, mut at) }
+        return (Cpu.cycles() & 0xff) + 256 - (start & 0xff) // this way it's fine if the count has started again
+    }
+    let tick = Cpu.clock()
+    while Cpu.clock() == tick {} // so that we always start just after one
+    tick = Cpu.clock()
+    let work: u64 = 0
+    while Cpu.clock() - tick < TICKS { walk_on(walk, mut at); work += 1 }
+    work
+}
+
+fn walk_on(walk: Memory, mut at: u64) needs { Cpu } {
+    at = (at * 1103515245 + 12345 + get8(walk, at)) % WALK_SIZE
+    set8(walk, at, at & 0xff)
+}
+
+/// Fills `to` with random bytes. Returns false if we have none.
+fn fill_random(to: Memory) -> bool needs { Cpu, Place } {
+    let record = Memory { start: machine(RANDOM), size: if machine(RANDOM) == 0 { 0 } else { RANDOM_RECORD } }
+    if record.size == 0 || get64(record, RANDOM_IS_READY) == 0 { return false }
+    let input: [u8; 48] = [0u8; 48]
+    let saved = Cpu.lock(record.start)
+    for i: u64 in 0..32 { input[i] = get8(record, RANDOM_SECRET + i).to_u8() }
+    let now = Cpu.clock() // when people ask is a bit of a surprise too
+    for i: u64 in 0..8 { input[32 + i] = (now >> (i * 8) & 0xff).to_u8() }
+    input[40] = 1u8
+    let key = std.crypto.sha256(input)
+    input[40] = 2u8
+    let next = std.crypto.sha256(input)
+    for i: u64 in 0..32 { set8(record, RANDOM_SECRET + i, next[i].to_u64()) }
+    Cpu.unlock(record.start, saved)
+
+    for i: u64 in 0..32 { input[i] = key[i] }
+    input[40] = 3u8
+    let done: u64 = 0
+    while done < to.size {
+        for i: u64 in 0..8 { input[32 + i] = (done >> (i * 8) & 0xff).to_u8() }
+        let block = std.crypto.sha256(input)
+        for i: u64 in 0..smaller(32, to.size - done) { set8(to, done + i, block[i].to_u64()) }
+        done += 32
+    }
+    true
+}
+
+/// One number of up to 8 bytes, or 0 if we have none.
+fn random_number(bytes: u64) -> u64 needs { Cpu, Place } {
+    let memory = take_memory(8)
+    if memory.size == 0 { return 0 }
+    clear(memory)
+    let _ = fill_random(part_of(memory, 0, bytes))
+    let n = get64(memory, 0)
+    return_memory(memory)
+    n
+}

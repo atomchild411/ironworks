@@ -1,13 +1,13 @@
 /// What a program can ask Ironworks for. kernel/programs/calls.blood answers these.
 ///
 /// A program is handed four things: the terminal it was started from, the folder you were in, and where the words after
-/// its name are in memory, with their size. The first two are handles. There's a third, THE_PROGRAMS, for running what's
-/// in /bin. It can use nothing else, except what it opens through those folders.
+/// its name are in memory, with their size. The first two are handles. There are two more: THE_PROGRAMS, for running
+/// what's in /bin, and THE_NETWORK. It can use nothing else, except what it opens through those.
 ///
 /// Programs are ordinary Blood, with lists, maps and tasks. Each is an `@export` function: copy hello.blood.
 namespace programs
 
-extern service System {
+shareable extern service System {
     fn call(number: u64, a: u64, b: u64, c: u64, d: u64) -> u64 = "system_call"
     /// What this thread's last call gave back, apart from what went wrong.
     fn result() -> u64 = "system_result"
@@ -53,6 +53,10 @@ const CALL_CLEAR_MEMORY: u64 = 18
 const CALL_START_PROGRAM: u64 = 19
 const CALL_WAIT_FOR_PROGRAM: u64 = 20
 const CALL_STOP_PROGRAM: u64 = 21
+const CALL_RANDOM: u64 = 26
+const CALL_CONNECT: u64 = 27
+const CALL_WAIT_FOR_CONNECTION: u64 = 28
+const CALL_LOOK_UP: u64 = 29
 const ASK_CLOCK: u64 = 0
 const ASK_TIME: u64 = 1
 const ASK_CORES: u64 = 2
@@ -64,6 +68,7 @@ const LONGEST_COPY: u64 = 65536 // for one read or write
 const THE_TERMINAL: u64 = 1 // the first handle a program gets
 const THE_FOLDER: u64 = 2
 const THE_PROGRAMS: u64 = 3 // /bin, unless whoever started this one didn't give it that
+const THE_NETWORK: u64 = 4 // the same
 
 const MAY_READ: u64 = 1
 const MAY_WRITE: u64 = 2
@@ -78,6 +83,10 @@ const NOT_FOUND: u64 = 7
 const BAD_NAME: u64 = 8
 const TOO_MANY: u64 = 10
 const NOT_A_PROGRAM: u64 = 13
+const NO_NETWORK: u64 = 17
+const NO_REPLY: u64 = 18
+const REFUSED: u64 = 19
+const CUT_OFF: u64 = 20
 
 // ---- For programs ----
 
@@ -102,7 +111,7 @@ fn print(terminal: u64, text: str) needs { System } {
 }
 fn print_bytes(terminal: u64, data: Vec<u8>) needs { System } { let _ = write_bytes(terminal, data, 0) }
 
-/// Writes all of `data` to a terminal, or to a file from `at` on. Returns what went wrong, or 0.
+/// Writes all of `data` to a terminal or a connection, or to a file from `at` on. Returns what went wrong, or 0.
 fn write_bytes(handle: u64, data: Vec<u8>, at: u64) -> u64 needs { System } {
     let memory = memory_with(data)
     let done: u64 = 0
@@ -110,7 +119,7 @@ fn write_bytes(handle: u64, data: Vec<u8>, at: u64) -> u64 needs { System } {
     while done < data.len() && problem == 0 {
         let count = if data.len() - done > LONGEST_COPY { LONGEST_COPY } else { data.len() - done }
         problem = System.call(CALL_WRITE, handle, memory + done, count, at + done)
-        done += count
+        if problem == 0 { done += System.result() } // a connection may only have room for some
     }
     release(memory)
     problem
@@ -132,7 +141,8 @@ fn open_in(folder: u64, name: Vec<u8>, how: u64) -> Reply needs { System } {
 /// Lets go of a handle. If that was the last one for a file that changed, this saves it. Returns what went wrong, or 0.
 fn close_handle(handle: u64) -> u64 needs { System } { System.call(CALL_CLOSE, handle, 0, 0, 0) }
 
-/// Reads up to `most` bytes: from a file, from `at` on, or one key from a terminal. None at the end.
+/// Reads up to `most` bytes: from a file, from `at` on, or what has arrived over a connection, or one key from a terminal. None
+/// at the end.
 fn read_bytes(handle: u64, at: u64, most: u64) -> Bytes needs { System } {
     let size = if most > LONGEST_COPY { LONGEST_COPY } else { most }
     let memory = allocate(size + 1, HEADER, false)
@@ -185,6 +195,45 @@ fn print_problem(terminal: u64, name: Vec<u8>, problem: u64) needs { System } {
     print(terminal, if problem == NOT_FOUND { ": there's nothing with that name.\n" } else if problem == BAD_NAME { ": this program can only use what's in the folder you're in.\n" } else if problem == WRONG_KIND { ": that's a folder.\n" } else if problem == NOT_ALLOWED { ": this program isn't allowed to do that.\n" } else if problem == TOO_BIG { ": there isn't enough memory for a file that big.\n" } else if problem == NOT_A_PROGRAM { ": that isn't a program for Ironworks.\n" } else if problem == TOO_MANY { ": there are too many programs or threads already.\n" } else { ": that didn't work.\n" })
 }
 
+// ---- The network ----
+
+/// Connects to another computer, by its name or internet address. The result is a handle for `read_bytes` and `write_bytes`,
+/// and closing it hangs up. This doesn't wait: if it can't connect, the first read or write says so.
+fn connect_to(name: Vec<u8>, port: u64) -> Reply needs { System } {
+    let memory = memory_with(name)
+    let problem = System.call(CALL_CONNECT, THE_NETWORK, memory, name.len(), port)
+    let result = System.result()
+    release(memory)
+    Reply { problem: problem, result: result }
+}
+
+/// Says why the network didn't work.
+fn network_problem_text(problem: u64) -> str {
+    if problem == NO_NETWORK { return "there's no network, or Ironworks has no address on it yet" }
+    if problem == NOT_FOUND { return "there's no computer with that name" }
+    if problem == BAD_NAME { return "that can't be a computer's name, or that port can't exist" }
+    if problem == NO_REPLY { return "it doesn't answer" }
+    if problem == REFUSED { return "nothing there accepts connections on that port" }
+    if problem == CUT_OFF { return "the connection was cut off" }
+    if problem == TOO_MANY { return "there are too many connections already" }
+    "that didn't work"
+}
+
+/// Random bytes, good enough for keys. None if this machine can't make any.
+fn random_bytes(count: u64) -> Option<Vec<u8>> needs { System } {
+    let memory = allocate(count + 1, HEADER, false)
+    let good = memory != 0
+    let done: u64 = 0
+    while good && done < count {
+        let part = if count - done > LONGEST_COPY { LONGEST_COPY } else { count - done }
+        good = System.call(CALL_RANDOM, memory + done, part, 0, 0) == 0
+        done += part
+    }
+    let data = if good { bytes_at(memory, count) } else { [] }
+    release(memory)
+    if good { .Some(data) } else { .None }
+}
+
 // ---- Starting programs ----
 
 /// A handle to give to a program you start, and what it may do with that: MAY_READ, MAY_WRITE or both.
@@ -192,7 +241,7 @@ struct Gift { handle: u64, allows: u64 }
 
 /// What this program was handed, for one that it starts.
 fn all_i_got() -> Vec<Gift> {
-    [Gift { handle: THE_TERMINAL, allows: MAY_READ | MAY_WRITE }, Gift { handle: THE_FOLDER, allows: MAY_READ | MAY_WRITE }, Gift { handle: THE_PROGRAMS, allows: MAY_READ }]
+    [Gift { handle: THE_TERMINAL, allows: MAY_READ | MAY_WRITE }, Gift { handle: THE_FOLDER, allows: MAY_READ | MAY_WRITE }, Gift { handle: THE_PROGRAMS, allows: MAY_READ }, Gift { handle: THE_NETWORK, allows: MAY_READ | MAY_WRITE }]
 }
 
 /// Starts the program in an open file. It finds the gifts under the handles 1, 2 and so on, and can use nothing else. The

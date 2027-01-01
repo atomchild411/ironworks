@@ -1,0 +1,313 @@
+/// The network, for programs. A program that was handed the network can connect to other computers by name. It gets a
+/// handle for each connection, and reads and writes that like a file, but without places in it.
+///
+/// Each connection has a kernel thread of its own. So packets are confirmed on time even while the program is busy with
+/// something else, and everything in tcp.blood works as it does for the kernel's own commands. What arrives and what's to
+/// be sent wait in two rings in the connection's record, whose lock protects them.
+///
+/// When the program lets go of the connection, the thread sends what's left, hangs up, and ends by itself. That takes a
+/// moment, so the record is only used again after that. If the program was stopped, the connection is cut off at once.
+namespace ironworks
+
+const MOST_CONNECTIONS: u64 = 24 // on the whole machine. There are INBOX_COUNT inboxes, and some are for other things
+const RING_SIZE: u64 = 0x20000
+const LONGEST_HOST: u64 = 253
+
+const C_LOCK: u64 = 0
+const C_STATE: u64 = 64 // one of these:
+const C_UNUSED: u64 = 0
+const C_STARTING: u64 = 1
+const C_OPEN: u64 = 2
+const C_OVER: u64 = 3 // the thread has nothing left to do
+const C_TROUBLE: u64 = 72 // an answer's problem, or 0
+const C_THREAD: u64 = 80
+const C_PROGRAM: u64 = 88
+const C_LET_GO: u64 = 96 // the program is done with it: 1 to send what's left, 2 to cut it off
+const C_CUT: u64 = 104 // 1 makes the thread stop waiting for the other side
+const C_HAS_ENDED: u64 = 112 // they've sent everything, and it's all in the ring
+const C_ADDED_IN: u64 = 120 // bytes so far. Where they are in the ring is this modulo its size
+const C_TAKEN_IN: u64 = 128
+const C_ADDED_OUT: u64 = 136
+const C_TAKEN_OUT: u64 = 144
+const C_CHANGED: u64 = 152 // threads that wait for the connection wait for this address
+const C_PORT: u64 = 160
+const C_RINGS: u64 = 168
+const C_HOST_SIZE: u64 = 176
+const C_HOST: u64 = 256
+const C_SIZE: u64 = 512
+
+// What a program can wait for, and what the answer says.
+const CAN_READ: u64 = 1 // or they've sent everything
+const CAN_WRITE: u64 = 2
+const IS_OVER: u64 = 4 // it failed, or was cut off. Reading or writing says why
+
+fn connection_at(i: u64) -> Memory needs { Cpu, Place } { part_of(Memory { start: machine(CONNECTIONS), size: MOST_CONNECTIONS * C_SIZE }, i * C_SIZE, C_SIZE) }
+fn connection_of(thing: Memory) -> Memory needs { Cpu } { Memory { start: get64(thing, THING_DATA), size: C_SIZE } }
+fn ring_in(c: Memory) -> Memory needs { Cpu } { Memory { start: get64(c, C_RINGS), size: RING_SIZE } }
+fn ring_out(c: Memory) -> Memory needs { Cpu } { Memory { start: get64(c, C_RINGS) + RING_SIZE, size: RING_SIZE } }
+
+/// Copies to or from a ring, where `at` counts from the very first byte.
+fn copy_to_ring(ring: Memory, at: u64, from: Memory) needs { Cpu } {
+    let first = smaller(from.size, RING_SIZE - at % RING_SIZE)
+    copy_into(ring, at % RING_SIZE, part_of(from, 0, first))
+    if first < from.size { copy_into(ring, 0, part_of(from, first, from.size - first)) }
+}
+fn copy_from_ring(ring: Memory, at: u64, to: Memory) needs { Cpu } {
+    let first = smaller(to.size, RING_SIZE - at % RING_SIZE)
+    copy_into(to, 0, part_of(ring, at % RING_SIZE, first))
+    if first < to.size { copy_into(to, first, part_of(ring, 0, to.size - first)) }
+}
+
+/// Starts connecting, and returns a handle at once. Needs the files turn.
+fn connect_for_program(program: u64, name: Memory, port: u64) -> Answer needs { Cpu, Place, VisitThread } {
+    if name.size > LONGEST_HOST || port == 0 || port > 65535 { return refuse(ANSWER_BAD_NAME) }
+    if machine(NETWORK) == 0 || our_address(machine(NETWORK)) == 0 { return refuse(ANSWER_NO_NETWORK) }
+    if handle_count(program) >= MOST_HANDLES { return refuse(ANSWER_TOO_MANY) }
+    if !has_memory_for(RING_SIZE * 4) { return refuse(ANSWER_TOO_BIG) }
+    if !has_room_for_thread() { return refuse(ANSWER_TOO_MANY) }
+    let c = take_connection()
+    if c.size == 0 { return refuse(ANSWER_TOO_MANY) }
+
+    let rings = take_memory(RING_SIZE * 2)
+    if rings.size == 0 { set64(c, C_STATE, C_UNUSED); return refuse(ANSWER_TOO_BIG) }
+    set64(c, C_RINGS, rings.start)
+    set64(c, C_PROGRAM, program)
+    set64(c, C_PORT, port)
+    set64(c, C_HOST_SIZE, name.size)
+    copy_into(c, C_HOST, name)
+    let handle = hand_to(program, A_CONNECTION, [], Memory { start: c.start, size: 0 }, false, MAY_READ | MAY_WRITE)
+    let thread = start_thread(VisitThread.connection(), c.start)
+    set64(c, C_THREAD, thread)
+    if thread == 0 { // it's the handle that stays, and says so
+        set64(c, C_TROUBLE, ANSWER_FAILED)
+        set64(c, C_STATE, C_OVER)
+    }
+    fine(handle)
+}
+
+/// A record nobody uses, or nothing. Those that are over, and that no program has any more, are cleaned up here.
+fn take_connection() -> Memory needs { Cpu, Place } {
+    if machine(CONNECTIONS) == 0 { return no_memory() }
+    for i: u64 in 0..MOST_CONNECTIONS {
+        let c = connection_at(i)
+        let saved = Cpu.lock(c.start)
+        let state = get64(c, C_STATE)
+        let is_free = state == C_UNUSED || state == C_OVER && get64(c, C_LET_GO) != 0
+        if is_free { set64(c, C_STATE, C_STARTING) }
+        Cpu.unlock(c.start, saved)
+        if !is_free { continue }
+        if state == C_OVER { wait_for_thread(get64(c, C_THREAD)); release(get64(c, C_RINGS)) }
+        clear(part_of(c, C_TROUBLE, C_SIZE - C_TROUBLE))
+        return c
+    }
+    no_memory()
+}
+
+/// The program lets go of it.
+fn let_go_of_connection(c: Memory) needs { Cpu, Place } {
+    let program = get64(c, C_PROGRAM)
+    let was_stopped = Cpu.load64(program + P_ENDING) == 1 && Cpu.load64(program + P_PROBLEM) != ENDED && Cpu.load64(program + P_PROBLEM) != COULD_NOT_SAVE
+    let saved = Cpu.lock(c.start)
+    set64(c, C_LET_GO, if was_stopped { 2 } else { 1 })
+    if was_stopped || get64(c, C_STATE) == C_STARTING { set64(c, C_CUT, 1) }
+    Cpu.unlock(c.start, saved)
+}
+
+fn say_connection_changed(c: Memory) needs { Cpu, Place } { let _ = wake_in_program(get64(c, C_PROGRAM), c.start + C_CHANGED, MOST_VISITS) }
+
+// ---- What programs ask ----
+//
+// The caller counts as a user of the connection's handle, so it stays, but other threads can go on with their own.
+
+/// Which of CAN_READ, CAN_WRITE and IS_OVER are so now.
+fn state_of_connection(c: Memory) -> u64 needs { Cpu } {
+    let saved = Cpu.lock(c.start)
+    let state = get64(c, C_STATE)
+    let waiting = get64(c, C_ADDED_IN) - get64(c, C_TAKEN_IN)
+    let room = RING_SIZE - (get64(c, C_ADDED_OUT) - get64(c, C_TAKEN_OUT))
+    let is_over = state == C_OVER || get64(c, C_TROUBLE) != 0
+    let can = (if waiting > 0 || get64(c, C_HAS_ENDED) == 1 { CAN_READ } else { 0 }) | (if state == C_OPEN && room > 0 && !is_over { CAN_WRITE } else { 0 })
+    Cpu.unlock(c.start, saved)
+    can | (if is_over { IS_OVER } else { 0 })
+}
+
+/// Waits until one of these is so. The result is which. With 0 nanoseconds it only looks.
+fn wait_for_connection(c: Memory, wanted: u64, nanoseconds: u64) -> Answer needs { Cpu, Place } {
+    let thread = Cpu.this_thread()
+    let until = clock_after(nanoseconds)
+    let state: u64 = 0
+    while true {
+        note_wait(thread, c.start + C_CHANGED) // say that we're waiting before looking, as in wait_in_program
+        state = state_of_connection(c)
+        if state & (wanted | IS_OVER) != 0 || is_program_ending(thread) || Cpu.clock() >= until { break }
+        Cpu.request(REQUEST_WAIT_FOR_WAKE, until)
+    }
+    note_wait(thread, 0)
+    if state & (wanted | IS_OVER) != 0 { fine(state) } else { refuse(ANSWER_TIME_UP) }
+}
+
+/// Waits until something has arrived, and gives as much of it as fits. 0 bytes means that they've sent everything.
+fn read_from_connection(program: u64, c: Memory, address: u64, size: u64) -> Answer needs { Cpu, Place } {
+    if size > LONGEST_COPY { return refuse(ANSWER_TOO_BIG) }
+    if !can_use(program, address, size, true) { return refuse(ANSWER_BAD_MEMORY) }
+    if size == 0 { return fine(0) }
+    let _ = wait_for_connection(c, CAN_READ, FOREVER)
+    let room = take_memory(size)
+    if room.size == 0 { return refuse(ANSWER_FAILED) }
+    let saved = Cpu.lock(c.start)
+    let taken = get64(c, C_TAKEN_IN)
+    let count = smaller(size, get64(c, C_ADDED_IN) - taken)
+    if count > 0 {
+        copy_from_ring(ring_in(c), taken, part_of(room, 0, count))
+        set64(c, C_TAKEN_IN, taken + count)
+    }
+    let trouble = get64(c, C_TROUBLE)
+    let has_ended = get64(c, C_HAS_ENDED) == 1
+    Cpu.unlock(c.start, saved)
+    let good = count == 0 || copy_to_program(program, address, part_of(room, 0, count))
+    return_memory(room)
+    if !good { return refuse(ANSWER_BAD_MEMORY) }
+    if count == 0 && !has_ended { return refuse(if trouble == 0 { ANSWER_CUT_OFF } else { trouble }) }
+    fine(count)
+}
+
+/// Waits until there's room, and takes as much as fits. The result is how much that was.
+fn write_to_connection(program: u64, c: Memory, address: u64, size: u64) -> Answer needs { Cpu, Place } {
+    if size > LONGEST_COPY { return refuse(ANSWER_TOO_BIG) }
+    if size == 0 { return fine(0) }
+    let data = take_memory(size)
+    if data.size == 0 { return refuse(ANSWER_FAILED) }
+    if !copy_from_program(program, address, data) { return_memory(data); return refuse(ANSWER_BAD_MEMORY) }
+    let _ = wait_for_connection(c, CAN_WRITE, FOREVER)
+    let saved = Cpu.lock(c.start)
+    let trouble = get64(c, C_TROUBLE)
+    let added = get64(c, C_ADDED_OUT)
+    let count = if trouble == 0 && get64(c, C_STATE) == C_OPEN { smaller(size, RING_SIZE - (added - get64(c, C_TAKEN_OUT))) } else { 0 }
+    if count > 0 {
+        copy_to_ring(ring_out(c), added, part_of(data, 0, count))
+        set64(c, C_ADDED_OUT, added + count)
+    }
+    Cpu.unlock(c.start, saved)
+    return_memory(data)
+    if count == 0 { refuse(if trouble == 0 { ANSWER_CUT_OFF } else { trouble }) } else { fine(count) }
+}
+
+/// Finds the address of a name. The result is the address as one number.
+fn look_up_for_program(name: Memory) -> Answer needs { Cpu, Place } {
+    let card = machine(NETWORK)
+    if card == 0 || our_address(card) == 0 { return refuse(ANSWER_NO_NETWORK) }
+    if name.size > LONGEST_HOST { return refuse(ANSWER_BAD_NAME) }
+    let found = find_address(card, name)
+    if found.problem == ANSWER_FINE { fine(found.result) } else { found }
+}
+
+/// Reads an address such as 10.0.0.1, or asks the name server.
+fn find_address(card: u64, name: Memory) -> Answer needs { Cpu, Place } {
+    let text: Vec<u64> = []
+    for i: u64 in 0..name.size { text.push(get8(name, i)) }
+    let address = read_address(text, 0)
+    if address == 0 {
+        match look_up(card, text) {
+            Lookup.Address(a) => { address = a }
+            Lookup.NoSuchName => { return refuse(ANSWER_NOT_FOUND) }
+            Lookup.NoAnswer => { return refuse(ANSWER_NO_REPLY) }
+            Lookup.NotAName => { return refuse(ANSWER_BAD_NAME) }
+        }
+    }
+    if is_usable(address) { fine(address) } else { refuse(ANSWER_NOT_FOUND) }
+}
+
+// ---- The connection's thread ----
+
+@export("blood_keep_connection")
+pub fn blood_keep_connection(start: u64) needs { Cpu, Place } {
+    let c = Memory { start: start, size: C_SIZE }
+    set_owner(OWNER_CONNECTIONS + (start - machine(CONNECTIONS)) / C_SIZE)
+    let card = machine(NETWORK)
+    close_our_inboxes(card) // in case the last one with this record crashed
+    end_turn(card + NET_ASKING)
+    set64(c, C_TROUBLE, keep_connection(c, card))
+    let saved = Cpu.lock(c.start)
+    set64(c, C_STATE, C_OVER)
+    Cpu.unlock(c.start, saved)
+    say_connection_changed(c)
+}
+
+/// Does everything from connecting to hanging up. Returns an answer's problem.
+fn keep_connection(c: Memory, card: u64) -> u64 needs { Cpu, Place } {
+    let found = find_address(card, part_of(c, C_HOST, get64(c, C_HOST_SIZE)))
+    if found.problem != ANSWER_FINE { return found.problem }
+    if get64(c, C_CUT) == 1 { return ANSWER_CUT_OFF }
+    let t = connect(card, found.result, get64(c, C_PORT), c.start + C_CUT)
+    if t.trouble is Trouble.None {
+        let saved = Cpu.lock(c.start)
+        set64(c, C_STATE, C_OPEN)
+        Cpu.unlock(c.start, saved)
+        say_connection_changed(c)
+    }
+    while t.trouble is Trouble.None {
+        let did_something = pass_on_arrived(c, mut t)
+        let let_go = get64(c, C_LET_GO)
+        let out = take_to_send(c)
+        if out.len() > 0 {
+            let _ = send_data(mut t, out)
+            say_connection_changed(c) // there's room again
+            continue
+        }
+        if let_go != 0 { break }
+        if !did_something { listen(mut t) }
+    }
+    let trouble = trouble_as_answer(t.trouble)
+    let _ = pass_on_arrived(c, mut t) // what came before the trouble
+    hang_up(mut t)
+    trouble
+}
+
+fn trouble_as_answer(t: Trouble) -> u64 {
+    match t {
+        Trouble.None => ANSWER_FINE,
+        Trouble.NoAnswer => ANSWER_NO_REPLY,
+        Trouble.Refused => ANSWER_REFUSED,
+        Trouble.CutOff => ANSWER_CUT_OFF,
+        Trouble.Stopped => ANSWER_CUT_OFF,
+    }
+}
+
+/// Moves what has arrived to the ring, as far as it fits. Returns whether there was anything.
+fn pass_on_arrived(c: Memory, mut t: Connection) -> bool needs { Cpu, Place } {
+    let size = t.data.len()
+    let ended = t.has_ended && get64(c, C_HAS_ENDED) == 0
+    if size == 0 && !ended { return false }
+    let saved = Cpu.lock(c.start)
+    let added = get64(c, C_ADDED_IN)
+    let count = smaller(size, RING_SIZE - (added - get64(c, C_TAKEN_IN)))
+    let ring = ring_in(c)
+    for i: u64 in 0..count { set8(ring, (added + i) % RING_SIZE, t.data[i].to_u64()) }
+    set64(c, C_ADDED_IN, added + count)
+    if ended && count == size { set64(c, C_HAS_ENDED, 1) }
+    Cpu.unlock(c.start, saved)
+    if count == 0 && !(ended && size == 0) { return false }
+
+    let rest: Vec<u8> = []
+    for i: u64 in count..size { rest.push(t.data[i]) }
+    t.data = rest
+    if size > RECEIVE_WINDOW / 2 { t.owes_answer = true } // we'd told them there was little room
+    say_connection_changed(c)
+    true
+}
+
+/// Takes what the program wants to send from the ring, but not too much at once.
+fn take_to_send(c: Memory) -> Vec<u8> needs { Cpu } {
+    let data: Vec<u8> = []
+    let saved = Cpu.lock(c.start)
+    let taken = get64(c, C_TAKEN_OUT)
+    let count = smaller(get64(c, C_ADDED_OUT) - taken, 0x8000)
+    Cpu.unlock(c.start, saved)
+    // The program only ever adds after this, and only we take.
+    let ring = ring_out(c)
+    for i: u64 in 0..count { data.push(get8(ring, (taken + i) % RING_SIZE).to_u8()) }
+    let again = Cpu.lock(c.start)
+    set64(c, C_TAKEN_OUT, taken + count)
+    Cpu.unlock(c.start, again)
+    data
+}

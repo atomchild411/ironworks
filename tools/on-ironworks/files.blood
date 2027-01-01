@@ -763,17 +763,17 @@ fn fill_in_jobs(text: u64) needs { System } {
 }
 extern service Variables { fn list() -> u64 = "system_variables" }
 
-/// Numbers that are different each time. They come from the clock, so they're no good for keeping secrets.
+/// Random numbers, good enough for keys.
 @c_fn("program_getentropy", signal_safe: true)
-pub fn getentropy(address: u64, size: u64) -> i64 needs { System } {
-    let _ = System.call(CALL_ASK_MACHINE, ASK_CLOCK, 0, 0, 0)
-    let n = System.result() ^ address
-    for i: u64 in 0..size {
-        n = n.wrapping_add(0x9e3779b97f4a7c15)
-        let m = (n ^ (n >> 30)).wrapping_mul(0xbf58476d1ce4e5b9)
-        System.store8(address + i, (m ^ (m >> 27)) >> 16 & 255)
+pub fn getentropy(address: u64, size: u64) -> i64 needs { System } { if fill_with_random(address, size) { 0 } else { fail_with(DISK_ERROR) } }
+fn fill_with_random(address: u64, size: u64) -> bool needs { System } {
+    let done: u64 = 0
+    while done < size {
+        let part = if size - done > LONGEST_COPY { LONGEST_COPY } else { size - done }
+        if System.call(CALL_RANDOM, address + done, part, 0, 0) != 0 { return false }
+        done += part
     }
-    0
+    true
 }
 
 @c_fn("program_getrusage", signal_safe: true)
@@ -784,12 +784,14 @@ pub fn get_key(key: u32) -> u64 needs { System } { if key.to_u64() >= MOST_KEYS 
 
 const LINUX_LIST: u64 = 61
 const LINUX_RENAME: u64 = 276
+const LINUX_RANDOM: u64 = 278
 
 /// Linux calls that Blood makes by number.
 @c_fn("program_linux_call_too", signal_safe: true)
 pub fn linux_call_too(number: u64, a: u64, b: u64, c: u64, d: u64, e: u64) -> i64 needs { System, FileTable } {
     if number == LINUX_LIST { return list_entries((a & 0x7fffffff).to_i32(), b, c) }
     if number == LINUX_RENAME { return if e > 1 { fail_with(WRONG_VALUE) } else { move_from(folder_number(a), b, folder_number(c), d, e == 1) } }
+    if number == LINUX_RANDOM { return if fill_with_random(a, b) { b.to_i64() } else { fail_with(DISK_ERROR) } }
     linux_call(number, a, b, c, d)
 }
 fn folder_number(n: u64) -> i32 { if n & 0x80000000 != 0 { FROM_HERE } else { (n & 0x7fffffff).to_i32() } }

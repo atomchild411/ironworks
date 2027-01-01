@@ -5,14 +5,15 @@
 /// somewhere unusual and go back to 0 after 32 bits, so never compare them directly: see is_after.
 ///
 /// Everything here runs in the thread that uses the connection. We can only start connections, not
-/// accept them, and send one packet at a time, which is plenty for asking questions.
+/// accept them.
 namespace ironworks
 
 const PROTOCOL_TCP: u64 = 6
 const TCP_HEADER: u64 = 20
 const LARGEST_SEGMENT: u64 = 1460 // what fits in a frame after the headers
-const RECEIVE_WINDOW: u64 = 12 * LARGEST_SEGMENT // how much may be on its way to us. The card has 16 buffers.
-const MOST_HELD: u64 = 16
+const RECEIVE_WINDOW: u64 = 44 * LARGEST_SEGMENT // how much may be on its way to us. It has to fit in 16 bits. The card has 64 buffers.
+const MOST_ON_THE_WAY: u64 = 8 // packets we send before the first is confirmed
+const MOST_HELD: u64 = 44
 
 // Flags.
 const TCP_END: u64 = 1
@@ -36,6 +37,7 @@ struct Connection {
     inbox: u64,
     is_open: bool,
     trouble: Trouble,
+    stop_at: u64, // where there'll be a 1 if we should stop, or 0 if any key means that
     sent: u64, // the number of the next byte we'll send
     confirmed: u64, // the next byte they want from us
     room: u64, // how much they can take
@@ -58,12 +60,12 @@ fn is_after(a: u64, b: u64) -> bool {
 }
 
 /// Starts a connection. Look at `trouble` to see whether it worked, and call hang_up either way.
-fn connect(card: u64, to: u64, to_port: u64) -> Connection needs { Cpu, Place } {
+fn connect(card: u64, to: u64, to_port: u64, stop_at: u64) -> Connection needs { Cpu, Place } {
     let first = unusual_number(card)
     let c = Connection {
         card: card, to_card: find_card(card, to), to: to, own: Cpu.load64(card + NET_ADDRESS),
         port: unusual_port(card), to_port: to_port, inbox: 0,
-        is_open: false, trouble: Trouble.None,
+        is_open: false, trouble: Trouble.None, stop_at: stop_at,
         sent: first, confirmed: first, room: 0, segment: 536,
         wanted: 0, owes_answer: false, has_ended: false, data: [], held: [],
     }
@@ -81,29 +83,41 @@ fn connect(card: u64, to: u64, to_port: u64) -> Connection needs { Cpu, Place } 
     c
 }
 
-/// Sends all of `data` and waits until they've confirmed it.
+/// Sends all of `data` and waits until they've confirmed it. Several packets are on their way at a time. If one isn't
+/// confirmed in time, everything from there on goes again.
 fn send_data(mut c: Connection, data: Vec<u8>) -> bool needs { Cpu, Place } {
     let first = c.sent
-    let done: u64 = 0
+    let done: u64 = 0 // confirmed
+    let sent: u64 = 0
     let tries: u64 = 0
+    let start = Cpu.clock()
     while done < data.len() {
         // If they have no room, one byte makes them tell us when they do.
-        let size = smaller(smaller(c.segment, if c.room == 0 { 1 } else { c.room }), data.len() - done)
-        let part: Vec<u8> = []
-        for i: u64 in done..done + size { part.push(data[i]) }
-        let from = byte_after(first, done)
-        send_segment(c, from, TCP_CONFIRM | TCP_PUSH, part)
-        if is_after(byte_after(from, size), c.sent) { c.sent = byte_after(from, size) }
+        let room = smaller(if c.room == 0 { 1 } else { c.room }, c.segment * MOST_ON_THE_WAY)
+        while sent < data.len() && sent - done < room {
+            let size = smaller(smaller(c.segment, room - (sent - done)), data.len() - sent)
+            if size < c.segment && sent > done && size < data.len() - sent { break } // wait for room for a whole one
+            let part: Vec<u8> = []
+            for i: u64 in sent..sent + size { part.push(data[i]) }
+            let from = byte_after(first, sent)
+            send_segment(c, from, TCP_CONFIRM | TCP_PUSH, part)
+            sent += size
+            if is_after(byte_after(first, sent), c.sent) { c.sent = byte_after(first, sent) }
+        }
 
-        let start = Cpu.clock()
-        while c.confirmed == from && c.trouble is Trouble.None && ms_since(start) < 1000 << tries { listen(mut c) }
+        listen(mut c)
         if !(c.trouble is Trouble.None) { return false }
-        if c.confirmed == from {
+        let confirmed = bytes_between(first, c.confirmed)
+        if confirmed > done {
+            done = confirmed
+            if sent < done { sent = done }
+            tries = 0
+            start = Cpu.clock()
+        } else if ms_since(start) >= 1000 << tries {
             tries += 1
             if tries == 5 { c.trouble = Trouble.NoAnswer; return false }
-        } else {
-            tries = 0
-            done = bytes_between(first, c.confirmed)
+            sent = done
+            start = Cpu.clock()
         }
     }
     true
@@ -139,8 +153,7 @@ fn hang_up(mut c: Connection) needs { Cpu, Place } {
     c.is_open = false
 }
 
-/// Handles everything that has arrived, or sleeps until the next tick if there's nothing. Any key
-/// stops the connection.
+/// Handles everything that has arrived, or waits a moment if there's nothing.
 fn listen(mut c: Connection) needs { Cpu, Place } {
     let quiet = true
     while c.data.len() < RECEIVE_WINDOW {
@@ -153,8 +166,17 @@ fn listen(mut c: Connection) needs { Cpu, Place } {
         c.owes_answer = false
         send_segment(c, c.sent, TCP_CONFIRM, [])
     }
-    if key_is_waiting() && c.trouble is Trouble.None { c.trouble = Trouble.Stopped }
-    if quiet { sleep_ms(1) }
+    let should_stop = if c.stop_at == 0 { key_is_waiting() } else { Cpu.load64(c.stop_at) == 1 }
+    if should_stop && c.trouble is Trouble.None { c.trouble = Trouble.Stopped }
+    if quiet { wait_for_packet(c.inbox) }
+}
+
+/// Waits until something is put in the inbox, but for 2 ms at most, because there may be other things to do.
+fn wait_for_packet(inbox: u64) needs { Cpu, Place } {
+    let thread = Cpu.this_thread()
+    note_wait(thread, inbox) // say that we're waiting before looking, as in wait_in_program
+    if !has_packet(inbox) { Cpu.request(REQUEST_WAIT_FOR_WAKE, Cpu.clock() + Cpu.clock_speed() / 500) }
+    let _ = note_wait(thread, 0)
 }
 
 fn send_segment(c: Connection, from: u64, flags: u64, data: Vec<u8>) needs { Cpu, Place } {

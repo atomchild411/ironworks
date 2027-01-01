@@ -17,6 +17,8 @@ const NO_THING: u64 = 0
 const A_TERMINAL: u64 = 1
 const A_FILE: u64 = 2
 const A_FOLDER: u64 = 3
+const A_NETWORK: u64 = 5 // all of it: other computers, by name. Writing means connecting, and reading means looking up addresses
+const A_CONNECTION: u64 = 6 // to another computer. THING_DATA is its record: see connections.blood
 const A_PROGRAM: u64 = 4 // one that this program started. THING_DATA is its record. Reading means waiting for it, writing means stopping it
 
 const MOST_HANDLES: u64 = 256 // at a time
@@ -125,7 +127,8 @@ fn store_changed(thing: Memory) -> str needs { Cpu, Place } {
 }
 
 fn forget_thing(thing: Memory) needs { Cpu, Place } {
-    if get64(thing, THING_KIND) == A_PROGRAM { end_child(get64(thing, THING_DATA)) } else { release(get64(thing, THING_DATA)) }
+    let kind = get64(thing, THING_KIND)
+    if kind == A_PROGRAM { end_child(get64(thing, THING_DATA)) } else if kind == A_CONNECTION { let_go_of_connection(connection_of(thing)) } else { release(get64(thing, THING_DATA)) }
     release(get64(thing, THING_PATH))
     clear(thing)
 }

@@ -64,7 +64,7 @@ fn look_up(card: u64, text: Vec<u64>) -> Lookup needs { Cpu, Place } {
         let _ = send_udp(card, to_card, Cpu.load64(card + NET_ADDRESS), server, port, NAME_PORT, question)
 
         let start = Cpu.clock()
-        while ms_since(start) < 1000 + tries * 1000 {
+        while ms_since(start) < 1000 + tries * 1000 && !is_program_ending(Cpu.this_thread()) {
             let message = take_from_inbox(inbox)
             if message.len() == 0 { sleep_ms(1); continue }
             match read_answer(message, id, parts) {

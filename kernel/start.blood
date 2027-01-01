@@ -21,6 +21,7 @@ pub fn kmain() needs { Cpu, Place, Runtime, Shell, UsbThread, DiskThread, Graphi
     start_interrupts()
     start_timer()
     start_keyboard()
+    start_random()
 
     wait_for_thread(start_thread(GraphicsThread.start(), 0))
     print("Welcome to Ironworks! This is Blood, running on bare metal.\n")

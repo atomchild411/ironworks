@@ -31,7 +31,7 @@ const NET_RECEIVED: u64 = 1048
 const NET_SENT: u64 = 1056
 // More follow in kernel/network/network.blood.
 
-const RECEIVE_BUFFERS: u64 = 16
+const RECEIVE_BUFFERS: u64 = 64 // or as many as the card's queue holds, if that's less
 const BUFFER_SIZE: u64 = 2048
 const SHORTEST_FRAME: u64 = 60
 const LONGEST_FRAME: u64 = 1514
@@ -60,7 +60,7 @@ fn start_network_card() -> u64 needs { Cpu, Place } {
         let card = record.start
         let good = if find_virtio_place(device, VIRTIO_SETUP) != 0 { start_new_card(device, card) } else { start_old_card(device, card) }
         if !good { return 0 }
-        for b: u64 in 0..RECEIVE_BUFFERS { offer_buffer(card, b) }
+        for b: u64 in 0..smaller(RECEIVE_BUFFERS, get64(receive_queue(card), VQ_SIZE)) { offer_buffer(card, b) }
         return card
     }
     0
@@ -69,8 +69,8 @@ fn start_network_card() -> u64 needs { Cpu, Place } {
 fn start_new_card(device: Memory, card: u64) -> bool needs { Cpu, Place } {
     let virtio = start_virtio(device, HAS_ADDRESS)
     if virtio.details.size < 6 || accepted_features(virtio) & HAS_ADDRESS == 0 { return false }
-    if !start_virtio_queue(virtio, 0, receive_queue(card)) { return false }
-    if !start_virtio_queue(virtio, 1, send_queue(card)) { return false }
+    if !start_virtio_queue(virtio, 0, receive_queue(card), LONG_QUEUE) { return false }
+    if !start_virtio_queue(virtio, 1, send_queue(card), LONG_QUEUE) { return false }
     set8(virtio.setup, VIRTIO_STATUS, WORKING)
     set64(record_at(card), NET_NOTES, 12)
     set64(record_at(card), NET_CARD_ADDRESS, get_big(virtio.details, 0, 6))

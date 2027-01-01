@@ -194,10 +194,27 @@ cpu_unlock:
 
 // The CPU's clock counts up at a fixed speed. cpu_clock reads it, cpu_clock_speed says how many
 // counts make a second, and cpu_set_alarm(time) asks for an interrupt when it reaches `time`.
-.global cpu_clock, cpu_clock_speed, cpu_set_alarm
+// cpu_cycles reads a counter of the CPU's own steps, which is much finer but changes speed. It's 0 if there is none.
+.global cpu_clock, cpu_clock_speed, cpu_set_alarm, cpu_cycles
 cpu_clock:
     isb                             // don't read it early
     mrs     x0, cntvct_el0
+    ret
+cpu_cycles:
+    mrs     x0, id_aa64dfr0_el1
+    ubfx    x0, x0, #8, #4          // which kind of counters it has: 0 is none, and so is 15
+    cbz     x0, 1f
+    cmp     x0, #15
+    b.eq    1f
+    mrs     x0, pmcr_el0
+    orr     x0, x0, #1              // counters are on
+    msr     pmcr_el0, x0
+    mov     x0, #0x80000000         // and so is this one
+    msr     pmcntenset_el0, x0
+    isb
+    mrs     x0, pmccntr_el0
+    ret
+1:  mov     x0, #0
     ret
 cpu_clock_speed:
     mrs     x0, cntfrq_el0
@@ -406,6 +423,8 @@ cpu_machine:
     .quad 0                         // no list of cores
     .quad 1                         // how many cores are running
     .quad 0                         // the first set of pictures on the graphics card
+    .quad 0                         // no random numbers yet
+    .quad 0                         // no programs' connections yet
 
 // The list of environment variables: empty.
 .balign 8

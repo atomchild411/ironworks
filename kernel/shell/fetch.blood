@@ -64,7 +64,7 @@ fn fetch_command(card: u64, whole: Vec<u64>, from: u64) needs { Cpu, Place } {
     let start = Cpu.clock()
     let page: Vec<u8> = []
     let complete = false
-    let c = connect(card, to, web.port)
+    let c = connect(card, to, web.port, 0)
     if c.trouble is Trouble.None {
         let request: Vec<u8> = []
         push_text(mut request, "GET ")

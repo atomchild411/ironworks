@@ -7,6 +7,7 @@ namespace ironworks
 extern service VisitThread {
     @c_symbol("blood_visit") fn visit() -> std.ffi.CFn<u64>
     @c_symbol("blood_run_child") fn child() -> std.ffi.CFn<u64>
+    @c_symbol("blood_keep_connection") fn connection() -> std.ffi.CFn<u64> // see connections.blood
 }
 
 const MOST_VISITS: u64 = 64
@@ -220,6 +221,7 @@ fn leave_program_after_crash() needs { Cpu, Place } {
     let visit = Cpu.load64(thread + THREAD_VISIT)
     if program == 0 { return }
     if Cpu.load64(program + P_FILES_TURN) == thread { clean_up_files() } // otherwise it may be another thread that's using the disk
+    if machine(NETWORK) != 0 { close_our_inboxes(machine(NETWORK)); end_turn(machine(NETWORK) + NET_ASKING) } // it may have been looking something up
     end_program_turn(program, P_MEMORY_TURN)
     end_program_turn(program, P_FILES_TURN)
     end_program(program, KERNEL_FAILED, 0)

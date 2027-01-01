@@ -26,6 +26,7 @@ extern service Cpu {
     fn lock(lock: u64) -> u64 = "cpu_lock"
     fn unlock(lock: u64, interrupts: u64) = "cpu_unlock"
     fn clock() -> u64 = "cpu_clock"
+    fn cycles() -> u64 = "cpu_cycles"
     fn clock_speed() -> u64 = "cpu_clock_speed"
     fn set_alarm(time: u64) = "cpu_set_alarm"
     fn allow_interrupts() = "cpu_allow_interrupts"

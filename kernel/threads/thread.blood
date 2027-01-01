@@ -18,6 +18,7 @@ const THREAD_OWNER: u64 = 72 // who has the turns and inboxes it takes: its term
 const OWNER_TIME: u64 = 100 // the threads that ask time servers
 const OWNER_SETTINGS: u64 = 101 // the ones that load and save settings
 const OWNER_HELD: u64 = 102 // the one that writes what programs saved a while ago
+const OWNER_CONNECTIONS: u64 = 500 // plus which one, for the threads in kernel/programs/connections.blood
 const OWNER_PROGRAMS: u64 = 1000 // plus the program's number, for one that another program started
 const THREAD_PROGRAM: u64 = 80 // the program it is running outside the kernel, or 0
 const THREAD_VISIT: u64 = 88 // which of the program's threads it is running: see kernel/programs/program_threads.blood

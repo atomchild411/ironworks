@@ -43,6 +43,11 @@ const CALL_SET_SIZE: u64 = 23 // file's handle, size. What's new is zeros
 const CALL_LOOK: u64 = 24 // folder's handle, address and size of a name, where to put what it is, its size, and when it changed, in microseconds since 1970
 const CALL_LIST_MANY: u64 = 25 // folder's handle, address and size of some room, which one to start with. The result is how many fitted: see list_many
 
+const CALL_RANDOM: u64 = 26 // address, size: fills it with random bytes, good enough for keys
+const CALL_CONNECT: u64 = 27 // the network's handle, address and size of a name or internet address, port. The result is a handle, which may still be connecting
+const CALL_WAIT_FOR_CONNECTION: u64 = 28 // its handle, which of CAN_READ and CAN_WRITE to wait for, for how many nanoseconds at most. The result is which are so
+const CALL_LOOK_UP: u64 = 29 // the network's handle, address and size of a name. The result is its internet address, as one number
+
 const ASK_CLOCK: u64 = 0 // nanoseconds, from any moment. Only differences mean something
 const ASK_TIME: u64 = 1 // microseconds since 1970, or 0 if we don't know
 const ASK_CORES: u64 = 2
@@ -72,6 +77,10 @@ const ANSWER_NOT_A_PROGRAM: u64 = 13 // or a damaged one
 const ANSWER_EXISTS: u64 = 14 // there's something with that name already
 const ANSWER_NOT_EMPTY: u64 = 15 // a folder that it can't delete
 const ANSWER_DISK_FULL: u64 = 16
+const ANSWER_NO_NETWORK: u64 = 17 // or no address on it yet
+const ANSWER_NO_REPLY: u64 = 18 // from the other computer, or the name server
+const ANSWER_REFUSED: u64 = 19 // nothing there accepts connections on that port
+const ANSWER_CUT_OFF: u64 = 20
 
 struct Answer { problem: u64, result: u64 }
 
@@ -90,7 +99,8 @@ fn answer_call(program: u64, number: u64, a: u64, b: u64, c: u64, d: u64) -> Ans
     if number == CALL_WAKE { return fine(wake_in_program(program, a, b)) }
     if number == CALL_ASK_MACHINE { return if a == ASK_OWN_MEMORY { fine(Cpu.load64(program + P_REAL_MEMORY)) } else { answer_about_machine(a) } }
     if number == CALL_WAIT_FOR_PROGRAM { return wait_for_child(program, a, b) }
-    if number == 0 || number > CALL_LIST_MANY || number > CALL_DELETE && number < CALL_START_PROGRAM { return refuse(ANSWER_NO_SUCH_CALL) }
+    if number == CALL_RANDOM { return random_for_program(program, a, b) }
+    if number == 0 || number > CALL_LOOK_UP || number > CALL_DELETE && number < CALL_START_PROGRAM { return refuse(ANSWER_NO_SUCH_CALL) }
 
     // The rest is about handles.
     take_program_turn(program, P_FILES_TURN)
@@ -102,6 +112,10 @@ fn answer_call(program: u64, number: u64, a: u64, b: u64, c: u64, d: u64) -> Ans
         end_program_turn(program, P_FILES_TURN)
         if allows & (if number == CALL_WRITE { MAY_WRITE } else { MAY_READ }) == 0 { return refuse(ANSWER_NOT_ALLOWED) }
         return if number == CALL_WRITE { print_from_program(program, b, c) } else { read_a_key(program, b, c) }
+    }
+    if at != NO_HANDLE && (number == CALL_WRITE || number == CALL_READ || number == CALL_WAIT_FOR_CONNECTION || number == CALL_LOOK_UP) {
+        let kind = get64(thing_at(program, place), THING_KIND)
+        if kind == A_CONNECTION || kind == A_NETWORK { return answer_about_network(program, number, kind, allows, place, b, c) }
     }
     let answer = if at == NO_HANDLE { refuse(ANSWER_NOT_YOURS) } else { answer_about_handle(program, number, at, allows, place, b, c, d) }
     end_program_turn(program, P_FILES_TURN)
@@ -156,6 +170,18 @@ fn answer_about_handle(program: u64, number: u64, at: u64, allows: u64, place: u
         return fine(0)
     }
 
+    if number == CALL_CONNECT {
+        if allows & MAY_WRITE == 0 { return refuse(ANSWER_NOT_ALLOWED) }
+        if kind != A_NETWORK { return refuse(ANSWER_WRONG_KIND) }
+        if c == 0 || c > LONGEST_HOST { return refuse(ANSWER_BAD_NAME) }
+        let host = take_memory(c)
+        if host.size == 0 { return refuse(ANSWER_FAILED) }
+        let answer = if copy_from_program(program, b, host) { connect_for_program(program, host, d) } else { refuse(ANSWER_BAD_MEMORY) }
+        return_memory(host)
+        return answer
+    }
+    if number == CALL_WAIT_FOR_CONNECTION || number == CALL_LOOK_UP { return refuse(ANSWER_WRONG_KIND) }
+
     // The rest is about what's in a folder.
     if kind != A_FOLDER { return refuse(ANSWER_WRONG_KIND) }
     if number == CALL_LIST {
@@ -185,6 +211,43 @@ fn answer_about_handle(program: u64, number: u64, at: u64, allows: u64, place: u
     let found = look_at_file(path)
     if find_open_file(program, path) != NO_HANDLE || find_open_file(program, found.path) != NO_HANDLE { return refuse(ANSWER_FAILED) } // close it first
     fine_unless(delete_file(path))
+}
+
+/// These can take a while, so other threads may use their handles meanwhile. Takes over the files turn.
+fn answer_about_network(program: u64, number: u64, kind: u64, allows: u64, place: u64, b: u64, c: u64) -> Answer needs { Cpu, Place, VisitThread } {
+    let problem = if kind == A_NETWORK && number != CALL_LOOK_UP || kind == A_CONNECTION && number == CALL_LOOK_UP { ANSWER_WRONG_KIND } else if allows & (if number == CALL_WRITE { MAY_WRITE } else { MAY_READ }) == 0 { ANSWER_NOT_ALLOWED } else { ANSWER_FINE }
+    if problem != ANSWER_FINE { end_program_turn(program, P_FILES_TURN); return refuse(problem) }
+    if number == CALL_LOOK_UP {
+        end_program_turn(program, P_FILES_TURN)
+        if c == 0 || c > LONGEST_HOST { return refuse(ANSWER_BAD_NAME) }
+        let name = take_memory(c)
+        if name.size == 0 { return refuse(ANSWER_FAILED) }
+        let found = if copy_from_program(program, b, name) { look_up_for_program(name) } else { refuse(ANSWER_BAD_MEMORY) }
+        return_memory(name)
+        return found
+    }
+    // Keep the connection while we use it, even if another thread closes the handle.
+    let thing = thing_at(program, place)
+    let connection = connection_of(thing)
+    set64(thing, THING_USES, get64(thing, THING_USES) + 1)
+    end_program_turn(program, P_FILES_TURN)
+    let answer = if number == CALL_READ { read_from_connection(program, connection, b, c) } else if number == CALL_WRITE { write_to_connection(program, connection, b, c) } else { wait_for_connection(connection, b & (CAN_READ | CAN_WRITE), c) }
+    take_program_turn(program, P_FILES_TURN)
+    let _ = drop_use(program, place)
+    end_program_turn(program, P_FILES_TURN)
+    answer
+}
+
+fn random_for_program(program: u64, address: u64, size: u64) -> Answer needs { Cpu, Place } {
+    if size > LONGEST_COPY { return refuse(ANSWER_TOO_BIG) }
+    if size == 0 { return fine(0) }
+    let memory = take_memory(size)
+    if memory.size == 0 { return refuse(ANSWER_FAILED) }
+    let has_some = fill_random(memory)
+    let good = has_some && copy_to_program(program, address, memory)
+    clear(memory)
+    return_memory(memory)
+    if good { fine(size) } else { refuse(if has_some { ANSWER_BAD_MEMORY } else { ANSWER_FAILED }) }
 }
 
 fn answer_about_machine(which: u64) -> Answer needs { Cpu, Place } {

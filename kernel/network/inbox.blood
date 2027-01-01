@@ -4,8 +4,8 @@
 /// each packet that fits into it, and the owner takes them out in order. Each inbox has a lock.
 namespace ironworks
 
-const INBOX_COUNT: u64 = 8
-const INBOX_SLOTS: u64 = 32
+const INBOX_COUNT: u64 = 32
+const INBOX_SLOTS: u64 = 64
 const SLOT_SIZE: u64 = 1536 // the packet's size, then the packet
 
 const INBOX_LOCK: u64 = 0
@@ -60,7 +60,7 @@ fn close_our_inboxes(card: u64) needs { Cpu } {
 
 /// Puts `start` to `end` of a frame in the inbox it's for. Returns false if there isn't one. If the
 /// inbox is full the packet is lost, as can happen anywhere on the way.
-fn deliver(card: u64, frame: Vec<u8>, packet: Packet, end: u64) -> bool needs { Cpu } {
+fn deliver(card: u64, frame: Vec<u8>, packet: Packet, end: u64) -> bool needs { Cpu, Place } {
     let from_port = number_at(frame, packet.start, 2)
     let port = number_at(frame, packet.start + 2, 2)
     let size = end - packet.start
@@ -78,9 +78,19 @@ fn deliver(card: u64, frame: Vec<u8>, packet: Packet, end: u64) -> bool needs { 
             Cpu.store64(inbox + INBOX_ADDED, added + 1)
         }
         Cpu.unlock(inbox, saved)
-        if fits { return true }
+        if fits {
+            let _ = wake_in_program(0, inbox, 1) // a thread in tcp.blood's listen. Others look by themselves
+            return true
+        }
     }
     false
+}
+
+fn has_packet(inbox: u64) -> bool needs { Cpu } {
+    let saved = Cpu.lock(inbox)
+    let has = Cpu.load64(inbox + INBOX_ADDED) != Cpu.load64(inbox + INBOX_TAKEN)
+    Cpu.unlock(inbox, saved)
+    has
 }
 
 /// The oldest packet that hasn't been taken, from its UDP or TCP header on, or an empty list.
@@ -101,8 +111,11 @@ fn take_from_inbox(inbox: u64) -> Vec<u8> needs { Cpu } {
     packet
 }
 
-/// A number that's hard to foresee, though not a secret: Ironworks has no source of real randomness.
-fn unusual_number(card: u64) -> u64 needs { Cpu } {
+/// A 32-bit number that's hard to foresee. If there are no random numbers, it's made from the clock instead, which will do for the
+/// kernel's own questions.
+fn unusual_number(card: u64) -> u64 needs { Cpu, Place } {
+    let random = random_number(4)
+    if random != 0 { return random }
     let n = Cpu.clock() ^ Cpu.load64(card + NET_CARD_ADDRESS) ^ Cpu.load64(card + NET_LEASE_END) >> 7
     n = n & 0xffffffff ^ n >> 32
     for i: u64 in 0..3 { n = (n ^ n >> 15) * 0x2c1b3c6d & 0xffffffff }
@@ -110,4 +123,4 @@ fn unusual_number(card: u64) -> u64 needs { Cpu } {
 }
 
 /// Ports from here up are for whoever asks first.
-fn unusual_port(card: u64) -> u64 needs { Cpu } { 49152 + unusual_number(card) % 16384 }
+fn unusual_port(card: u64) -> u64 needs { Cpu, Place } { 49152 + unusual_number(card) % 16384 }

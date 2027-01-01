@@ -64,7 +64,7 @@ fn start_card(device: Memory) -> bool needs { Cpu, Place } {
     if virtio.setup.size == 0 || record.size == 0 || commands.size == 0 { return false }
     set64(record, CONTROLLER_BUFFER, commands.start)
     let card = record.start
-    if !start_virtio_queue(virtio, 0, card_queue(card)) { return false }
+    if !start_virtio_queue(virtio, 0, card_queue(card), SMALLEST_QUEUE) { return false }
     set8(virtio.setup, VIRTIO_STATUS, WORKING)
 
     // How big does the machine's owner want the screen?

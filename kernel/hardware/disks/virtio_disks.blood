@@ -17,7 +17,7 @@ fn start_virtio_blk(device: Memory) needs { Cpu, Place } {
     let virtio = start_virtio(device, 0)
     let controller = new_controller()
     if virtio.details.size < 8 || controller.size == 0 { return }
-    if !start_virtio_queue(virtio, 0, disk_queue(controller)) { return }
+    if !start_virtio_queue(virtio, 0, disk_queue(controller), SMALLEST_QUEUE) { return }
     set8(virtio.setup, VIRTIO_STATUS, WORKING)
     add_disk(VIRTIO_BLK, controller, 0, get32(virtio.details, 0) | get32(virtio.details, 4) << 32, 512)
 }
@@ -58,7 +58,7 @@ fn start_virtio_scsi(device: Memory) needs { Cpu, Place } {
     let virtio = start_virtio(device, 0)
     let controller = new_controller()
     if virtio.details.size < 32 || controller.size == 0 { return }
-    if !start_virtio_queue(virtio, SCSI_REQUESTS, disk_queue(controller)) { return }
+    if !start_virtio_queue(virtio, SCSI_REQUESTS, disk_queue(controller), SMALLEST_QUEUE) { return }
     set8(virtio.setup, VIRTIO_STATUS, WORKING)
 
     let buffer = controller_buffer(controller)

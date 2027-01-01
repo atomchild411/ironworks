@@ -64,14 +64,15 @@ pub fn blood_run_program(memory: u64) needs { Cpu, Place, VisitThread } {
 /// Runs a program until all of its threads have ended. `words` is what was typed after its name, with a 0 after each word.
 ///
 /// This decides what a program is handed when it's started from a terminal: the terminal, the folder you're in with
-/// all that's below it, and /bin, so that it can run other programs but not change them.
+/// all that's below it, /bin, so that it can run other programs but not change them, and the network.
 fn run_until_it_ends(program: u64, start: u64, words: Vec<u8>) needs { Cpu, Place, VisitThread } {
     let terminal = hand_to(program, A_TERMINAL, [], no_memory(), false, MAY_READ | MAY_WRITE)
     let folder = hand_to(program, A_FOLDER, current_folder(), no_memory(), false, MAY_READ | MAY_WRITE)
     let bin: Vec<u8> = []
     push_text(mut bin, "/bin")
     let programs = hand_to(program, A_FOLDER, bin, no_memory(), false, MAY_READ)
-    if terminal == 0 || folder == 0 || programs == 0 || !prepare_program(program, start, words) { print(NO_ROOM_FOR_PROGRAM); return }
+    let network = hand_to(program, A_NETWORK, [], no_memory(), false, MAY_READ | MAY_WRITE)
+    if terminal == 0 || folder == 0 || programs == 0 || network == 0 || !prepare_program(program, start, words) { print(NO_ROOM_FOR_PROGRAM); return }
     run_first_visit(program)
 }
 
