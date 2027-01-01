@@ -23,7 +23,7 @@ the commands, `demo` for a tour, and `off` or Ctrl-C to quit. Backspace works, C
 | `demo.blood` | The `demo` command |
 | `disk_commands.blood` | The commands for disks |
 | `file_commands.blood` | The commands for files |
-| `rights_command.blood` | The `rights` command: what programs are granted, and why |
+| `rights_command.blood` | The `rights` command: what programs are granted, and why, and what people may do |
 | `fetch.blood` | The `fetch` command: gets web pages, and shows or saves them |
 | `network_commands.blood` | The commands for the network |
 | `cube.blood` | The `cube` command, which draws in 3D |
@@ -76,6 +76,7 @@ the commands, `demo` for a tour, and `off` or Ctrl-C to quit. Backspace works, C
 | `calls.blood` | Our system calls |
 | `folder_calls.blood` | The ones about files that don't open them |
 | `grants.blood` | What each program is granted, by the list in it and by `/rights.txt` |
+| `people.blood` | Who a window and its programs belong to, and what that person may use. The `as` command |
 | `handles.blood` | What each program may use |
 | `full_screen.blood` | For programs that use the whole terminal, such as `vi`: single keys, its size, and time to save |
 | `pipes.blood` | What one program prints and another reads, for <code>&#124;</code> in the shell |
@@ -434,7 +435,30 @@ That's a tree. Everything in `/projects` gets the network, but `filter` keeps th
 windows. Lines for one of Ironworks's own programs replace what's in the table, so `/bin/get` with nothing after it takes the network
 away from `get`.
 
-No program can change `/rights.txt` or anything in `/bin`, whatever it's granted. Commands like `cp` and `vi` are part of the kernel, so they can.
+No program can change `/rights.txt` or anything in `/bin`, whatever it's granted. At the kernel's prompt, commands like `cp` and `vi` are part of the kernel, so they can.
+
+#### People
+
+A program also belongs to somebody, and can never do more than that person may. There are two so far:
+
+| Person | May use |
+|---|---|
+| `supervisor` | Everything. All windows are theirs when they open |
+| `atom` | `/home/atom` and `/shared`, the network, and drawing in windows |
+
+Everyone may read `/bin`. There's no login or password yet, so this can't keep a person out. It's there to try the limits: `as atom` at the
+kernel's prompt makes the programs you start in that window atom's, and goes to `/home/atom`. Then type `sh`, and look around. The
+kernel's prompt itself can still do everything. `as supervisor` goes back.
+
+| Command | What it does |
+|---|---|
+| `rights atom` | Shows what `atom` may use |
+| `rights give atom /music=folder:read` | Lets `atom` read everything in `/music`. With `=folder`, change it too |
+| `rights take atom network` | Takes the network away from `atom` |
+| `rights give /people/ann /home/ann=folder` | Adds `ann` |
+
+In `/rights.txt`, those are lines such as `/people/atom /home/atom=folder network`. A line for `/people` counts for everyone. A new right
+counts for programs that start after that. `atom` doesn't have the token, so `git push` needs the supervisor for now.
 
 A program can start others, and gives each one some of what it was handed itself: the same or less, never more. The new one
 also has to be granted it, so `time` can't be used to get round this. It can

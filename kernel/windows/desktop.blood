@@ -159,6 +159,7 @@ fn start_terminal(t: u64) needs { Cpu, Place } {
     Cpu.store64(t + T_FOLDER_LENGTH, 0)
     Cpu.store64(t + T_KEYS_TAKEN, Cpu.load64(t + T_KEYS_ADDED))
     Cpu.store64(t + T_CLOSING, 0)
+    set_person_of(t, bytes_of(SUPERVISOR)) // until there's a login
     Cpu.store64(t + T_STATE, T_OPENING)
 }
 
@@ -343,6 +344,7 @@ fn start_desktop() needs { Cpu, Place } {
     place_window(t)
     clear_terminal(t)
     fit_text(t)
+    set_person_of(t, bytes_of(SUPERVISOR)) // until there's a login
     Cpu.store64(t + T_STATE, T_OPENING)
     changed()
 }

@@ -273,7 +273,7 @@ fn answer_about_handle(program: u64, number: u64, at: u64, allows: u64, place: u
     let path = inside.path
     let changes = number == CALL_MAKE_FOLDER || number == CALL_DELETE
     if !inside.is_good || path.len() == 0 && changes { return refuse(ANSWER_BAD_NAME) }
-    let is_on_the_way = (number == CALL_MAKE_FOLDER || number == CALL_LOOK) && leads_to_named(thing, path) && kept_from(thing, path, changes) == 0
+    let is_on_the_way = (number == CALL_MAKE_FOLDER || number == CALL_LOOK) && leads_to_named(thing, path) && kept_from(program, thing, path, changes) == 0 && (person_may_use(program, path, changes) || !changes && is_above_a_place(program, path))
     if !is_on_the_way && !may_use_path(program, thing, path, changes) {
         if number == CALL_OPEN && d & MAY_WRITE != 0 { note_wanted(program, GRANT_FOLDER) } // reading it wouldn't be enough
         return refuse(ANSWER_NOT_ALLOWED)
@@ -283,6 +283,7 @@ fn answer_about_handle(program: u64, number: u64, at: u64, allows: u64, place: u
     if number == CALL_LOOK { return if allows & MAY_READ == 0 { refuse(ANSWER_NOT_ALLOWED) } else { look_for_program(program, path, d) } }
     if allows & MAY_WRITE == 0 { return refuse(ANSWER_NOT_ALLOWED) }
     if number == CALL_MAKE_FOLDER { return fine_unless(make_folder(path)) }
+    if is_place_of_person(program, path) && !person_may_all(program) { note_not_for_person(program); return refuse(ANSWER_NOT_ALLOWED) }
     let found = look_at_file(path)
     if find_open_file(program, path) != NO_HANDLE || find_open_file(program, found.path) != NO_HANDLE { return refuse(ANSWER_FAILED) } // close it first
     fine_unless(delete_file(path))

@@ -14,6 +14,7 @@ const COMMAND_MOVE: u64 = 9
 const COMMAND_GO: u64 = 10
 const COMMAND_ECHO: u64 = 11
 const COMMAND_RIGHTS: u64 = 12 // in rights_command.blood
+const COMMAND_AS: u64 = 13 // in people.blood
 
 fn run_file_command(command: u64, line: Vec<u64>, from: u64) needs { Cpu, Place, Command } {
     run_with_line(Command.files(), command, line, from)
@@ -29,6 +30,7 @@ pub fn blood_file_command(memory: u64) needs { Cpu, Place } {
     if command == COMMAND_FILES { files_command(line); return }
     if command == COMMAND_ECHO { echo_command(line); return }
     if command == COMMAND_RIGHTS { rights_command(line); return }
+    if command == COMMAND_AS { as_command(line); return }
     let path = next_word(line, mut at)
     if command == COMMAND_GO { print(if next_word(line, mut at).len() > 0 { "One folder at a time, please. Names can't have spaces.\n" } else { change_folder(path) }); return }
     if path.len() == 0 { print("Say which one, such as: notes.txt\n"); return }

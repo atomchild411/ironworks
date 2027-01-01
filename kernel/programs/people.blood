@@ -1,0 +1,217 @@
+/// People: who a window belongs to, and what they may use. What a program gets is what both it and its person may use.
+///
+/// Their lines in /rights.txt look like this. They only count for people, and the lines of programs don't count for them:
+///
+///     /people/supervisor   everything
+///     /people/atom         /home/atom=folder /shared=folder network window
+///
+/// What's at /people itself counts for everyone. All may read /bin.
+///
+/// A window's person is set when it opens, and only the kernel's prompt can change it. A program gets a copy of what
+/// its person may use when it starts, and hands that copy to what it starts. So a program can't change who it's for, and
+/// taking a right away counts from the next start. The copy is only written before the program runs, so it needs no lock.
+namespace ironworks
+
+const PEOPLE: str = "/people"
+const SUPERVISOR: str = "supervisor"
+const LONGEST_PERSON: u64 = 32
+
+const OUR_PEOPLE: [str; 2] = [
+    "/people/supervisor everything",
+    "/people/atom /home/atom=folder /shared=folder network window",
+]
+const EVERYTHING: str = "everything"
+const PERSON_WORDS: str = ". For people, these are fine: everything, network, window, token, and folders such as /shared=folder or /shared=folder:read.\n"
+
+// In P_PERSON_GRANTS, next to the network, the window and the token.
+const MAY_ALL: u64 = 512
+const PERSON_GRANTS: u64 = GRANT_NETWORK | GRANT_WINDOW | GRANT_TOKEN
+
+// The folders a person may use, in the program's record. Each has one of these, its path and a 0. A 0 ends the list.
+const PLACE_TO_READ: u64 = 1
+const PLACE_TO_CHANGE: u64 = 2
+
+/// What a person may use. `places` is as in the program's record, without the last 0.
+struct Person { problem: str, is_there: bool, grants: u64, places: Vec<u8> }
+
+fn person_place(name: Vec<u8>) -> Vec<u8> {
+    let path = bytes_of(PEOPLE)
+    path.push(47)
+    for b in name { path.push(b) }
+    path
+}
+
+fn is_about_people(path: Vec<u8>) -> bool { is_at_or_below(path, bytes_of(PEOPLE)) }
+
+fn person_called(name: Vec<u8>) -> Person needs { Cpu, Place } {
+    let nobody = Person { problem: "", is_there: false, grants: 0, places: [] }
+    let rights = read_rights()
+    if rights.problem.len() > 0 { nobody.problem = rights.problem; return nobody }
+    person_in(rights.lines, name)
+}
+
+fn person_in(lines: Vec<RightsLine>, name: Vec<u8>) -> Person {
+    let person = Person { problem: "", is_there: false, grants: 0, places: [] }
+    let path = person_place(name)
+    for i in lines_about(lines, path) {
+        if !is_about_people(lines[i].path) { continue }
+        if is_same_name(lines[i].path, path) { person.is_there = true }
+        for word in words_of(lines[i].text) { add_to_person(mut person, word) }
+    }
+    person
+}
+
+/// One word of a person's line. False if it makes no sense, and then it grants nothing.
+fn add_to_person(mut person: Person, word: Vec<u8>) -> bool {
+    if is_same_name(word, bytes_of(EVERYTHING)) { person.grants = person.grants | MAY_ALL | PERSON_GRANTS; return true }
+    let grant = grant_called(word)
+    if grant == GRANT_FILTER { return true } // lines_about has dealt with it
+    if grant & PERSON_GRANTS != 0 { person.grants = person.grants | grant; return true }
+    let path = folder_in_word(word)
+    let kind: Vec<u8> = []
+    for i: u64 in path.len() + 1..word.len() { kind.push(word[i]) }
+    let how = grant_called(kind)
+    if path.len() == 0 || path[0] != 47 || how != GRANT_FOLDER && how != GRANT_READ_FOLDER { return false }
+    let place = place_called(path)
+    person.places.push((if how == GRANT_FOLDER { PLACE_TO_CHANGE } else { PLACE_TO_READ }).to_u8())
+    for b in place { person.places.push(b) }
+    person.places.push(0)
+    true
+}
+
+/// What's before the = in /shared=folder, or nothing if there's no =.
+fn folder_in_word(word: Vec<u8>) -> Vec<u8> {
+    let path: Vec<u8> = []
+    for b in word { if b == 61 { return path }; path.push(b) }
+    []
+}
+
+
+// ---- Whose window this is ----
+
+// Only the window's own prompt uses these once it's open, like its folder.
+
+fn set_person_of(t: u64, name: Vec<u8>) needs { Cpu, Place } {
+    let memory = Memory { start: t + T_PERSON, size: LONGEST_PERSON }
+    for i: u64 in 0..name.len() { set8(memory, i, name[i].to_u64()) }
+    Cpu.store64(t + T_PERSON_SIZE, name.len())
+}
+
+fn person_here() -> Vec<u8> needs { Cpu, Place } {
+    let t = terminal_at(this_terminal())
+    list_from(Memory { start: t + T_PERSON, size: smaller(Cpu.load64(t + T_PERSON_SIZE), LONGEST_PERSON) })
+}
+
+/// The `as` command: from now on, the programs you start in this window are this person's.
+fn as_command(line: Vec<u64>) needs { Cpu, Place } {
+    let at: u64 = 0
+    let name = next_word(line, mut at)
+    if name.len() == 0 { show_name("Programs you start in this window are for ", person_here(), ". To change that, type as atom or as supervisor.\n"); return }
+    if next_word(line, mut at).len() > 0 { print("One name at a time, please.\n"); return }
+    let person = if name.len() > LONGEST_PERSON { Person { problem: "", is_there: false, grants: 0, places: [] } } else { person_called(name) }
+    if person.problem.len() > 0 { print("/rights.txt can't be read, so nobody may do anything. "); print(person.problem); return }
+    if !person.is_there { show_name("There's nobody called ", name, ". Type rights to see who there is.\n"); return }
+
+    // Make the folders they may change, if they aren't there yet.
+    let kind: u64 = 0
+    let place: Vec<u8> = []
+    for b in person.places {
+        if kind == 0 { kind = b.to_u64(); continue }
+        if b != 0 { place.push(b); continue }
+        if kind == PLACE_TO_CHANGE && place.len() > 0 {
+            let problem = make_folders_to(place)
+            if problem.len() > 0 { print(problem) }
+        }
+        kind = 0
+        place = []
+    }
+    set_person_of(terminal_at(this_terminal()), name)
+    let home = bytes_of("/home/")
+    for b in name { home.push(b) }
+    if look_at_file(home).is_folder { let _ = set_current_folder(home) }
+    show_name("From now on, programs you start in this window are for ", name, ".")
+    print(" This prompt itself can still do everything.\n")
+}
+
+/// Makes a folder, and the ones above it. It's fine if they're there.
+fn make_folders_to(path: Vec<u8>) -> str needs { Cpu, Place } {
+    let above: Vec<u8> = []
+    for i: u64 in 0..path.len() {
+        above.push(path[i])
+        if i + 1 < path.len() && path[i + 1] != 47 { continue }
+        if look_at_file(above).problem != FILE_NOT_FOUND { continue }
+        let problem = make_folder(above)
+        if problem.len() > 0 { return problem }
+    }
+    ""
+}
+
+
+// ---- What a program may do for them ----
+
+/// Notes who a program is for: the person of this terminal, or of the program that started it.
+fn note_person(program: u64) needs { Cpu, Place } {
+    let parent = Cpu.load64(program + P_STARTED_BY)
+    if parent != 0 {
+        copy_into(Memory { start: program + P_PERSON, size: PERSON_SIZE }, 0, Memory { start: parent + P_PERSON, size: PERSON_SIZE })
+        return
+    }
+    let name = person_here()
+    let person = person_called(name)
+    if person.problem.len() > 0 { return } // no rights at all. grants_for says why
+    let record = Memory { start: program + P_PERSON, size: PERSON_SIZE }
+    set64(record, PERSON_NAME_SIZE, name.len())
+    for i: u64 in 0..name.len() { set8(record, PERSON_NAME + i, name[i].to_u64()) }
+    let places = part_of(record, PERSON_PLACES, PERSON_SIZE - PERSON_PLACES)
+    if person.places.len() >= places.size { print("Your line in /rights.txt names too many folders, so none of them count.\n") } else {
+        for i: u64 in 0..person.places.len() { set8(places, i, person.places[i].to_u64()) } // the record is all 0, so that ends it
+    }
+    set64(record, PERSON_MAY, person.grants)
+}
+
+fn name_of_person(program: u64) -> Vec<u8> needs { Cpu } {
+    let record = Memory { start: program + P_PERSON, size: PERSON_SIZE }
+    list_from(part_of(record, PERSON_NAME, smaller(get64(record, PERSON_NAME_SIZE), LONGEST_PERSON)))
+}
+
+fn person_may_all(program: u64) -> bool needs { Cpu } { Cpu.load64(program + P_PERSON + PERSON_MAY) & MAY_ALL != 0 }
+
+/// Whether the program's person may have this grant.
+fn person_has(program: u64, which: u64) -> bool needs { Cpu } { Cpu.load64(program + P_PERSON + PERSON_MAY) & which == which }
+
+/// Whether the program's person may use this path. Another name for the same file, with a ~, can only lead to fewer rights.
+fn person_may_use(program: u64, path: Vec<u8>, changes: bool) -> bool needs { Cpu } {
+    if person_may_all(program) || !changes && is_at_or_below(path, bytes_of("/bin")) { return true }
+    for place in places_of_person(program, changes) { if is_at_or_below(path, place) { return true } }
+    false
+}
+
+/// Whether this is above one of their folders. They may see that it's there, but not what else is in it.
+fn is_above_a_place(program: u64, path: Vec<u8>) -> bool needs { Cpu } {
+    for place in places_of_person(program, false) { if is_at_or_below(place, path) { return true } }
+    false
+}
+
+/// Their folders themselves, such as /home/atom. Moving or deleting one would change the folder above it.
+fn is_place_of_person(program: u64, path: Vec<u8>) -> bool needs { Cpu } {
+    for place in places_of_person(program, false) { if is_same_name(path, place) { return true } }
+    false
+}
+
+fn places_of_person(program: u64, to_change: bool) -> Vec<Vec<u8>> needs { Cpu } {
+    let record = Memory { start: program + P_PERSON, size: PERSON_SIZE }
+    let found: Vec<Vec<u8>> = []
+    let at = PERSON_PLACES
+    while at < PERSON_SIZE && get8(record, at) != 0 {
+        let kind = get8(record, at)
+        let place: Vec<u8> = []
+        at += 1
+        while at < PERSON_SIZE && get8(record, at) != 0 { place.push(get8(record, at).to_u8()); at += 1 }
+        at += 1
+        if kind == PLACE_TO_CHANGE || !to_change { found.push(place) }
+    }
+    found
+}
+
+/// Remembers that it was the person who may not, so that we don't say to grant it to the program.
+fn note_not_for_person(program: u64) needs { Cpu } { Cpu.store64(program + P_NOT_FOR_PERSON, 1) }

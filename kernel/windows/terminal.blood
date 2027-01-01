@@ -59,6 +59,9 @@ const T_WHEEL_WAS_UP: u64 = T_WHEEL + 8 // for an editor: which way that was
 const T_TAKER: u64 = T_WHEEL_WAS_UP + 8 // that program, or 0
 const T_CTRL_C_WAITS: u64 = T_TAKER + 8 // 1 if it hasn't read the last Ctrl-C yet
 const T_CLOSE_BY: u64 = T_TAKER + 16 // when it has to have ended, once the window is closed
+// Who it belongs to: see people.blood.
+const T_PERSON_SIZE: u64 = T_TAKER + 24
+const T_PERSON: u64 = T_TAKER + 32 // up to LONGEST_PERSON bytes
 const TERMINAL_SIZE: u64 = 45056
 
 // States.

@@ -1,7 +1,7 @@
 # Users and rights: a design for later
 
-This is partly a design. Programs only get what they're granted: that works, and `README.md` says how to use it. There are no
-users yet, and only the start of a tree. "What exists now" has the details.
+This is partly a design. Programs only get what they're granted, and never more than their person may do: that works, and `README.md` says
+how to use it. There's no logging in yet, and only the start of a tree. "What exists now" has the details.
 
 The goal is one model from the start, for who you are, what you may do, which machines you can use and
 which files you can see. Unix got there in pieces: passwd, NIS, LDAP, PAM, Kerberos, sudo, setuid, ACLs.
@@ -191,7 +191,10 @@ Two rules, because tokens get stolen and people leave:
 - **Grants**, in `grants.blood`. A program starts with its terminal, `/bin` to read and the files you name. More comes from the list in that
   file, and from `/rights.txt`. The limits stick to the handles, and the kernel checks them each time one is used. So
   they also hold for what a program starts.
-- **The list is a tree**: a path on each line, rights that flow down, and filters. It only has programs in it so far, and the names
+- **People**, in `people.blood`. Each window belongs to somebody, and so does each program, from the one you start to the last one that it starts. The
+  kernel checks what the person may use next to what the program is granted, and both have to say yes. A program keeps a copy from when it started,
+  so a right that's taken away counts from the next start.
+- **The list is a tree**: a path on each line, rights that flow down, and filters. It has programs and people in it so far, and the names
   of the grants are coarse: `network` is all of it.
 - **Three places are out of bounds**, whatever a program is granted: it can't change `/rights.txt` or anything in `/bin`, or read the token
   for `git push` unless it's granted that. In the tree these would be filters. For now they're in the code.
@@ -212,6 +215,7 @@ Each step is useful by itself.
 3. **The browser with no folder but its own**, then a worker for each page.
 4. **A shell that is a program**, with `ls`, `edit` and the others as programs too. *Done.*
 5. **Users, and logging in**, starting with `supervisor` and `atom`. They get that shell, and not the kernel's prompt. Each program belongs to whoever started it, and so do the programs it starts.
+   `logging-in.md` has the plan. *Its first two parts are done: programs belong to people. There's no login yet.*
 6. **The tree**, with rights that flow down, and filters. For files it needs a file system that can store owners and rights.
 7. **The window** that shows the tree.
 8. **Several machines.**

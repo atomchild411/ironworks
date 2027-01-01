@@ -50,7 +50,14 @@ const P_WANTED: u64 = 680 // 1 for each thing it wanted and isn't granted, 8 byt
 const P_GRANTS: u64 = 728 // what it's granted
 const P_FILE_SIZE: u64 = 736 // the path of its file
 const P_KEEPS_GOING: u64 = 744 // 1 if Ctrl-C only stops what it started, for a shell
+const P_NOT_FOR_PERSON: u64 = 752 // 1 if it wanted something that its person may not do
 const P_FILE: u64 = 1024 // up to LONGEST_PATH bytes
+const P_PERSON: u64 = 1536 // who it's for, and what they may use: see people.blood. It holds:
+const PERSON_MAY: u64 = 0
+const PERSON_NAME_SIZE: u64 = 8
+const PERSON_NAME: u64 = 16 // up to LONGEST_PERSON bytes
+const PERSON_PLACES: u64 = 48
+const PERSON_SIZE: u64 = 2048
 const MOST_BLOCKS: u64 = 64
 
 const MOST_PROGRAM_AREAS: u64 = 8192

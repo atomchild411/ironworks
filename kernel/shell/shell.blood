@@ -34,6 +34,8 @@ pub fn blood_shell(_unused: u64) needs { Cpu, Place, Command, DiskCommand, Edito
         // The folder is in front, unless it's the main one.
         let saved = begin_print()
         put_text("iron")
+        let person = person_here()
+        if !is_same_name(person, bytes_of(SUPERVISOR)) { put_text(" as "); for b in person { put_byte(b.to_u64()) } }
         let folder = current_folder()
         if folder.len() > 0 { put_text(" ") }
         for b in folder { put_byte(b.to_u64()) }
@@ -152,6 +154,8 @@ fn run_command(line: Vec<u64>) needs { Cpu, Place, Command, DiskCommand, EditorT
         run_file_command(COMMAND_MOVE, line, end)
     } else if is_word(line, start, end, "rights") {
         run_file_command(COMMAND_RIGHTS, line, end)
+    } else if is_word(line, start, end, "as") {
+        run_file_command(COMMAND_AS, line, end)
     } else if is_word(line, start, end, "format") {
         run_file_command(COMMAND_FORMAT, line, end)
     } else if is_word(line, start, end, "disks") {
@@ -245,6 +249,7 @@ fn help() needs { Cpu, Place } {
     print("  copy F G  copy a file to G, which can be a folder. Or cp\n")
     print("  move F G  move or rename a file or folder. Or mv\n")
     print("  rights    show what programs may do. rights P shows why for program P\n")
+    print("  as        who the programs you start in this window are for, such as: as atom\n")
     print("  rights give P G  let program P use G, such as network. rights take P G takes it away\n")
     print("  format D  make disk D ready for files\n")
     print("  disks     list the disks\n")

@@ -1,4 +1,4 @@
-/// The `rights` command: shows what programs are granted and why, and changes it. What it changes is in /rights.txt. The
+/// The `rights` command: shows what programs are granted and why, what people may do, and changes it. What it changes is in /rights.txt. The
 /// rules are in kernel/programs/grants.blood.
 ///
 /// Only the kernel's own prompt has this command, so programs can't use it. A program that's running keeps what it
@@ -6,6 +6,7 @@
 namespace ironworks
 
 const RIGHTS_USE: str = "Type rights, or rights browser, or rights give browser network, or rights take browser network.\n"
+const PEOPLE_USE: str = "Type rights atom, or rights give atom network, or rights give atom /shared=folder:read, or rights take atom /shared.\n"
 const RIGHTS_ABOUT: [str; 8] = ["the folder you're in, to read and change", "the folder you're in, to read", "other computers", "drawing in its window", "your access token for git push", "", "acting for you: the whole disk, and Ctrl-C only stops what it started", "the files you name are only to read, not to change"]
 
 fn rights_command(line: Vec<u64>) needs { Cpu, Place } {
@@ -20,26 +21,32 @@ fn rights_command(line: Vec<u64>) needs { Cpu, Place } {
     let gives = is_same_name(words[0], bytes_of("give"))
     let takes = is_same_name(words[0], bytes_of("take"))
     if !gives && !takes {
-        if words.len() > 1 { print(RIGHTS_USE) } else { let _ = show_rights(place_meant(words[0])) }
+        if words.len() > 1 { print(RIGHTS_USE); return }
+        let place = place_meant(words[0])
+        if is_about_people(place) { show_person(place) } else { let _ = show_rights(place) }
         return
     }
     if words.len() < 3 { print(RIGHTS_USE); return }
+    let place = place_meant(words[1])
+    if is_about_people(place) { change_person(place, words, gives); return }
     let grants: u64 = 0
     for i: u64 in 2..words.len() {
         let grant = grant_called(words[i])
         if grant == 0 { show_name("There's nothing to grant called ", words[i].clone(), GRANTS_THERE_ARE); return }
         grants = grants | grant
     }
-    change_rights(place_meant(words[1]), grants, gives)
+    change_rights(place, grants, gives)
 }
 
-/// As when you run a program: a name alone is in /bin, and with a / it's from the folder you're in.
+/// As when you run a program: a name alone is in /bin, and with a / it's from the folder you're in. If there's no such
+/// program, it can be a person.
 fn place_meant(word: Vec<u8>) -> Vec<u8> needs { Cpu, Place } {
     let has_slash = false
     for b in word { if b == 47 { has_slash = true } }
     let path = if has_slash { place_called(full_path(word)) } else { path_of(word) }
     let looked = look_at_file(path)
-    if looked.problem.len() == 0 { looked.path } else { path } // the name as it is on the disk
+    if looked.problem.len() == 0 { return looked.path } // the name as it is on the disk
+    if !has_slash && person_called(word).is_there { person_place(word) } else { path }
 }
 
 fn list_rights() needs { Cpu, Place } {
@@ -57,13 +64,18 @@ fn list_rights() needs { Cpu, Place } {
         put_text("  ")
         put_whole_path(line.path)
         for _i: u64 in line.path.len()..larger(line.path.len(), 24) { put_text(" ") }
-        if line.grants == 0 { put_text(" nothing") }
-        put_grants(line.grants)
+        if is_about_people(line.path) {
+            put_text(if line.text.len() == 0 { " nothing" } else { " " })
+            for b in line.text { put_byte(b.to_u64()) }
+        } else {
+            if line.grants == 0 { put_text(" nothing") }
+            put_grants(line.grants)
+        }
         if !line.is_ours { put_text("   (in /rights.txt)") }
         put_text("\n")
         end_print(saved)
     }
-    print("Every program also gets its terminal, /bin to read, and the files you name after it.\n")
+    print("Every program also gets its terminal, /bin to read, and the files you name after it. But never more than its person may do.\n")
 }
 
 fn comes_before(a: Vec<u8>, b: Vec<u8>) -> bool {
@@ -181,3 +193,88 @@ fn push_rights_line(mut data: Vec<u8>, path: Vec<u8>, grants: u64) {
 // For when we're printing already.
 fn put_whole_path(path: Vec<u8>) needs { Cpu, Place } { if path.len() == 0 { put_text("/") }; for b in path { put_byte(b.to_u64()) } }
 fn put_grants(grants: u64) needs { Cpu, Place } { for i: u64 in 0..GRANT_WORDS.len() { if grants >> i & 1 == 1 { put_text(" "); put_text(GRANT_WORDS[i]) } } }
+
+
+// ---- People ----
+
+fn show_person(path: Vec<u8>) needs { Cpu, Place } {
+    let rights = read_rights()
+    if rights.problem.len() > 0 { print("/rights.txt can't be read, so nobody may do anything. "); print(rights.problem); return }
+    let count: u64 = 0
+    let words_shown: u64 = 0
+    let saved = begin_print()
+    for i in lines_about(rights.lines, path) {
+        let line = rights.lines[i].clone()
+        if !is_about_people(line.path) { continue }
+        if count == 0 { put_whole_path(path); put_text(" may use /bin to read, and:\n") }
+        count += 1
+        for word in words_of(line.text) {
+            put_text("  ")
+            for b in word { put_byte(b.to_u64()) }
+            for _i: u64 in word.len()..24 { put_text(" ") }
+            put_text(" from ")
+            put_whole_path(line.path)
+            put_text(if line.is_ours { ", which comes with Ironworks\n" } else { " in /rights.txt\n" })
+        }
+        words_shown += words_of(line.text).len()
+    }
+    if count > 0 && words_shown == 0 { put_text("  nothing else\n") }
+    if count == 0 { put_text("There's nobody at "); put_whole_path(path); put_text(". To add someone, type rights give, that, and what they may use.\n") }
+    end_print(saved)
+}
+
+/// Writes the file again with a new line for this person. `words` is what was typed, and what to change starts at the third.
+fn change_person(path: Vec<u8>, words: Vec<Vec<u8>>, gives: bool) needs { Cpu, Place } {
+    let name = last_name(path)
+    if name.len() > LONGEST_PERSON || path.len() > person_place(name).len() { print("That name is too long, or has a / in it.\n"); return }
+    for i: u64 in 2..words.len() {
+        let none = Person { problem: "", is_there: false, grants: 0, places: [] }
+        let is_folder_to_take = !gives && words[i][0] == 47
+        if !is_folder_to_take && !add_to_person(mut none, words[i]) { show_name("There's nothing to allow called ", words[i].clone(), PERSON_WORDS); print(PEOPLE_USE); return }
+    }
+    let file = read_rights_file()
+    if file.problem.len() > 0 { print("/rights.txt can't be read, so it can't be changed either. "); print(file.problem); return }
+    let texts = lines_of(file.data)
+    let now: Vec<Vec<u8>> = []
+    let has_line = false
+    for text in texts { if is_line_about(text, path) { has_line = true; add_words_after_path(mut now, text) } }
+    if !has_line { for text in OUR_PEOPLE { if is_line_about(bytes_of(text), path) { add_words_after_path(mut now, bytes_of(text)) } } }
+
+    // Take out what it replaces, or takes away. For folders that goes by the path, whatever comes after the =.
+    let new: Vec<Vec<u8>> = []
+    for word in now {
+        let goes = false
+        for i: u64 in 2..words.len() { if is_same_right(word, words[i]) { goes = true } }
+        if !goes { new.push(word.clone()) }
+    }
+    if gives { for i: u64 in 2..words.len() { new.push(words[i].clone()) } }
+
+    let data: Vec<u8> = []
+    for text in texts { if !is_line_about(text, path) { for b in text { data.push(b) }; data.push(10) } }
+    for b in path { data.push(b) }
+    for word in new { data.push(32); for b in word { data.push(b) } }
+    data.push(10)
+    if data.len() > LONGEST_RIGHTS { print("/rights.txt would get too big.\n"); return }
+    let problem = save_file(bytes_of(RIGHTS_FILE), data)
+    if problem.len() > 0 { print(problem); return }
+    write_held_files() // so that it's on the disk before we say so
+    show_person(path)
+    print("This counts for programs that start from now on.\n")
+}
+
+fn is_line_about(text: Vec<u8>, path: Vec<u8>) -> bool {
+    let words = words_of(text)
+    words.len() > 0 && words[0][0] == 47 && is_same_name(place_called(words[0]), path)
+}
+
+fn add_words_after_path(mut list: Vec<Vec<u8>>, text: Vec<u8>) {
+    let words = words_of(text)
+    for i: u64 in 1..words.len() { list.push(words[i].clone()) }
+}
+
+fn is_same_right(a: Vec<u8>, b: Vec<u8>) -> bool {
+    if a[0] != 47 || b[0] != 47 { return is_same_name(a, b) }
+    let x = folder_in_word(a)
+    let y = folder_in_word(b)
+    is_same_name(place_called(if x.len() > 0 { x } else { a }), place_called(if y.len() > 0 { y } else { b }))
+}

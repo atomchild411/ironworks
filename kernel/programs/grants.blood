@@ -48,8 +48,9 @@ const GRANTED: [str; 16] = [
     "/bin/wc names:read",
 ]
 
-/// One line of the list. `is_ours` if it's from GRANTED and not from the file.
-struct RightsLine { path: Vec<u8>, grants: u64, is_ours: bool }
+/// One line of the list. `is_ours` if it's from GRANTED or OUR_PEOPLE and not from the file. `text` is what comes after
+/// the path, for a person's line: see people.blood.
+struct RightsLine { path: Vec<u8>, grants: u64, is_ours: bool, text: Vec<u8> }
 
 /// All the lines that count: the ones in the file, and ours for what the file has no lines for.
 struct Rights { problem: str, lines: Vec<RightsLine> }
@@ -60,7 +61,10 @@ fn read_rights() -> Rights needs { Cpu, Place } {
     if file.problem.len() > 0 { return Rights { problem: file.problem, lines: [] } }
     for text in lines_of(file.data) { add_rights_line(mut lines, text, false) }
     let count = lines.len()
-    for text in GRANTED {
+    let all_ours: Vec<str> = []
+    for text in GRANTED { all_ours.push(text.clone()) }
+    for text in OUR_PEOPLE { all_ours.push(text.clone()) }
+    for text in all_ours {
         let ours: Vec<RightsLine> = []
         add_rights_line(mut ours, bytes_of(text), true)
         let is_replaced = false
@@ -101,6 +105,7 @@ fn grants_for(path: Vec<u8>) -> u64 needs { Cpu, Place } {
 
 fn grants_in(lines: Vec<RightsLine>, path: Vec<u8>) -> u64 {
     let grants: u64 = 0
+    if is_about_people(path) { return 0 } // a folder on the disk with that name gets nothing by mistake
     for i in lines_about(lines, path) { grants = grants | lines[i].grants }
     if grants & GRANT_SHELL != 0 { grants = grants | GRANT_FOLDER }
     if grants & GRANT_FOLDER != 0 { grants = grants | GRANT_READ_FOLDER }
@@ -120,13 +125,27 @@ fn add_rights_line(mut lines: Vec<RightsLine>, text: Vec<u8>, is_ours: bool) nee
     let words = words_of(text)
     if words.len() == 0 || words[0][0] == 35 { return } // nothing, or a # and a remark
     if words[0][0] != 47 { show_name("In /rights.txt, a line has to start with a path, such as /bin/time: ", words[0].clone(), "\n"); return }
+    if is_about_people(words[0]) { add_person_line(mut lines, words, is_ours); return }
     let grants: u64 = 0
     for i: u64 in 1..words.len() {
         let grant = grant_called(words[i])
         if grant == 0 { show_name("In /rights.txt, there's a word I don't know: ", words[i].clone(), GRANTS_THERE_ARE) }
         grants = grants | grant
     }
-    lines.push(RightsLine { path: place_called(words[0]), grants: grants, is_ours: is_ours })
+    lines.push(RightsLine { path: place_called(words[0]), grants: grants, is_ours: is_ours, text: [] })
+}
+
+fn add_person_line(mut lines: Vec<RightsLine>, words: Vec<Vec<u8>>, is_ours: bool) needs { Cpu, Place } {
+    let person = Person { problem: "", is_there: true, grants: 0, places: [] }
+    let text: Vec<u8> = []
+    let filter: u64 = 0
+    for i: u64 in 1..words.len() {
+        if !add_to_person(mut person, words[i]) { show_name("In /rights.txt, there's a word I don't know: ", words[i].clone(), PERSON_WORDS); continue }
+        if grant_called(words[i]) == GRANT_FILTER { filter = GRANT_FILTER }
+        if text.len() > 0 { text.push(32) }
+        for b in words[i] { text.push(b) }
+    }
+    lines.push(RightsLine { path: place_called(words[0]), grants: filter, is_ours: is_ours, text: text })
 }
 
 const GRANTS_THERE_ARE: str = ". These are fine: folder, folder:read, network, window, token, filter, shell, names:read.\n"
@@ -208,22 +227,24 @@ fn named_in(thing: Memory) -> Vec<u8> needs { Cpu } { list_from(Memory { start: 
 
 /// Whether a program may use this path through this folder. If not, we remember what it wanted, to tell you.
 fn may_use_path(program: u64, folder: Memory, path: Vec<u8>, changes: bool) -> bool needs { Cpu, Place } {
-    let kept = kept_from(folder, path, changes)
+    let kept = kept_from(program, folder, path, changes)
     if kept != 0 { note_wanted(program, kept); return false }
-    if allows_path(folder, path, changes) { return true }
+    let is_for_person = person_may_use(program, path, changes)
+    if is_for_person && allows_path(folder, path, changes) { return true }
     // Programs made for Unix try to keep things in a folder called .blood. They manage without, so it's not worth a word.
     let own = start_of(folder)
     push_text(mut own, "/.blood")
-    if !is_at_or_below(path, own) { note_wanted(program, if changes { GRANT_FOLDER } else { GRANT_READ_FOLDER }) }
+    if is_at_or_below(path, own) { return false }
+    if is_for_person { note_wanted(program, if changes { GRANT_FOLDER } else { GRANT_READ_FOLDER }) } else { note_not_for_person(program) }
     false
 }
 
 /// A few places are out of bounds, whatever a program is granted. Returns what to note, or 0 if this isn't one.
-fn kept_from(folder: Memory, path: Vec<u8>, changes: bool) -> u64 needs { Cpu, Place } {
+fn kept_from(program: u64, folder: Memory, path: Vec<u8>, changes: bool) -> u64 needs { Cpu, Place } {
     // A file has two names on FAT32, and the other one has a ~ in it. These places could be meant by that.
     let real = path.clone()
     for b in path { if b == 126 { let looked = look_at_file(path); if looked.problem.len() == 0 { real = looked.path.clone() }; break } }
-    if get64(folder, THING_GRANTS) & GRANT_TOKEN == 0 && is_same_name(real, bytes_of(TOKEN_PLACE)) { return GRANT_TOKEN }
+    if (get64(folder, THING_GRANTS) & GRANT_TOKEN == 0 || !person_has(program, GRANT_TOKEN)) && is_same_name(real, bytes_of(TOKEN_PLACE)) { return GRANT_TOKEN }
     if changes && (is_at_or_below(real, bytes_of("/bin")) || is_same_name(real, bytes_of(RIGHTS_FILE))) { return WANTED_KEPT }
     0
 }
@@ -263,6 +284,7 @@ fn leads_to_named(folder: Memory, path: Vec<u8>) -> bool needs { Cpu } {
 
 /// Whether a thing has this grant. If not, we remember that.
 fn has_grant(program: u64, thing: Memory, which: u64) -> bool needs { Cpu } {
+    if !person_has(program, which) { note_not_for_person(program); return false }
     if get64(thing, THING_GRANTS) & which != 0 { return true }
     note_wanted(program, which)
     false
@@ -273,8 +295,9 @@ fn note_wanted(program: u64, which: u64) needs { Cpu } {
     for i: u64 in 0..6 { if which == 1 << i { Cpu.store64(program + P_WANTED + i * 8, 1) } }
 }
 
-/// Looks up what a new program is granted, by where its file is.
+/// Looks up who a new program is for, and what it's granted, by where its file is.
 fn note_file(program: u64, path: Vec<u8>) needs { Cpu, Place } {
+    note_person(program)
     Cpu.store64(program + P_GRANTS, grants_for(path))
     if path.len() > LONGEST_PATH { return }
     for i: u64 in 0..path.len() { Cpu.store8(program + P_FILE + i, path[i].to_u64()) }
@@ -292,7 +315,13 @@ fn show_wanted(program: u64) needs { Cpu, Place } {
     missing = wanted & ~grants
     let saved = begin_print()
     if Cpu.load64(program + P_WANTED + 5 * 8) == 1 { put_text("It wanted to change something in /bin, or /rights.txt. Programs can't.\n") }
+    if Cpu.load64(program + P_NOT_FOR_PERSON) == 1 && name_of_person(program).len() > 0 {
+        put_text("It wanted something that ")
+        for b in name_of_person(program) { put_byte(b.to_u64()) }
+        put_text(" may not do.\n")
+    }
     if wanted & grants != 0 { put_text("It couldn't use everything it's granted, because what started it isn't granted that.\n") }
+    if missing & GRANT_TOKEN != 0 && !person_has(program, GRANT_TOKEN) { missing = missing & ~GRANT_TOKEN }
     if missing & GRANT_TOKEN != 0 { missing = missing & ~GRANT_TOKEN; put_text("It tried to read your access token for git push, and didn't get it. Be careful with this program.\n") }
     if missing != 0 {
         put_text("It isn't granted everything it wanted. If you trust it with that, type:\n    rights give ")
