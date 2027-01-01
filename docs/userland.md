@@ -156,12 +156,10 @@ What is missing, in order:
 1. **Blood's runtime outside the kernel**, with threads. **Done:** this was step 3 above.
 2. **Room for a compiler.** **Done.** One program can use most of the machine's memory, files
    can be up to 4 GB, and disks as big as FAT32 allows. Programs can start other programs.
-3. **ARM code for BloodOS. Half done.** In our copy of the compiler, Blood's generator writes the
-   kernel, the programs and the library code they use. LLVM still packs that code into object files and
-   writes what is listed below. Next: write the ELF files ourselves. Blood already does this for Intel
-   Linux without LLVM, so there is a pattern to follow.
-4. **The runtime and standard library** through Blood's own generator, plus the
-   functions it turns down.
+3. **ARM code for BloodOS. Done, but slow.** In our copy of the compiler, Blood writes every object
+   file for the kernel and the programs itself. LLVM makes none of them.
+4. **Faster code from Blood's generator**, including the functions it turns down and the runtime.
+   Today those go through a simple translator that keeps every value in memory.
 5. **An assembler and a linker in Blood**, for our own assembly files, the kernel
    image and the UEFI file.
 6. **Build the kernel on BloodOS**, then the compiler. The proof is a compiler
@@ -174,18 +172,26 @@ Our copy of the compiler is `blood-bloodos`, next to this folder, on the branch 
 `BLOOD_NATIVE_ARM64=1` turns the generator on. Without it, the compiler writes exactly what an unchanged one
 does. BloodOS itself is still built with the official compiler.
 
-In the library build of our programs, the generator wrote 477 functions and turned down 2, both exported
-to C. In the finished `primes`, 1,835 KB of code is the generator's and 25 KB is not. The 25 KB is Blood's
-runtime core, our own assembly, functions exported to C, and `memcpy` and friends from Rust's library.
+With it on, Blood makes all 58 object files of the kernel's library and all 39 of the programs'. A batch
+of code that has something new in it goes to LLVM instead. `BLOOD_PACK=log` says so and why, so look there after
+changing the kernel, a program or Blood. `BLOOD_PACK=0` gives LLVM every batch.
 
-| In Parallels, kernel and programs | LLVM | Blood's generator |
+Three things still come from elsewhere:
+- clang assembles our `.S` files, and Rust's `lld` links everything. That is step 5.
+- `memcpy` and friends come from Rust's library.
+- The compiler still looks LLVM up when it starts, to tell its saved files apart. It won't run on BloodOS
+  until that goes.
+
+The code uses ARM's newer atomic instructions, so it needs ARMv8.1 or later. Every Apple silicon Mac has them.
+
+| In Parallels, kernel and programs | LLVM | Blood |
 |---|---|---|
-| `primes 3000000`, one thread | 210 to 234 ms | 365 to 367 ms |
-| `primes 3000000`, 4 cores | 58 to 60 ms | 89 ms |
-| `sort 1000000` | 3 to 5 ms | 73 to 74 ms |
+| `primes 3000000`, one thread | 210 to 234 ms | 354 to 395 ms |
+| `primes 3000000`, 4 cores | 58 to 60 ms | 89 to 91 ms |
+| `sort 1000000` | 3 to 5 ms | 87 ms |
 | A small block of memory, taken and given back | 6 ns | about 200 ns |
-| `hello`, size on disk | 0.6 MB | 1.9 MB |
-| The kernel's UEFI file, with its programs | 5.2 MB | 15.9 MB |
+| `hello`, size on disk | 0.6 MB | 2.0 MB |
+| The kernel's UEFI file, with its programs | 5.2 MB | 17.1 MB |
 
 So the generator has to get better before BloodOS should use it every day. Short loops over lists and
 the memory code lose the most. Nothing has measured the network or the disks yet.
