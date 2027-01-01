@@ -375,7 +375,7 @@ cpu_disks_lock:     .skip 64
 
 // Which numbers programs have. The CPU tells their memory apart by these: see kernel/programs/program_memory.blood.
 .global cpu_program_numbers
-cpu_program_numbers: .skip 256
+cpu_program_numbers: .skip 2056
 
 // The disk with files. kernel/files/fat32.blood says what's in it.
 .global cpu_files

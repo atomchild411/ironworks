@@ -1,0 +1,291 @@
+/// Shows who may do what, and what running programs can use: admin. It only looks, and can't change anything.
+///
+/// The arrow keys, those of vi, or a click select something. Right and left open and close a part of the tree. Esc or q ends it.
+///
+/// It asks the kernel again every second for what's running, and every few seconds for the rights. It draws its own
+/// pixels, with the letters that the desktop uses.
+namespace programs
+
+const ROW_HEIGHT: u64 = 26
+const TREE_MARGIN: u64 = 12
+const PAGE_MARGIN: u64 = 24
+const SECOND: u64 = 1000000000
+
+/// The window, its colours, and the letters: where they are in memory.
+struct Sheet { pixels: u64, width: u64, height: u64, paper: u64, ink: u64, dim: u64, line: u64, accent: u64, on_accent: u64, letters: u64 }
+
+struct Admin { facts: RightsFacts, open: Vec<str>, selected: str, tree_from: u64, page_from: u64, turned: u64 }
+
+@export("program_admin")
+pub fn admin_program(terminal: u64, _folder: u64, _words: u64, _words_size: u64) needs { System } {
+    let s = Sheet { pixels: 0, width: 0, height: 0, paper: 0, ink: 0, dim: 0, line: 0, accent: 0, on_accent: 0, letters: allocate(LETTERS_SIZE, HEADER, false) }
+    if s.letters == 0 || System.call(CALL_LETTERS, s.letters, LETTERS_SIZE, 0, 0) != 0 { print(errors_to(), "There isn't enough memory for the window.\n"); exit(1); return }
+    let a = Admin { facts: RightsFacts { problem: "", subjects: [], running: [] }, open: ["people", "programs", "running", "devices", "files"], selected: "people", tree_from: 0, page_from: 0, turned: 0 }
+    read_subjects(mut a.facts)
+    read_running(mut a.facts)
+    if a.facts.problem.len() > 0 && a.facts.subjects.len() == 0 { print(errors_to(), "${a.facts.problem}\n"); exit(1); return }
+    set_window_title(terminal, "Rights")
+    let round: u64 = 0
+    let next = ask_machine(ASK_CLOCK) + SECOND
+    while true {
+        let now = ask_machine(ASK_CLOCK)
+        let events = next_window_events(terminal, if s.pixels == 0 { FOREVER } else if next > now { next - now } else { 0 })
+        if events.len() == 0 && s.pixels == 0 { break } // it can't draw here
+        for event in events {
+            if event.kind == EVENT_SIZE_CHANGED {
+                if s.pixels != 0 { release(s.pixels) }
+                s.width = event.a
+                s.height = event.b
+                s.pixels = allocate((event.a + 1) * (event.b + 1) * 4, HEADER, false)
+                if s.pixels == 0 { print(errors_to(), "There isn't enough memory for the window.\n"); exit(1); return }
+            }
+            if event.kind == EVENT_LOOK_CHANGED { s.paper = event.a; s.ink = event.b; s.dim = event.c; s.line = event.d; s.accent = event.e; s.on_accent = event.f }
+            if event.kind == EVENT_KEY && (event.a == USB_ESCAPE || event.c == 113 || event.c == 27) { return }
+            if event.kind == EVENT_KEY { use_admin_key(mut a, s, event) }
+            if event.kind == EVENT_BUTTON_DOWN && event.e == 1 { use_admin_click(mut a, s, event.a, event.b) }
+            if event.kind == EVENT_WHEEL { turn_wheel(mut a, s, event) }
+        }
+        if s.pixels == 0 { continue }
+        if ask_machine(ASK_CLOCK) >= next {
+            round += 1
+            read_running(mut a.facts)
+            if round % 4 == 0 { read_subjects(mut a.facts) }
+            next = ask_machine(ASK_CLOCK) + SECOND
+        } else if events.len() == 0 { continue }
+        draw_admin(mut a, s)
+        if show_in_window(terminal, s.pixels, 0, 0, s.width, s.height, s.width * 4) != 0 { break }
+    }
+    print(errors_to(), "It can't draw here. That needs a window, and the right `window`.\n")
+    exit(1)
+}
+
+const USB_ENTER: u64 = 40 // the keys' USB numbers
+const USB_ESCAPE: u64 = 41
+const USB_PAGE_UP: u64 = 75
+const USB_PAGE_DOWN: u64 = 78
+const USB_RIGHT: u64 = 79
+const USB_LEFT: u64 = 80
+const USB_DOWN: u64 = 81
+const USB_UP: u64 = 82
+
+fn rows_in(s: Sheet) -> u64 { if s.height < ROW_HEIGHT * 2 { 1 } else { (s.height - TREE_MARGIN) / ROW_HEIGHT } }
+fn tree_width(s: Sheet) -> u64 { if s.width > 840 { 280 } else { s.width / 3 } }
+
+fn place_in_tree(tree: Vec<Branch>, key: str) -> u64 {
+    for i: u64 in 0..tree.len() { if tree[i].key == key { return i } }
+    tree.len()
+}
+
+fn select_row(mut a: Admin, s: Sheet, tree: Vec<Branch>, at: u64) {
+    if at >= tree.len() { return }
+    a.selected = tree[at].key.clone()
+    a.page_from = 0
+    if at < a.tree_from { a.tree_from = at }
+    if at >= a.tree_from + rows_in(s) { a.tree_from = at + 1 - rows_in(s) }
+}
+
+fn open_or_close(mut a: Admin, key: str) {
+    let left: Vec<str> = []
+    for k in a.open { if k != key { left.push(k.clone()) } }
+    if left.len() == a.open.len() { left.push(key.clone()) }
+    a.open = left
+}
+
+fn use_admin_key(mut a: Admin, s: Sheet, event: WindowEvent) {
+    let tree = tree_of(a.facts, a.open)
+    let at = place_in_tree(tree, a.selected)
+    if at == tree.len() { select_row(mut a, s, tree, 0); return } // it's gone
+    let c = event.c
+    let key = if c == 106 { USB_DOWN } else if c == 107 { USB_UP } else if c == 104 { USB_LEFT } else if c == 108 { USB_RIGHT } else { event.a } // j, k, h and l, as in vi
+    if key == USB_DOWN { select_row(mut a, s, tree, at + 1) }
+    if key == USB_UP && at > 0 { select_row(mut a, s, tree, at - 1) }
+    if key == USB_PAGE_DOWN { a.page_from += rows_in(s) / 2 }
+    if key == USB_PAGE_UP { a.page_from = if a.page_from > rows_in(s) / 2 { a.page_from - rows_in(s) / 2 } else { 0 } }
+    let b = tree[at].clone()
+    if b.has_more && (key == USB_ENTER || key == USB_RIGHT && !b.is_open || key == USB_LEFT && b.is_open) { open_or_close(mut a, b.key) }
+    if key == USB_LEFT && b.depth > 0 { // to the one it's in
+        let up = at
+        while up > 0 && tree[up].depth > 0 { up -= 1 }
+        select_row(mut a, s, tree, up)
+    }
+}
+
+fn use_admin_click(mut a: Admin, s: Sheet, x: u64, y: u64) {
+    if x >= tree_width(s) || y < TREE_MARGIN { return }
+    let tree = tree_of(a.facts, a.open)
+    let at = a.tree_from + (y - TREE_MARGIN) / ROW_HEIGHT
+    if at >= tree.len() { return }
+    select_row(mut a, s, tree, at)
+    if tree[at].has_more && x < TREE_MARGIN + 18 { open_or_close(mut a, tree[at].key) }
+}
+
+/// Trackpads send small parts of a step, so they're added up until they make a row.
+fn turn_wheel(mut a: Admin, s: Sheet, event: WindowEvent) {
+    let part: u64 = 40 // three rows for a whole step
+    let down = event.c
+    let up = event.d
+    // `turned` is how far past the last whole row it is, with room for going back.
+    let sum = a.turned + part * 1000 + down
+    if up >= sum { return }
+    sum -= up
+    let from = if event.a < tree_width(s) { a.tree_from } else { a.page_from }
+    let moved = from + sum / part
+    a.turned = sum % part
+    from = if moved > 1000 { moved - 1000 } else { 0 }
+    if event.a < tree_width(s) { a.tree_from = from } else { a.page_from = from }
+}
+
+
+// ---- Drawing ----
+
+fn draw_admin(mut a: Admin, s: Sheet) needs { System } {
+    fill_part(s, 0, 0, s.width, s.height, s.paper)
+    let split = tree_width(s)
+    fill_part(s, split, 0, 1, s.height, s.line)
+    let tree = tree_of(a.facts, a.open)
+    let rows = rows_in(s)
+    if a.tree_from + rows > tree.len() { a.tree_from = if tree.len() > rows { tree.len() - rows } else { 0 } }
+    for i: u64 in a.tree_from..tree.len() {
+        let y = TREE_MARGIN + (i - a.tree_from) * ROW_HEIGHT
+        if y >= s.height { break }
+        let b = tree[i].clone()
+        let is_selected = b.key == a.selected
+        if is_selected { fill_part(s, 0, y, split, ROW_HEIGHT, s.accent) }
+        let colour = if is_selected { s.on_accent } else { s.ink }
+        let x = TREE_MARGIN + b.depth * 18
+        if b.has_more { draw_arrow(s, x, y + 9, b.is_open, colour) }
+        let end = write_text(s, if b.has_more { BOLD } else { REGULAR }, x + 16, y + 2, split - 8, b.name, colour)
+        let _ = write_text(s, REGULAR, end + 8, y + 2, split - 8, b.note, if is_selected { s.on_accent } else { s.dim })
+    }
+
+    let page = page_about(a.facts, a.selected)
+    if a.page_from + rows > page.len() { a.page_from = if page.len() > rows { page.len() - rows } else { 0 } }
+    let left = split + PAGE_MARGIN
+    let right = if s.width > PAGE_MARGIN { s.width - PAGE_MARGIN } else { 0 }
+    if right <= left { return }
+    let wide = right - left
+    // Three columns. The one in the middle only where it's used.
+    let has_middle = false
+    for r in page { if r.b.len() > 0 { has_middle = true } }
+    let second = left + wide * 30 / 100
+    let third = left + wide * (if has_middle { 46 } else { 48 }) / 100
+    let y = TREE_MARGIN
+    for i: u64 in a.page_from..page.len() {
+        if y >= s.height { break }
+        let r = page[i].clone()
+        if r.kind == ROW_GAP { y += ROW_HEIGHT / 2; continue }
+        let is_wide = r.kind == ROW_TITLE || r.kind == ROW_NOTE
+        if is_wide {
+            for part in lines_to_fit(s, r.a, wide) { let _ = write_text(s, if r.kind == ROW_TITLE { BOLD } else { REGULAR }, left, y + 2, right, part, if r.kind == ROW_TITLE { s.ink } else { s.dim }); y += ROW_HEIGHT - 4 }
+            y += 4
+            continue
+        }
+        if r.kind == ROW_HEADING { y += 8 }
+        let colour = if r.kind == ROW_HEADING || r.kind == ROW_NO { s.dim } else { s.ink }
+        let has_dot = r.kind == ROW_YES || r.kind == ROW_NO
+        if has_dot { draw_dot(s, left, y + 8, r.kind == ROW_YES, if r.kind == ROW_YES { s.accent } else { s.dim }) }
+        let first_end = if has_middle { second } else if r.c.len() > 0 { third } else { right }
+        let _ = write_text(s, REGULAR, left + 20, y + 2, first_end - 10, r.a, colour)
+        let _ = write_text(s, REGULAR, second, y + 2, third - 10, r.b, s.dim)
+        let _ = write_text(s, REGULAR, third, y + 2, right, r.c, colour)
+        y += ROW_HEIGHT
+        fill_part(s, left, y - 1, wide, 1, s.line)
+    }
+}
+
+fn fill_part(s: Sheet, x: u64, y: u64, width: u64, height: u64, colour: u64) needs { System } {
+    for row: u64 in y..smaller(y + height, s.height) { for column: u64 in x..smaller(x + width, s.width) { System.store32(s.pixels + (row * s.width + column) * 4, colour) } }
+}
+
+/// A small triangle that points down if the part is open, and right if not.
+fn draw_arrow(s: Sheet, x: u64, y: u64, is_open: bool, colour: u64) needs { System } {
+    for i: u64 in 0..4 {
+        if is_open { fill_part(s, x + i, y + 2 + i, 8 - i * 2, 1, colour) } else { fill_part(s, x + 2 + i, y + i, 1, 8 - i * 2, colour) }
+    }
+}
+
+const ROUND_DOT: [str; 10] = ["...####...", ".##....##.", ".#......#.", "#........#", "#........#", "#........#", "#........#", ".#......#.", ".##....##.", "...####..."]
+
+fn draw_dot(s: Sheet, x: u64, y: u64, is_full: bool, colour: u64) needs { System } {
+    for row: u64 in 0..10 {
+        let first: u64 = 10
+        let last: u64 = 0
+        for i: u64 in 0..10 { if ROUND_DOT[row].byte(i) == 35 { if i < first { first = i }; last = i } }
+        for i: u64 in first..last + 1 { if is_full || ROUND_DOT[row].byte(i) == 35 { fill_part(s, x + i, y + row, 1, 1, colour) } }
+    }
+}
+
+
+// ---- Letters ----
+//
+// What CALL_LETTERS gives: Source Sans in bold, then in a normal weight. Each has the widths of characters 32 to 126, then
+// a picture of each from 33 on, with a byte for each pixel that says how much of it the letter covers.
+
+const BOLD: u64 = 0
+const REGULAR: u64 = 1
+const PICTURE_WIDTH: u64 = 18
+const PICTURE_HEIGHT: u64 = 22
+const PICTURE_LEFT: u64 = 2 // where a letter starts in its picture
+const WEIGHT_SIZE: u64 = 95 + 94 * PICTURE_WIDTH * PICTURE_HEIGHT
+const LETTERS_SIZE: u64 = WEIGHT_SIZE * 2
+
+fn letter_width(s: Sheet, weight: u64, letter: u64) -> u64 needs { System } { System.load8(s.letters + weight * WEIGHT_SIZE + letter - 32) }
+
+fn letter_at(text: str, i: u64) -> u64 { let b = text.byte(i).to_u64(); if b < 32 || b > 126 { 63 } else { b } }
+
+fn text_width(s: Sheet, weight: u64, text: str) -> u64 needs { System } {
+    let width: u64 = 0
+    for i: u64 in 0..text.len() { width += letter_width(s, weight, letter_at(text, i)) }
+    width
+}
+
+/// Writes one line, and returns where it ends. If it would go past `right`, it stops with dots.
+fn write_text(s: Sheet, weight: u64, x: u64, y: u64, right: u64, text: str, colour: u64) -> u64 needs { System } {
+    let at = x
+    let fits = x + text_width(s, weight, text) <= right
+    let dots = letter_width(s, weight, 46) * 3
+    for i: u64 in 0..text.len() {
+        let letter = letter_at(text, i)
+        let width = letter_width(s, weight, letter)
+        if !fits && at + width + dots > right {
+            if at + dots <= right { for _ in 0..3 { draw_letter(s, weight, at, y, 46, colour); at += dots / 3 } }
+            return at
+        }
+        draw_letter(s, weight, at, y, letter, colour)
+        at += width
+    }
+    at
+}
+
+fn draw_letter(s: Sheet, weight: u64, x: u64, y: u64, letter: u64, colour: u64) needs { System } {
+    if letter == 32 || x < PICTURE_LEFT { return }
+    let picture = s.letters + weight * WEIGHT_SIZE + 95 + (letter - 33) * PICTURE_WIDTH * PICTURE_HEIGHT
+    for row: u64 in 0..PICTURE_HEIGHT {
+        if y + row >= s.height { return }
+        for column: u64 in 0..PICTURE_WIDTH {
+            let covers = System.load8(picture + row * PICTURE_WIDTH + column)
+            let px = x + column - PICTURE_LEFT
+            if covers == 0 || px >= s.width { continue }
+            let place = s.pixels + ((y + row) * s.width + px) * 4
+            let below = System.load32(place)
+            let mixed: u64 = 0
+            for i: u64 in 0..3 { mixed = mixed | ((colour >> (i * 8) & 255) * covers + (below >> (i * 8) & 255) * (255 - covers) + 127) / 255 << (i * 8) }
+            System.store32(place, mixed)
+        }
+    }
+}
+
+/// Splits a text at its spaces, into lines that fit.
+fn lines_to_fit(s: Sheet, text: str, width: u64) -> Vec<str> needs { System } {
+    let lines: Vec<str> = []
+    let line = ""
+    let word: Vec<u8> = []
+    for i: u64 in 0..text.len() + 1 {
+        if i < text.len() && text.byte(i) != 32 { word.push(text.byte(i)); continue }
+        let longer = if line.len() == 0 { readable(word) } else { "$line ${readable(word)}" }
+        if line.len() > 0 && text_width(s, BOLD, longer) > width { lines.push(line); line = readable(word) } else { line = longer }
+        word = []
+    }
+    lines.push(line)
+    lines
+}

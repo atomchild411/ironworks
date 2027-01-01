@@ -78,6 +78,7 @@ the commands, `demo` for a tour, and `off` or Ctrl-C to quit. Backspace works, C
 | `folder_calls.blood` | The ones about files that don't open them |
 | `grants.blood` | What each program is granted, by the list in it and by `/rights.txt` |
 | `people.blood` | Who a window and its programs belong to, and what that person may use. The `as` command |
+| `overview.blood` | Who may do what, and what's running, for `admin` to show |
 | `login.blood` | The kernel's half of logging in: who is at the screen, the passwords, and what each window runs |
 | `handles.blood` | What each program may use |
 | `full_screen.blood` | For programs that use the whole terminal, such as `vi`: single keys, its size, and time to save |
@@ -103,7 +104,7 @@ the commands, `demo` for a tour, and `off` or Ctrl-C to quit. Backspace works, C
 | `system.blood` | Stand-ins for operating system calls |
 | `format.blood` | A small `printf` for Blood's error messages |
 | `keep.blood` | Stops Blood leaving out functions that only its runtime calls |
-| **`programs/`** | **The programs themselves.** `hello.blood` is the one to copy, and `system.blood` has what they can ask for. `shell.blood` is the shell, `editor/` is `vi`, and `file_programs.blood` and `text_programs.blood` have its commands. `runtime/` is what Blood itself needs there |
+| **`programs/`** | **The programs themselves.** `hello.blood` is the one to copy, and `system.blood` has what they can ask for. `shell.blood` is the shell, `editor/` is `vi`, and `file_programs.blood` and `text_programs.blood` have its commands. `admin/` is the window with the rights. `runtime/` is what Blood itself needs there |
 | **`boot/`** | **Assembly** |
 | `boot/start.S` | First instructions, and switching between threads |
 | `boot/uefi.S` | Starts from UEFI firmware, as in Parallels |
@@ -425,6 +426,7 @@ Anything more has to be granted. Ironworks grants its own programs what they nee
 | `off` | Switching the machine off | `off`, `sh` |
 | `login` | Checking passwords, and letting people in | `login`. Don't grant it to anything else |
 | `names:read` | The other way round: the files you name are only to read | `cat`, `grep`, `head`, `ls`, `sort`, `tail`, `tree`, `wc` |
+| `rights` | Seeing who may do what, and what's running | `admin` |
 
 If a program wants something it isn't granted, it's refused, and Ironworks tells you what to type to grant it. The `rights` command shows
 all this, and changes it:
@@ -435,6 +437,10 @@ all this, and changes it:
 | `rights browser` | Shows what `browser` can use, and where each grant comes from |
 | `rights give ./game window` | Lets your program `game` draw in its window |
 | `rights take get network` | Takes the network away from `get` |
+
+**To see it all in a window, type `admin`.** On the left is a tree with people, running programs, devices, files and programs. Click
+something, or use the arrow keys, and its rights are on the right, with where each comes from. For a running program, that's what it can use at that moment.
+You see your own programs there, and the supervisor sees everyone's. It keeps itself up to date, and Esc closes it. It can't change anything: for that, use `rights`.
 
 Like when you run a program, a name alone is in `/bin`, and `./game` is in the folder you're in. A program that's running keeps what it
 has until it ends. What you change is in `/rights.txt`, which you can also edit:

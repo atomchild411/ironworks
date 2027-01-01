@@ -42,6 +42,9 @@ fn label_width(font: u64, letter: u64) -> u64 needs { Cpu, Place } {
     get8(Memory { start: Place.font().raw(), size: FONT_SIZE }, LABELS_FROM + font * LABEL_BYTES + letter - 32)
 }
 
+/// All of Source Sans: the widths and pictures for TITLES, then those for MENUS.
+fn all_labels() -> Memory needs { Place } { part_of(Memory { start: Place.font().raw(), size: FONT_SIZE }, LABELS_FROM, LABEL_BYTES * 2) }
+
 fn label_picture(font: u64, number: u64) -> Memory needs { Place } {
     let bytes = LABEL_WIDTH * LABEL_HEIGHT
     part_of(Memory { start: Place.font().raw(), size: FONT_SIZE }, LABELS_FROM + font * LABEL_BYTES + 95 + number * bytes, bytes)

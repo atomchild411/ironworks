@@ -1,0 +1,94 @@
+/// What the kernel says about rights and running programs, as lists. kernel/programs/overview.blood has the format.
+namespace programs
+
+/// One right, and the line it comes from. `is_ours` if that line comes with Ironworks.
+struct Right { word: str, from: str, is_ours: bool }
+
+/// A person, a program or a folder with programs. `kind` is person, program, folder or missing.
+struct Subject { kind: str, name: str, rights: Vec<Right> }
+
+/// Something that a running program can use now.
+struct Held { what: str, path: str, changes: bool }
+
+struct Running { number: str, parent: str, path: str, person: str, holds: Vec<Held> }
+
+struct RightsFacts { problem: str, subjects: Vec<Subject>, running: Vec<Running> }
+
+const ROOM_FOR_FACTS: u64 = 1 << 20
+const OVERVIEW_RIGHTS: u64 = 0
+const OVERVIEW_RUNNING: u64 = 1
+
+fn readable(data: Vec<u8>) -> str { std.text.from_utf8_lossy(data.view_of()) }
+
+/// The lines of one overview, each as its fields. If that didn't work, one line that says so.
+fn overview(what: u64) -> Vec<Vec<str>> needs { System } {
+    let lines: Vec<Vec<str>> = []
+    let memory = allocate(ROOM_FOR_FACTS, HEADER, false)
+    if memory == 0 { return [["problem", "There isn't enough memory for this."]] }
+    let problem = System.call(CALL_OVERVIEW, what, memory, ROOM_FOR_FACTS, 0)
+    let size = System.result()
+    let data: Vec<u8> = if problem == 0 { bytes_at(memory, size) } else { [] }
+    release(memory)
+    if problem != 0 { return [["problem", if problem == NOT_ALLOWED { "This program may not see the rights. It has to be granted `rights`." } else { "There's too much to show." }]] }
+    let fields: Vec<str> = []
+    let field: Vec<u8> = []
+    for b in data {
+        if b != 9 && b != 10 { field.push(b); continue }
+        fields.push(readable(field))
+        field = []
+        if b == 10 { lines.push(fields); fields = [] }
+    }
+    lines
+}
+
+fn read_subjects(mut facts: RightsFacts) needs { System } {
+    facts.problem = ""
+    facts.subjects = []
+    for line in overview(OVERVIEW_RIGHTS) {
+        if line[0] == "problem" { facts.problem = line[1].clone(); continue }
+        let first: u64 = if line[0] == "person" { 2 } else { 3 }
+        if line.len() < first { continue }
+        let subject = Subject { kind: if first == 2 || line[2] == "is there" { line[0].clone() } else { line[2].clone() }, name: line[1].clone(), rights: [] }
+        let at = first
+        while at + 3 <= line.len() { subject.rights.push(Right { word: line[at].clone(), from: line[at + 1].clone(), is_ours: line[at + 2] == "ours" }); at += 3 }
+        facts.subjects.push(subject)
+    }
+}
+
+fn read_running(mut facts: RightsFacts) needs { System } {
+    facts.running = []
+    for line in overview(OVERVIEW_RUNNING) {
+        if line.len() < 5 { continue }
+        if line[0] == "running" { facts.running.push(Running { number: line[1].clone(), parent: line[2].clone(), path: line[3].clone(), person: line[4].clone(), holds: [] }) }
+        if line[0] == "holds" && facts.running.len() > 0 {
+            facts.running[facts.running.len() - 1].holds.push(Held { what: line[2].clone(), path: line[3].clone(), changes: line[4] == "change" })
+        }
+    }
+}
+
+fn has_right(subject: Subject, word: str) -> bool {
+    for right in subject.rights { if right.word == word { return true } }
+    false
+}
+
+/// Whether a person may use something like the network. Who may do everything may do that too.
+fn person_may(person: Subject, word: str) -> bool { has_right(person, word) || has_right(person, "everything") }
+
+/// The last part of a path.
+fn short_name(path: str) -> str {
+    let name: Vec<u8> = []
+    for i: u64 in 0..path.len() { if path.byte(i) == 47 { name = [] } else { name.push(path.byte(i)) } }
+    if name.len() == 0 { path.clone() } else { readable(name) }
+}
+
+/// A person's folder right, such as /shared=folder:read, as its two parts. The first is empty if it isn't one.
+fn folder_right(word: str) -> (str, str) {
+    let path: Vec<u8> = []
+    let how: Vec<u8> = []
+    let is_after = false
+    for i: u64 in 0..word.len() {
+        let b = word.byte(i)
+        if b == 61 && !is_after { is_after = true } else if is_after { how.push(b) } else { path.push(b) }
+    }
+    if is_after { (readable(path), readable(how)) } else { ("", "") }
+}

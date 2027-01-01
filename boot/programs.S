@@ -43,5 +43,6 @@ program off
 program memory
 program network
 program ping
+program admin
 program cube
     .skip   48                      // no more

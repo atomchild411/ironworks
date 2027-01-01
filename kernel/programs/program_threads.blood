@@ -226,6 +226,7 @@ fn leave_program_after_crash() needs { Cpu, Place } {
     let visit = Cpu.load64(thread + THREAD_VISIT)
     if program == 0 { return }
     if Cpu.load64(program + P_FILES_TURN) == thread { clean_up_files() } // otherwise it may be another thread that's using the disk
+    end_turn(running_turn()) // it may have been looking at other programs: see overview.blood
     if machine(NETWORK) != 0 { close_our_inboxes(machine(NETWORK)); end_turn(machine(NETWORK) + NET_ASKING) } // it may have been looking something up
     end_program_turn(program, P_MEMORY_TURN)
     end_program_turn(program, P_FILES_TURN)

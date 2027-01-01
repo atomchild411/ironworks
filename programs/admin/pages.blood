@@ -1,0 +1,205 @@
+/// What `admin` shows: the tree on the left, and on the right the page about what's selected in it.
+namespace programs
+
+/// A row of the tree. `key` stands for the same thing for as long as it exists.
+struct Branch { key: str, name: str, note: str, depth: u64, has_more: bool, is_open: bool }
+
+// The rows of a page.
+const ROW_TITLE: u64 = 0
+const ROW_NOTE: u64 = 1
+const ROW_HEADING: u64 = 2
+const ROW_YES: u64 = 3 // with a full dot in front
+const ROW_NO: u64 = 4 // with an empty one
+const ROW_PLAIN: u64 = 5
+const ROW_GAP: u64 = 6
+
+/// Up to three texts, in columns.
+struct Row { kind: u64, a: str, b: str, c: str }
+
+fn row(kind: u64, a: str, b: str, c: str) -> Row { Row { kind: kind, a: a.clone(), b: b.clone(), c: c.clone() } }
+
+// The words for rights, and how to say them.
+const PROGRAM_RIGHTS: [str; 10] = ["network", "window", "folder", "folder:read", "token", "off", "names:read", "shell", "rights", "login"]
+const PROGRAM_RIGHTS_TEXT: [str; 10] = ["The network", "Drawing in its window", "The folder you're in, to change", "The folder you're in, to read", "Your access token", "Switching off",
+    "Files you name, only to read", "All that you may use", "Seeing rights", "Checking passwords"]
+const DEVICES: [str; 3] = ["network", "window", "off"]
+const DEVICE_NAMES: [str; 3] = ["network", "screen", "power"]
+
+fn text_for_right(word: str) -> str {
+    for i: u64 in 0..PROGRAM_RIGHTS.len() { if PROGRAM_RIGHTS[i] == word { return PROGRAM_RIGHTS_TEXT[i].clone() } }
+    word.clone()
+}
+
+fn source_text(right: Right, own: str) -> str {
+    let place = if right.from == own { "" } else if right.from == "/people" { ", for everyone" } else { ", at ${right.from} and all below it" }
+    if right.is_ours { "Comes with Ironworks$place" } else { "Set in /rights.txt$place" }
+}
+
+fn is_in_list(list: Vec<str>, text: str) -> bool { for t in list { if t == text { return true } }; false }
+
+
+// ---- The tree ----
+
+fn tree_of(facts: RightsFacts, open: Vec<str>) -> Vec<Branch> {
+    let all: Vec<Branch> = []
+    branch(mut all, open, 0, "people", "People", "", true)
+    if is_in_list(open, "people") { for s in facts.subjects { if s.kind == "person" { branch(mut all, open, 1, "person ${s.name}", if s.name.len() == 0 { "everyone" } else { s.name.clone() }, "", false) } } }
+    branch(mut all, open, 0, "running", "Running now", "${facts.running.len()}", true)
+    if is_in_list(open, "running") { for r in facts.running { branch(mut all, open, 1, "running ${r.number} ${r.path}", short_name(r.path), r.person, false) } }
+    branch(mut all, open, 0, "devices", "Devices", "", true)
+    if is_in_list(open, "devices") { for i: u64 in 0..DEVICES.len() { branch(mut all, open, 1, "device ${DEVICES[i]}", DEVICE_NAMES[i], "", false) } }
+    branch(mut all, open, 0, "files", "Files", "", true)
+    if is_in_list(open, "files") { for p in places_in(facts) { branch(mut all, open, 1, "place $p", p, "", false) } }
+    branch(mut all, open, 0, "programs", "Programs", "", true)
+    if is_in_list(open, "programs") {
+        for s in facts.subjects {
+            if s.kind == "person" { continue }
+            let is_usual = s.name == "/bin/${short_name(s.name)}"
+            branch(mut all, open, 1, "program ${s.name}", if is_usual { short_name(s.name) } else { s.name.clone() }, if s.kind == "folder" { "folder" } else if s.kind == "missing" { "isn't there" } else { "" }, false)
+        }
+    }
+    all
+}
+
+fn branch(mut all: Vec<Branch>, open: Vec<str>, depth: u64, key: str, name: str, note: str, has_more: bool) {
+    all.push(Branch { key: key.clone(), name: name.clone(), note: note.clone(), depth: depth, has_more: has_more, is_open: is_in_list(open, key) })
+}
+
+/// The folders that somebody's rights name, and the one with the programs.
+fn places_in(facts: RightsFacts) -> Vec<str> {
+    let places = ["/bin"]
+    for s in facts.subjects {
+        if s.kind != "person" { continue }
+        for right in s.rights {
+            let parts = folder_right(right.word)
+            if parts.0.len() > 0 && !is_in_list(places, parts.0) { places.push(parts.0.clone()) }
+        }
+    }
+    places
+}
+
+
+// ---- The pages ----
+
+fn page_about(facts: RightsFacts, key: str) -> Vec<Row> {
+    if facts.problem.len() > 0 { return [row(ROW_TITLE, "The rights can't be read", "", ""), row(ROW_NOTE, facts.problem, "", "")] }
+    for s in facts.subjects {
+        if s.kind == "person" && key == "person ${s.name}" { return person_page(s) }
+        if s.kind != "person" && key == "program ${s.name}" { return program_page(facts, s) }
+    }
+    for r in facts.running { if key == "running ${r.number} ${r.path}" { return running_page(facts, r) } }
+    for i: u64 in 0..DEVICES.len() { if key == "device ${DEVICES[i]}" { return device_page(facts, DEVICES[i], DEVICE_NAMES[i]) } }
+    for p in places_in(facts) { if key == "place $p" { return place_page(facts, p) } }
+    if key == "people" { return [row(ROW_TITLE, "People", "", ""), row(ROW_NOTE, "What a person may do is the most that any program they start can do.", "", "")] }
+    if key == "programs" { return [row(ROW_TITLE, "Programs", "", ""), row(ROW_NOTE, "Every program gets its terminal, /bin to read, and the files you name after it.", "", ""), row(ROW_NOTE, "Anything else has to be granted.", "", "")] }
+    if key == "running" { return [row(ROW_TITLE, "Running now", "", ""), row(ROW_NOTE, "What each program can use at this moment.", "", ""), row(ROW_NOTE, "You see your own programs. Who may do everything sees them all.", "", "")] }
+    if key == "devices" { return [row(ROW_TITLE, "Devices", "", ""), row(ROW_NOTE, "Who may use each part of this machine.", "", "")] }
+    if key == "files" { return [row(ROW_TITLE, "Files", "", ""), row(ROW_NOTE, "The folders that somebody was given.", "", "")] }
+    [row(ROW_TITLE, "It's gone", "", ""), row(ROW_NOTE, "This has ended, or was taken off the list.", "", "")]
+}
+
+fn person_page(s: Subject) -> Vec<Row> {
+    let rows: Vec<Row> = [row(ROW_TITLE, if s.name.len() == 0 { "everyone" } else { s.name.clone() }, "", ""), row(ROW_NOTE, "Person", "", ""), row(ROW_HEADING, "May use", "", "Where that comes from")]
+    let own = if s.name.len() == 0 { "/people" } else { "/people/${s.name}" }
+    let has_all = has_right(s, "everything")
+    for right in s.rights {
+        let parts = folder_right(right.word)
+        let text = if right.word == "everything" { "Everything" } else if right.word == "filter" { continue } else if parts.0.len() > 0 { "${parts.0}${if parts.1 == "folder" { ", to change" } else { ", to read" }}" } else if right.word == "window" { "Drawing in windows" } else { text_for_right(right.word) }
+        rows.push(row(ROW_YES, text, "", source_text(right, own)))
+    }
+    if !has_all { rows.push(row(ROW_YES, "/bin, to read", "", "Everyone may do that")) }
+    add_filter(mut rows, s)
+    rows.push(row(ROW_GAP, "", "", ""))
+    rows.push(row(ROW_NOTE, "A program they start can use less than this, but never more.", "", ""))
+    rows
+}
+
+fn add_filter(mut rows: Vec<Row>, s: Subject) {
+    for right in s.rights { if right.word == "filter" { rows.push(row(ROW_NOTE, "A filter at ${right.from} stops what's granted above it.", "", "")) } }
+}
+
+fn program_page(facts: RightsFacts, s: Subject) -> Vec<Row> {
+    let rows: Vec<Row> = [
+        row(ROW_TITLE, short_name(s.name), "", ""),
+        row(ROW_NOTE, if s.kind == "folder" { "Folder, ${s.name}. This counts for every program below it." } else if s.kind == "missing" { "${s.name}. There's nothing with that name now." } else { "Program, ${s.name}" }, "", ""),
+        row(ROW_HEADING, "May use", "", "Where that comes from"),
+    ]
+    for word in PROGRAM_RIGHTS { for right in s.rights { if right.word == word { rows.push(row(ROW_YES, text_for_right(word), "", source_text(right, s.name))) } } }
+    for i: u64 in 0..6 { if !has_right(s, PROGRAM_RIGHTS[i]) && !is_included(s, PROGRAM_RIGHTS[i]) { rows.push(row(ROW_NO, PROGRAM_RIGHTS_TEXT[i], "", "")) } }
+    add_filter(mut rows, s)
+    for person in facts.subjects {
+        if person.kind != "person" || person.name.len() == 0 { continue }
+        let lost = ""
+        for word in ["network", "window", "token", "off"] { if has_right(s, word) && !person_may(person, word) { lost = "$lost${if lost.len() > 0 { ", " } else { "" }}${text_for_right(word)}" } }
+        if lost.len() == 0 { continue }
+        rows.push(row(ROW_GAP, "", "", ""))
+        rows.push(row(ROW_NOTE, "When ${person.name} starts it, it can't use this, because ${person.name} may not: $lost.", "", ""))
+    }
+    rows
+}
+
+/// Whether a bigger right says it already.
+fn is_included(s: Subject, word: str) -> bool { (word == "folder" || word == "folder:read") && has_right(s, "shell") || word == "folder:read" && has_right(s, "folder") }
+
+fn running_page(facts: RightsFacts, r: Running) -> Vec<Row> {
+    let parent = ""
+    for other in facts.running { if other.number == r.parent { parent = ", started by ${short_name(other.path)}" } }
+    let rows: Vec<Row> = [row(ROW_TITLE, short_name(r.path), "", ""), row(ROW_NOTE, "${r.path}, running for ${if r.person.len() == 0 { "nobody yet" } else { r.person.clone() }}$parent", "", ""), row(ROW_HEADING, "Can use now", "", "")]
+    for h in r.holds {
+        let how = if h.changes { ", to change" } else { ", to read" }
+        let text = if h.what == "terminal" { "Its terminal" } else if h.what == "window" { "Drawing in its window" } else if h.what == "network" { "The network" } else if h.what == "off" { "Switching off" }
+            else if h.what == "token" { "${r.person}'s access token" } else if h.what == "person" { "All files that ${r.person} may use" } else if h.what == "folder" { "${h.path} and all in it$how" }
+            else if h.what == "named" { "${h.path}$how" } else if h.what == "file" { "${h.path}, which is open$how" } else if h.what == "connection" { "A connection to another computer" }
+            else if h.what == "program" { "A program that it started" } else if h.what == "pipe" { if h.changes { "A pipe to another program" } else { "A pipe from another program" } } else { "It's busy, so this isn't known right now" }
+        let is_told = false // it can have two handles for the same thing
+        for other in rows { if other.a == text { is_told = true } }
+        if !is_told { rows.push(row(if h.what == "busy" { ROW_NOTE } else { ROW_YES }, text, "", "")) }
+    }
+    if r.holds.len() == 0 { rows.push(row(ROW_NOTE, "Nothing", "", "")) }
+    rows
+}
+
+fn device_page(facts: RightsFacts, word: str, name: str) -> Vec<Row> {
+    let rows: Vec<Row> = [row(ROW_TITLE, name, "", ""), row(ROW_NOTE, "Device", "", ""), row(ROW_HEADING, "Who may use it", "", "Where that comes from")]
+    for s in facts.subjects {
+        if s.kind != "person" { continue }
+        for right in s.rights { if right.word == word || right.word == "everything" {
+            rows.push(row(ROW_YES, if s.name.len() == 0 { "everyone" } else { s.name.clone() }, "person", if right.word == "everything" { "May do everything" } else { source_text(right, "/people/${s.name}") }))
+            break
+        } }
+    }
+    for s in facts.subjects {
+        if s.kind == "person" { continue }
+        for right in s.rights { if right.word == word { rows.push(row(ROW_YES, if s.kind == "folder" || s.name != "/bin/${short_name(s.name)}" { s.name.clone() } else { short_name(s.name) }, if s.kind == "folder" { "folder" } else { "program" }, source_text(right, s.name))); break } }
+    }
+    rows.push(row(ROW_GAP, "", "", ""))
+    rows.push(row(ROW_NOTE, "It takes both: a program that may use it, started by a person who may.", "", ""))
+    let names: Vec<str> = []
+    for r in facts.running { for h in r.holds { if h.what == word && !is_in_list(names, short_name(r.path)) { names.push(short_name(r.path)) } } }
+    let users = ""
+    for name in names { users = "$users${if users.len() > 0 { ", " } else { "" }}$name" }
+    rows.push(row(ROW_NOTE, "Running now, and able to use it: ${if users.len() == 0 { "nothing" } else { users }}.", "", ""))
+    rows
+}
+
+fn place_page(facts: RightsFacts, place: str) -> Vec<Row> {
+    let rows: Vec<Row> = [row(ROW_TITLE, place, "", ""), row(ROW_NOTE, "Folder", "", ""), row(ROW_HEADING, "Who may use it", "", "Where that comes from")]
+    for s in facts.subjects {
+        if s.kind != "person" { continue }
+        let name = if s.name.len() == 0 { "everyone" } else { s.name.clone() }
+        if has_right(s, "everything") { rows.push(row(ROW_YES, name, if place == "/bin" { "to read" } else { "to change" }, "May do everything")); continue }
+        for right in s.rights {
+            let parts = folder_right(right.word)
+            if parts.0 == place || parts.0 == "/" || parts.0.len() > 0 && place.starts_with("${parts.0}/") {
+                let from = if parts.0 == place { source_text(right, "/people/${s.name}") } else { "From ${parts.0}, which this is in" }
+                rows.push(row(ROW_YES, name, if parts.1 == "folder" && place != "/bin" { "to change" } else { "to read" }, from))
+            }
+        }
+    }
+    if place == "/bin" {
+        rows.push(row(ROW_YES, "everyone", "to read", "That's so for every person and program"))
+        rows.push(row(ROW_GAP, "", "", ""))
+        rows.push(row(ROW_NOTE, "No program can change what's in here. Only the kernel's prompt can.", "", ""))
+    }
+    rows
+}

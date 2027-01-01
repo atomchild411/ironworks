@@ -95,6 +95,7 @@ fn prepare_program(program: u64, start: u64, words: Vec<u8>) -> bool needs { Cpu
 
 /// Runs the program that this thread is the first of, until all of its threads have ended.
 fn run_first_visit(program: u64) needs { Cpu, Place, VisitThread } {
+    note_running(program, true)
     run_visit(program, Cpu.load64(Cpu.this_thread() + THREAD_VISIT))
     wait_for_visits(program)
     give_back_window(program)

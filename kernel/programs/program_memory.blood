@@ -129,6 +129,7 @@ fn end_program_memory() needs { Cpu, Place } {
 
 /// Takes back everything but the record.
 fn free_program(program: u64) needs { Cpu, Place } {
+    note_running(program, false)
     let tables = Cpu.load64(program + P_TABLES)
     Cpu.forget_tables(tables) // before the memory gets another use
     release_file_memory(program)
@@ -157,20 +158,32 @@ fn release_tables(first: u64) needs { Cpu, Place } {
 }
 const PIECE_PAGES: u64 = 4
 
+// For each number: 0 if it's free, NOT_RUNNING, or the record of the program that has it. After that comes the turn that
+// keeps those records where they are, for who looks at other programs: see overview.blood.
+const NOT_RUNNING: u64 = 1
+fn slot_of_program(number: u64) -> u64 needs { Place } { Place.program_numbers().raw() + number * 8 }
+fn running_turn() -> u64 needs { Place } { slot_of_program(MOST_PROGRAMS + 1) }
+
+/// From here on others can see that it's running, or no longer.
+fn note_running(program: u64, is_running: bool) needs { Cpu, Place } {
+    take_turn(running_turn())
+    Cpu.store64(slot_of_program(Cpu.load64(program + P_TABLES) >> TABLES_NUMBER), if is_running { program } else { NOT_RUNNING })
+    end_turn(running_turn())
+}
+
 /// There's a number for each program, and only `most` of them for this one to pick from.
 fn take_program_number(most: u64) -> u64 needs { Cpu, Place } {
-    let list = Place.program_numbers().raw()
     let saved = Cpu.lock(Place.disks_lock().raw())
     let number: u64 = 1
-    while number <= most && Cpu.load8(list + number) != 0 { number += 1 }
-    if number > most { number = 0 } else { Cpu.store8(list + number, 1) }
+    while number <= most && Cpu.load64(slot_of_program(number)) != 0 { number += 1 }
+    if number > most { number = 0 } else { Cpu.store64(slot_of_program(number), NOT_RUNNING) }
     Cpu.unlock(Place.disks_lock().raw(), saved)
     number
 }
 
 fn give_program_number(number: u64) needs { Cpu, Place } {
     let saved = Cpu.lock(Place.disks_lock().raw())
-    Cpu.store8(Place.program_numbers().raw() + number, 0)
+    Cpu.store64(slot_of_program(number), 0)
     Cpu.unlock(Place.disks_lock().raw(), saved)
 }
 
@@ -195,6 +208,15 @@ fn take_program_turn(program: u64, turn: u64) needs { Cpu, Place } {
         if free { probe_end(if turn == P_MEMORY_TURN { PROBE_PROGRAM_MEMORY_TURN } else { PROBE_PROGRAM_FILES_TURN }, since); return }
         wait_for_turn(program + turn, start)
     }
+}
+
+/// Takes the turn only if it's free right now.
+fn try_program_turn(program: u64, turn: u64) -> bool needs { Cpu } {
+    let saved = Cpu.lock(program + P_LOCK)
+    let free = Cpu.load64(program + turn) == 0
+    if free { Cpu.store64(program + turn, Cpu.this_thread()) }
+    Cpu.unlock(program + P_LOCK, saved)
+    free
 }
 
 /// Does nothing if another thread has it.

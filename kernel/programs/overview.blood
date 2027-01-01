@@ -1,0 +1,177 @@
+/// What's allowed and what's running, as text for the program `admin`. It takes the right `rights`.
+///
+/// The kernel works out every right here, with the same functions that enforce them. So what you see can't be different
+/// from what happens. Nothing here changes anything.
+///
+/// Each line has fields with a tab between them. For OVERVIEW_RIGHTS, a thing and then its rights, three fields for each:
+///
+///     person    atom                          network   /people/atom   ours
+///     program   /bin/browser     is there     network   /bin/browser   file
+///
+/// The second field of a right is the line of the list it comes from. The third is `ours` if that comes with Ironworks,
+/// and `file` if it's in /rights.txt. For OVERVIEW_RUNNING, a program and then a line for each thing it can use now:
+///
+///     running   3   1   /bin/browser   atom       its number, and that of the program that started it
+///     holds     3   file   /home/atom/notes.txt   change
+namespace ironworks
+
+const OVERVIEW_RIGHTS: u64 = 0
+const OVERVIEW_RUNNING: u64 = 1
+
+fn overview_for_program(program: u64, what: u64, address: u64, room: u64) -> Answer needs { Cpu, Place } {
+    if Cpu.load64(program + P_GRANTS) & GRANT_RIGHTS == 0 { return refuse(ANSWER_NOT_ALLOWED) }
+    if what > OVERVIEW_RUNNING { return refuse(ANSWER_NO_SUCH_CALL) }
+    let text: Vec<u8> = []
+    if what == OVERVIEW_RIGHTS { add_all_rights(mut text) } else { add_all_running(mut text, program) }
+    if text.len() > room { return refuse(ANSWER_TOO_BIG) }
+    if copy_list_to_program(program, address, text) { fine(text.len()) } else { refuse(ANSWER_BAD_MEMORY) }
+}
+
+fn letters_for_program(program: u64, address: u64, room: u64) -> Answer needs { Cpu, Place } {
+    let letters = all_labels()
+    if room < letters.size { return refuse(ANSWER_TOO_BIG) }
+    if copy_to_program(program, address, letters) { fine(letters.size) } else { refuse(ANSWER_BAD_MEMORY) }
+}
+
+/// A name can have any bytes in it, so none of them may look like the end of a field or a line.
+fn add_field(mut text: Vec<u8>, field: Vec<u8>) {
+    text.push(9)
+    for b in field { text.push(if b < 32 { 63 } else { b }) }
+}
+
+fn add_number_field(mut text: Vec<u8>, number: u64) {
+    let digits: Vec<u8> = []
+    let rest = number
+    while true { digits.push((48 + rest % 10).to_u8()); rest = rest / 10; if rest == 0 { break } }
+    text.push(9)
+    while digits.len() > 0 { text.push(digits.pop() ?? 48) }
+}
+
+
+// ---- Who may do what ----
+
+fn add_all_rights(mut text: Vec<u8>) needs { Cpu, Place } {
+    let rights = read_rights()
+    if rights.problem.len() > 0 { push_text(mut text, "problem"); add_field(mut text, bytes_of(rights.problem)); text.push(10); return }
+    let paths: Vec<Vec<u8>> = [] // everything to tell about, each once
+    for line in rights.lines { add_path_once(mut paths, line.path) }
+    for entry in list_files(bytes_of("/bin")).entries {
+        if entry.kind & IS_FOLDER == 0 && entry.name[0] != 46 { add_path_once(mut paths, path_of(entry.name)) } // Macs leave hidden files
+    }
+    while paths.len() > 0 { // in order
+        let first: u64 = 0
+        for i: u64 in 1..paths.len() { if comes_before(paths[i], paths[first]) { first = i } }
+        let path = paths[first].clone()
+        paths[first] = paths[paths.len() - 1].clone()
+        let _ = paths.pop() ?? []
+        if is_about_people(path) { add_person_rights(mut text, rights.lines, path) } else { add_program_rights(mut text, rights.lines, path) }
+    }
+}
+
+fn add_path_once(mut paths: Vec<Vec<u8>>, path: Vec<u8>) {
+    for p in paths { if is_same_name(p, path) { return } }
+    paths.push(path.clone())
+}
+
+fn add_right(mut text: Vec<u8>, word: Vec<u8>, line: RightsLine) {
+    add_field(mut text, word)
+    add_field(mut text, if line.path.len() == 0 { bytes_of("/") } else { line.path.clone() })
+    add_field(mut text, bytes_of(if line.is_ours { "ours" } else { "file" }))
+}
+
+fn add_person_rights(mut text: Vec<u8>, lines: Vec<RightsLine>, path: Vec<u8>) {
+    let name: Vec<u8> = []
+    for i: u64 in PEOPLE.len() + 1..path.len() { name.push(path[i]) }
+    push_text(mut text, "person")
+    add_field(mut text, name) // empty for what everyone gets
+    for i in lines_about(lines, path) {
+        if !is_about_people(lines[i].path) { continue }
+        for word in words_of(lines[i].text) { add_right(mut text, word, lines[i]) }
+    }
+    text.push(10)
+}
+
+fn add_program_rights(mut text: Vec<u8>, lines: Vec<RightsLine>, path: Vec<u8>) needs { Cpu, Place } {
+    let looked = look_at_place(path)
+    push_text(mut text, "program")
+    add_field(mut text, if path.len() == 0 { bytes_of("/") } else { path.clone() })
+    add_field(mut text, bytes_of(if looked.problem.len() > 0 { "missing" } else if looked.is_folder { "folder" } else { "is there" }))
+    let about = lines_about(lines, path)
+    for i: u64 in 0..GRANT_WORDS.len() { for j in about { if lines[j].grants >> i & 1 == 1 { add_right(mut text, bytes_of(GRANT_WORDS[i]), lines[j]) } } }
+    text.push(10)
+}
+
+
+// ---- What's running ----
+
+/// Who looks only sees their own programs, unless they may do everything.
+///
+/// While we have the turn, no record here goes away: see note_running. We never wait for another program's files turn
+/// with it, because that program may be waiting for one that it started, and that one for us. If it's busy, we say so.
+fn add_all_running(mut text: Vec<u8>, program: u64) needs { Cpu, Place } {
+    let who = name_of_person(program)
+    take_turn(running_turn())
+    for number: u64 in 1..MOST_PROGRAMS + 1 {
+        let other = Cpu.load64(slot_of_program(number))
+        if other <= NOT_RUNNING { continue }
+        let person = name_of_person(other)
+        if !person_may_all(program) && !is_same_name(person, who) { continue }
+        let parent = Cpu.load64(other + P_STARTED_BY) // its record stays for as long as this one runs
+        push_text(mut text, "running")
+        add_number_field(mut text, number)
+        add_number_field(mut text, if parent == 0 { 0 } else { Cpu.load64(parent + P_TABLES) >> TABLES_NUMBER })
+        add_field(mut text, list_from(Memory { start: other + P_FILE, size: smaller(Cpu.load64(other + P_FILE_SIZE), LONGEST_PATH) }))
+        add_field(mut text, person)
+        text.push(10)
+        if !try_program_turn(other, P_FILES_TURN) { add_held_thing(mut text, number, "busy", [], false); continue }
+        for i: u64 in 0..handle_count(other) { add_handle_text(mut text, number, other, handle_at(other, i)) }
+        end_program_turn(other, P_FILES_TURN)
+    }
+    end_turn(running_turn())
+}
+
+fn add_held_thing(mut text: Vec<u8>, number: u64, what: str, path: Vec<u8>, changes: bool) {
+    push_text(mut text, "holds")
+    add_number_field(mut text, number)
+    add_field(mut text, bytes_of(what))
+    add_field(mut text, path)
+    add_field(mut text, bytes_of(if changes { "change" } else { "read" }))
+    text.push(10)
+}
+
+/// What a handle is good for. That's less than what it stands for, if the program or its person isn't granted it.
+fn add_handle_text(mut text: Vec<u8>, number: u64, program: u64, handle: Memory) needs { Cpu, Place } {
+    let thing = thing_at(program, get64(handle, HANDLE_THING))
+    let kind = get64(thing, THING_KIND)
+    let allows = get64(handle, HANDLE_ALLOWS)
+    let changes = allows & (MAY_WRITE | MAY_ADD) != 0
+    let grants = get64(thing, THING_GRANTS)
+    if kind == A_TERMINAL {
+        add_held_thing(mut text, number, "terminal", [], changes)
+        if grants & GRANT_WINDOW != 0 && person_has(program, GRANT_WINDOW) { add_held_thing(mut text, number, "window", [], true) }
+        if grants & GRANT_OFF != 0 && person_has(program, GRANT_OFF) { add_held_thing(mut text, number, "off", [], true) }
+    }
+    if kind == A_NETWORK && grants & GRANT_NETWORK != 0 && person_has(program, GRANT_NETWORK) { add_held_thing(mut text, number, "network", [], true) }
+    if kind == A_CONNECTION { add_held_thing(mut text, number, "connection", [], true) }
+    if kind == A_PROGRAM { add_held_thing(mut text, number, "program", [], true) }
+    if kind == A_PIPE_TO_READ || kind == A_PIPE_TO_WRITE { add_held_thing(mut text, number, "pipe", [], kind == A_PIPE_TO_WRITE) }
+    if kind == A_FILE { add_held_thing(mut text, number, "file", path_of_thing(thing), changes) }
+    if kind != A_FOLDER { return }
+
+    if grants & GRANT_TOKEN != 0 && person_has(program, GRANT_TOKEN) { add_held_thing(mut text, number, "token", [], false) }
+    if grants & GRANT_SHELL != 0 { // all that its person may use, in the folder that the handle is for
+        let path = path_of_thing(thing)
+        add_held_thing(mut text, number, if path.len() == 0 { "person" } else { "folder" }, path, changes)
+        return
+    }
+    if grants & (GRANT_FOLDER | GRANT_READ_FOLDER) != 0 {
+        let start = start_of(thing)
+        add_held_thing(mut text, number, "folder", if start.len() == 0 { bytes_of("/") } else { start }, changes && grants & GRANT_FOLDER != 0)
+    }
+    let name: Vec<u8> = []
+    for b in named_in(thing) {
+        if b != 0 { name.push(b); continue }
+        add_held_thing(mut text, number, "named", name, changes && grants & GRANT_NAMES_TO_READ == 0)
+        name = []
+    }
+}

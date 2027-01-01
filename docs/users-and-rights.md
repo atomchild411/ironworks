@@ -203,6 +203,8 @@ Two rules, because tokens get stolen and people leave:
   program its folder with only the files you named, and the kernel works those out.
 - **A grant goes by the file's place**, not by what's in it. Whoever can replace the file gets its grants. Programs can't in `/bin`, but can
   elsewhere, if they're granted that folder.
+- **The window**, in `programs/admin/`. It only looks. The kernel works out every right for it in `overview.blood`, with the functions that enforce
+  them, so what it shows can't differ from what happens. It takes the right `rights`. Everyone may see the list, but only the supervisor sees other people's programs.
 - **Logging in**, in `login.blood` and the program `login`. Each window has the shell, for whoever logged in. The kernel's prompt takes the
   supervisor's password, except on the serial port.
 
@@ -217,7 +219,7 @@ Each step is useful by itself.
 5. **Users, and logging in**, starting with `supervisor` and `atom`. They get that shell, and not the kernel's prompt. Each program belongs to whoever started it, and so do the programs it starts.
    `logging-in.md` has the details. *Done.*
 6. **The tree**, with rights that flow down, and filters. For files it needs a file system that can store owners and rights.
-7. **The window** that shows the tree.
+7. **The window** that shows the tree. *`admin` shows what there is so far. Changing things in it comes next, and will ask for the supervisor's password.*
 8. **Several machines.**
 
 Until step 6, anyone with the disk can change the list on it: FAT32 protects nothing. So until then, this protects you from your
