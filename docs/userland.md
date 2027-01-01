@@ -275,6 +275,19 @@ What could still be gained:
 `BLOOD_NATIVE_ARM64=half0` and `half1` are for testing. Each gives half the functions to LLVM, so the two
 kinds of code call each other all the time.
 
+## Secure connections (TLS)
+
+Decided: AWS-LC, which is what Blood's README recommends for real use, through its `tls.awslc` and `crypto.awslc`
+packages. Blood's own TLS isn't finished or audited. It runs as a program, not in the kernel. AWS-LC does its work in
+memory, so the network stays our job. It needs these from us first:
+
+1. **Network calls for programs.** Only the kernel can use the network now.
+2. **Real random numbers.** Ours come from the clock, so someone could guess the keys.
+3. **A list of trusted certificate authorities**, and the right date, which we have.
+4. **The C functions it calls.** It's written in C and comes as a ready-made library. The Linux ARM one is the closest to
+   our programs, and nobody has tried linking it. Blood's own small C file that goes with it has to be compiled on the
+   Mac, because BloodOS has no C compiler.
+
 ## Known gaps
 
 - When a program fills the memory with busy copies of itself, a new window prints "Restarting the command prompt."
