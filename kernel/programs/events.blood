@@ -26,10 +26,12 @@ fn stop_if_asked(frame: u64) needs { Cpu, Place } {
     Cpu.store64(frame + FRAME_CPU_STATE, INTERRUPTS_ALLOWED)
 }
 
-/// Whether someone typed Ctrl-C in this thread's terminal, or closed the window.
+/// Whether someone typed Ctrl-C in this thread's terminal, or closed the window. A shell only has to stop for the second.
 fn is_asked_to_stop(thread: u64) -> bool needs { Cpu, Place } {
     let t = terminal_at(Cpu.load64(thread + THREAD_TERMINAL))
-    Cpu.load64(t + T_STOP) == 1 || Cpu.load64(t + T_CLOSING) == 1
+    if Cpu.load64(t + T_CLOSING) == 1 { return true }
+    let program = Cpu.load64(thread + THREAD_PROGRAM)
+    Cpu.load64(t + T_STOP) == 1 && !(program != 0 && Cpu.load64(program + P_KEEPS_GOING) == 1)
 }
 
 /// Whether the thread is running a program that has to stop. The scheduler uses this too, so it takes no lock.

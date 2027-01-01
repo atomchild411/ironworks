@@ -4,7 +4,7 @@
 /// its name are in memory, with their size. The first two are handles. There are two more: THE_PROGRAMS, for running
 /// what's in /bin, and THE_NETWORK. It can use nothing else, except what it opens through those.
 ///
-/// What they lead to depends on what the program is granted: see README.md. Without any grants, the folder only has the files that
+/// What they lead to depends on what the program is granted: see README.md. Without any grants, the folder only leads to the files that
 /// were named after the program, and the network says NOT_ALLOWED. So does drawing in the window.
 ///
 /// Programs are ordinary Blood, with lists, maps and tasks. Each is an `@export` function: copy hello.blood.
@@ -44,6 +44,12 @@ const CALL_WRITE: u64 = 2
 const CALL_READ: u64 = 3
 const CALL_OPEN: u64 = 4
 const CALL_CLOSE: u64 = 5
+const CALL_ASK: u64 = 7
+const CALL_MAKE_FOLDER: u64 = 9
+const CALL_DELETE: u64 = 10
+const CALL_MOVE: u64 = 22
+const CALL_SET_SIZE: u64 = 23
+const CALL_LOOK: u64 = 24
 const CALL_LIST: u64 = 8
 const CALL_GET_MEMORY: u64 = 11
 const CALL_RETURN_MEMORY: u64 = 12
@@ -63,11 +69,15 @@ const CALL_LOOK_UP: u64 = 29
 const CALL_SHOW_PICTURE: u64 = 30
 const CALL_NEXT_EVENTS: u64 = 31
 const CALL_DESCRIBE_WINDOW: u64 = 32
+const CALL_GO: u64 = 33 // these three are for a shell
+const CALL_KEEP_GOING: u64 = 34
+const CALL_WHERE: u64 = 35
 const ASK_CLOCK: u64 = 0
 const ASK_TIME: u64 = 1
 const ASK_CORES: u64 = 2
 const ASK_MEMORY: u64 = 3
 const ASK_OWN_MEMORY: u64 = 4
+const ASK_ZONE: u64 = 5
 const ANSWER_CHANGED: u64 = 11
 const ANSWER_TIME_UP: u64 = 12
 const LONGEST_COPY: u64 = 65536 // for one read or write
@@ -75,10 +85,14 @@ const THE_TERMINAL: u64 = 1 // the first handle a program gets
 const THE_FOLDER: u64 = 2
 const THE_PROGRAMS: u64 = 3 // /bin, unless whoever started this one didn't give it that
 const THE_NETWORK: u64 = 4 // the same
+const THE_ERRORS: u64 = 5 // only from a shell: the terminal, when what you print goes to a file. Use `errors_to`
 
 const MAY_READ: u64 = 1
 const MAY_WRITE: u64 = 2
 const OPEN_NEW: u64 = 4
+const MAY_ADD: u64 = 8 // only at the end of a file
+const BY_WORDS: u64 = 16 // for a shell, when it gives a folder: the words are the files you named
+const A_TERMINAL: u64 = 1
 const A_FOLDER: u64 = 3
 
 // What went wrong.
@@ -198,7 +212,7 @@ fn words_from(address: u64, size: u64) -> Vec<Vec<u8>> needs { System } {
 /// Says why opening something didn't work.
 fn print_problem(terminal: u64, name: Vec<u8>, problem: u64) needs { System } {
     print_bytes(terminal, name)
-    print(terminal, if problem == NOT_FOUND { ": there's nothing with that name.\n" } else if problem == BAD_NAME { ": this program can only use what's in the folder you're in.\n" } else if problem == WRONG_KIND { ": that's a folder.\n" } else if problem == NOT_ALLOWED { ": this program isn't allowed to do that.\n" } else if problem == TOO_BIG { ": there isn't enough memory for a file that big.\n" } else if problem == NOT_A_PROGRAM { ": that isn't a program for Ironworks.\n" } else if problem == TOO_MANY { ": there are too many programs or threads already.\n" } else { ": that didn't work.\n" })
+    print(terminal, if problem == NOT_FOUND { ": there's nothing with that name.\n" } else if problem == BAD_NAME { ": that isn't a name this program can use.\n" } else if problem == WRONG_KIND { ": that's a folder.\n" } else if problem == NOT_ALLOWED { ": this program isn't allowed to do that.\n" } else if problem == TOO_BIG { ": there isn't enough memory for a file that big.\n" } else if problem == NOT_A_PROGRAM { ": that isn't a program for Ironworks.\n" } else if problem == TOO_MANY { ": there are too many programs or threads already.\n" } else { ": that didn't work.\n" })
 }
 
 // ---- The network ----

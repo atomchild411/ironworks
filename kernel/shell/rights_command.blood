@@ -6,7 +6,7 @@
 namespace ironworks
 
 const RIGHTS_USE: str = "Type rights, or rights browser, or rights give browser network, or rights take browser network.\n"
-const RIGHTS_ABOUT: [str; 5] = ["the folder you're in, to read and change", "the folder you're in, to read", "other computers", "drawing in its window", "your access token for git push"]
+const RIGHTS_ABOUT: [str; 8] = ["the folder you're in, to read and change", "the folder you're in, to read", "other computers", "drawing in its window", "your access token for git push", "", "acting for you: the whole disk, and Ctrl-C only stops what it started", "the files you name are only to read, not to change"]
 
 fn rights_command(line: Vec<u64>) needs { Cpu, Place } {
     let words: Vec<Vec<u8>> = []
@@ -90,7 +90,7 @@ fn show_rights(path: Vec<u8>) -> u64 needs { Cpu, Place } {
     put_whole_path(path)
     put_text(if !is_there { " isn't there now. If it were, it could use:\n" } else if grants == 0 && is_folder { " can't use anything but their terminal, /bin to read, and the files you name.\n" } else if grants == 0 { " can't use anything but its terminal, /bin to read, and the files you name.\n" } else { " can use:\n" })
     for i: u64 in 0..RIGHTS_ABOUT.len() {
-        if grants >> i & 1 == 0 || i == 1 && grants & GRANT_FOLDER != 0 { continue }
+        if grants >> i & 1 == 0 || i == 1 && grants & GRANT_FOLDER != 0 || i == 0 && grants & GRANT_SHELL != 0 { continue } // the bigger one says it all
         put_text("  ")
         put_text(GRANT_WORDS[i])
         for _i: u64 in GRANT_WORDS[i].len()..12 { put_text(" ") }

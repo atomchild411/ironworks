@@ -10,6 +10,21 @@ extern service Keep {
     @c_symbol("program_primes") fn primes() -> std.ffi.CFn<u64>
     @c_symbol("program_time") fn time() -> std.ffi.CFn<u64>
     @c_symbol("program_trespass") fn trespass() -> std.ffi.CFn<u64>
+    @c_symbol("program_sh") fn sh_program() -> std.ffi.CFn<u64>
+    @c_symbol("program_ls") fn ls_program() -> std.ffi.CFn<u64>
+    @c_symbol("program_cat") fn cat_program() -> std.ffi.CFn<u64>
+    @c_symbol("program_cp") fn cp_program() -> std.ffi.CFn<u64>
+    @c_symbol("program_mv") fn mv_program() -> std.ffi.CFn<u64>
+    @c_symbol("program_rm") fn rm_program() -> std.ffi.CFn<u64>
+    @c_symbol("program_mkdir") fn mkdir_program() -> std.ffi.CFn<u64>
+    @c_symbol("program_touch") fn touch_program() -> std.ffi.CFn<u64>
+    @c_symbol("program_echo") fn echo_program() -> std.ffi.CFn<u64>
+    @c_symbol("program_head") fn head_program() -> std.ffi.CFn<u64>
+    @c_symbol("program_tail") fn tail_program() -> std.ffi.CFn<u64>
+    @c_symbol("program_grep") fn grep_program() -> std.ffi.CFn<u64>
+    @c_symbol("program_sort") fn sort_program() -> std.ffi.CFn<u64>
+    @c_symbol("program_sleep") fn sleep_program() -> std.ffi.CFn<u64>
+    @c_symbol("program_date") fn date_program() -> std.ffi.CFn<u64>
 }
 
 @export("program_keep")
@@ -21,7 +36,22 @@ pub fn keep() -> bool {
         Keep.tee().is_null() ||
         Keep.primes().is_null() ||
         Keep.time().is_null() ||
-        Keep.trespass().is_null()
+        Keep.trespass().is_null() ||
+        Keep.sh_program().is_null() ||
+        Keep.ls_program().is_null() ||
+        Keep.cat_program().is_null() ||
+        Keep.cp_program().is_null() ||
+        Keep.mv_program().is_null() ||
+        Keep.rm_program().is_null() ||
+        Keep.mkdir_program().is_null() ||
+        Keep.touch_program().is_null() ||
+        Keep.echo_program().is_null() ||
+        Keep.head_program().is_null() ||
+        Keep.tail_program().is_null() ||
+        Keep.grep_program().is_null() ||
+        Keep.sort_program().is_null() ||
+        Keep.sleep_program().is_null() ||
+        Keep.date_program().is_null()
     }
 }
 

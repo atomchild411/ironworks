@@ -55,13 +55,7 @@ const DISK_IS_FULL: u64 = 28
 const NAME_TOO_LONG: u64 = 36
 const NOT_EMPTY: u64 = 39
 
-const CALL_ASK: u64 = 7
 const CALL_SHARE: u64 = 6
-const CALL_MAKE_FOLDER: u64 = 9
-const CALL_DELETE: u64 = 10
-const CALL_MOVE: u64 = 22
-const CALL_SET_SIZE: u64 = 23
-const CALL_LOOK: u64 = 24
 const CALL_LIST_MANY: u64 = 25
 
 /// What Ironworks said went wrong, in Linux's numbers.

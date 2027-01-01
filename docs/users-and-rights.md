@@ -94,7 +94,8 @@ something to open for every user.
 - **The serial port has the kernel's prompt**, and asks nobody who they are. Once there are users, it should be off unless
   someone with that right turns it on.
 
-Most of the prompt's commands, such as `ls` and `edit`, then become programs that the shell starts.
+Most of the prompt's commands, such as `ls` and `edit`, then become programs that the shell starts. *The shell is there, as `sh`, and so are
+the everyday commands. The editor isn't.*
 
 ## Seeing and changing it
 
@@ -194,10 +195,12 @@ Two rules, because tokens get stolen and people leave:
   of the grants are coarse: `network` is all of it.
 - **Three places are out of bounds**, whatever a program is granted: it can't change `/rights.txt` or anything in `/bin`, or read the token
   for `git push` unless it's granted that. In the tree these would be filters. For now they're in the code.
-- **Every word after a program's name counts as a file to read and change**, even for `wc`, which only reads.
+- **Every word after a program's name counts as a file to read and change.** With `names:read` it's only to read, as for `cat` and `wc`.
+- **The shell is a program**, `programs/shell.blood`. It's granted `shell`: the whole disk, apart from the three places above. It hands each
+  program its folder with only the files you named, and the kernel works those out.
 - **A grant goes by the file's place**, not by what's in it. Whoever can replace the file gets its grants. Programs can't in `/bin`, but can
   elsewhere, if they're granted that folder.
-- **There's only the kernel's prompt**, in every window and on the serial port. A limit on what a person may do means nothing
+- **You still start at the kernel's prompt**, in every window and on the serial port. A limit on what a person may do means nothing
   while that's what they get.
 
 ## Order
@@ -207,7 +210,7 @@ Each step is useful by itself.
 1. **Grants for programs, with one user.** *Done.*
 2. **The `rights` command**, to see and change that list. *Done.*
 3. **The browser with no folder but its own**, then a worker for each page.
-4. **A shell that is a program**, with `ls`, `edit` and the others as programs too.
+4. **A shell that is a program**, with `ls`, `edit` and the others as programs too. *Done, apart from the editor.*
 5. **Users, and logging in**, starting with `supervisor` and `atom`. They get that shell, and not the kernel's prompt. Each program belongs to whoever started it, and so do the programs it starts.
 6. **The tree**, with rights that flow down, and filters. For files it needs a file system that can store owners and rights.
 7. **The window** that shows the tree.

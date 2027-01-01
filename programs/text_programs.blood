@@ -1,0 +1,149 @@
+/// The commands about text: cat, echo, head, tail, grep and sort. And sleep and date. Each is a program of its own.
+namespace programs
+
+@export("program_cat")
+pub fn cat(terminal: u64, folder: u64, words: u64, words_size: u64) needs { System } {
+    let errors = errors_to()
+    let options = options_from(words, words_size, "", errors)
+    needs_name(options, errors, "cat notes.txt")
+    let went_wrong = false
+    for name in options.names {
+        let file = open_in(folder, name, MAY_READ)
+        if file.problem != 0 { complain(errors, name, file.problem); went_wrong = true; continue }
+        if look_at(folder, name).is_folder { complain(errors, name, WRONG_KIND); went_wrong = true; continue }
+        let size = file_size(file.result) // as it is now, because `cat a >> a` makes it longer
+        let done: u64 = 0
+        while done < size {
+            let part = read_bytes(file.result, done, if size - done > LONGEST_COPY { LONGEST_COPY } else { size - done })
+            if part.problem != 0 || part.data.len() == 0 { complain(errors, name, part.problem); went_wrong = true; break }
+            done += part.data.len()
+            if write_bytes(terminal, part.data, 0) != 0 { print(errors, "There's no room for more.\n"); end_badly() }
+        }
+        let _ = close_handle(file.result)
+    }
+    if went_wrong { end_badly() }
+}
+
+@export("program_echo")
+pub fn echo(terminal: u64, _folder: u64, words: u64, words_size: u64) needs { System } {
+    let line: Vec<u8> = []
+    for word in words_from(words, words_size) {
+        if line.len() > 0 { line.push(32) }
+        for b in word { line.push(b) }
+    }
+    line.push(10)
+    print_bytes(terminal, line)
+}
+
+@export("program_head")
+pub fn head(terminal: u64, folder: u64, words: u64, words_size: u64) needs { System } { show_end(terminal, folder, words, words_size, true) }
+
+@export("program_tail")
+pub fn tail(terminal: u64, folder: u64, words: u64, words_size: u64) needs { System } { show_end(terminal, folder, words, words_size, false) }
+
+/// The first or last ten lines, or as many as you say.
+fn show_end(terminal: u64, folder: u64, words: u64, words_size: u64, is_start: bool) needs { System } {
+    let errors = errors_to()
+    let options = options_from(words, words_size, "n", errors)
+    needs_name(options, errors, if is_start { "head -n 5 notes.txt" } else { "tail -n 5 notes.txt" })
+    let count = options.number ?? 10
+    let went_wrong = false
+    for name in options.names {
+        match named_file(folder, name, errors) {
+            .Some(data) => {
+                if options.names.len() > 1 { print_bytes(terminal, name); print(terminal, ":\n") }
+                let lines = lines_in(data)
+                let from: u64 = if is_start || lines.len() < count { 0 } else { lines.len() - count }
+                let to: u64 = if is_start && lines.len() > count { count } else { lines.len() }
+                print_lines(terminal, lines, from, to)
+            },
+            .None => { went_wrong = true },
+        }
+    }
+    if went_wrong { end_badly() }
+}
+
+fn print_lines(terminal: u64, lines: Vec<Vec<u8>>, from: u64, to: u64) needs { System } {
+    let all: Vec<u8> = []
+    for i: u64 in from..to { for b in lines[i] { all.push(b) }; all.push(10) }
+    print_bytes(terminal, all)
+}
+
+/// The lines with some text in them. It's only text: a . is a dot, and a * is a star.
+@export("program_grep")
+pub fn grep(terminal: u64, folder: u64, words: u64, words_size: u64) needs { System } {
+    let errors = errors_to()
+    let options = options_from(words, words_size, "inv", errors) // i first, so that n isn't about a number
+    if options.names.len() < 2 { print(errors, "Say what to look for, and in which files, such as: grep milk notes.txt\n"); end_badly() }
+    let any_case = has_option(options, 105)
+    let text = options.names[0].clone()
+    let found = false
+    for i: u64 in 1..options.names.len() {
+        let name = options.names[i]
+        if look_at(folder, name).is_folder { complain(errors, name, WRONG_KIND); continue }
+        match named_file(folder, name, errors) {
+            .Some(data) => {
+                let number: u64 = 0
+                for line in lines_in(data) {
+                    number += 1
+                    if has_text(line, text, any_case) == has_option(options, 118) { continue }
+                    found = true
+                    if options.names.len() > 2 { print_bytes(terminal, name); print(terminal, ":") }
+                    if has_option(options, 110) { print(terminal, "$number:") }
+                    print_lines(terminal, [line.clone()], 0, 1)
+                }
+            },
+            .None => {},
+        }
+    }
+    if !found { end_badly() } // so `grep milk notes.txt && ...` works
+}
+
+fn has_text(line: Vec<u8>, text: Vec<u8>, any_case: bool) -> bool {
+    let at: u64 = 0
+    while at + text.len() <= line.len() {
+        let i: u64 = 0
+        while i < text.len() && (line[at + i] == text[i] || any_case && lower_byte(line[at + i]) == lower_byte(text[i])) { i += 1 }
+        if i == text.len() { return true }
+        at += 1
+    }
+    false
+}
+
+@export("program_sort")
+pub fn sort(terminal: u64, folder: u64, words: u64, words_size: u64) needs { System } {
+    let errors = errors_to()
+    let options = options_from(words, words_size, "r", errors)
+    needs_name(options, errors, "sort names.txt")
+    let all: Vec<Vec<u8>> = []
+    let went_wrong = false
+    for name in options.names {
+        match named_file(folder, name, errors) { .Some(data) => { for line in lines_in(data) { all.push(line.clone()) } }, .None => { went_wrong = true } }
+    }
+    all.sort_by(|a: Vec<u8>, b: Vec<u8>| -> std.Ordering { a.cmp(b) })
+    if has_option(options, 114) {
+        let turned: Vec<Vec<u8>> = []
+        for i: u64 in 0..all.len() { turned.push(all[all.len() - 1 - i].clone()) }
+        all = turned
+    }
+    print_lines(terminal, all, 0, all.len())
+    if went_wrong { end_badly() }
+}
+
+@export("program_sleep")
+pub fn sleep(_terminal: u64, _folder: u64, words: u64, words_size: u64) needs { System } {
+    let errors = errors_to()
+    let options = options_from(words, words_size, "", errors)
+    needs_name(options, errors, "sleep 5")
+    match number_in(options.names[0], 0) {
+        .Some(seconds) => { if seconds < 1000000000 { let _ = System.call(CALL_WAIT, 0, 0, seconds * 1000000000, 0) } },
+        .None => { print(errors, "That has to be a number of seconds.\n"); end_badly() },
+    }
+}
+
+@export("program_date")
+pub fn date(terminal: u64, _folder: u64, words: u64, words_size: u64) needs { System } {
+    let _ = options_from(words, words_size, "", errors_to())
+    let time = ask_machine(ASK_TIME)
+    print(terminal, if time == 0 { "Ironworks doesn't know what time it is.\n" } else { "${date_text(time)}\n" })
+}

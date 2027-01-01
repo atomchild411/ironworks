@@ -1,0 +1,211 @@
+/// The commands that list, copy, move and delete: ls, cp, mv, rm, mkdir and touch. Each is a program of its own.
+namespace programs
+
+const DEEPEST_COPY: u64 = 30 // so that copying a folder into itself ends
+
+@export("program_ls")
+pub fn ls(terminal: u64, folder: u64, words: u64, words_size: u64) needs { System } {
+    let errors = errors_to()
+    let options = options_from(words, words_size, "al", errors)
+    if options.names.len() == 0 { options.names.push([46]) }
+    let went_wrong = false
+    for name in options.names {
+        let facts = look_at(folder, name)
+        if facts.problem != 0 { complain(errors, name, facts.problem); went_wrong = true; continue }
+        if !facts.is_folder { show_entry(terminal, name, facts, has_option(options, 108)); continue }
+        if options.names.len() > 1 { print_bytes(terminal, name); print(terminal, ":\n") }
+        let opened = open_in(folder, name, MAY_READ)
+        if opened.problem != 0 { complain(errors, name, opened.problem); went_wrong = true; continue }
+        match list_folder(opened.result) {
+            .Some(list) => {
+                for entry in list {
+                    if entry.name[0] == 46 && !has_option(options, 97) { continue }
+                    let inside = if has_option(options, 108) { look_at(opened.result, entry.name) } else { Facts { problem: 0, is_folder: entry.is_folder, size: entry.size, time: 0 } }
+                    show_entry(terminal, entry.name, inside, has_option(options, 108))
+                }
+            },
+            .None => { complain(errors, name, NOT_ALLOWED); went_wrong = true },
+        }
+        let _ = close_handle(opened.result)
+    }
+    if went_wrong { end_badly() }
+}
+
+fn show_entry(terminal: u64, name: Vec<u8>, facts: Facts, is_long: bool) needs { System } {
+    if is_long {
+        let size = if facts.is_folder { "-" } else { "${facts.size}" }
+        let line = if facts.is_folder { "d " } else { "- " }
+        for _i: u64 in size.len()..11 { line = "$line " }
+        print(terminal, "$line$size  ${if facts.time == 0 { "-               " } else { date_text(facts.time) }}  ")
+    }
+    print_bytes(terminal, name)
+    print(terminal, if facts.is_folder { "/\n" } else { "\n" })
+}
+
+@export("program_cp")
+pub fn cp(_terminal: u64, folder: u64, words: u64, words_size: u64) needs { System } {
+    let errors = errors_to()
+    let options = options_from(words, words_size, "r", errors)
+    let to = last_name_of(options, folder, errors, "cp notes.txt copy.txt")
+    let went_wrong = false
+    for i: u64 in 0..options.names.len() - 1 {
+        let from = options.names[i]
+        let facts = look_at(folder, from)
+        if facts.problem != 0 { complain(errors, from, facts.problem); went_wrong = true; continue }
+        if facts.is_folder && !has_option(options, 114) { print_bytes(errors, from); print(errors, ": that's a folder. cp -r copies it, with all that's in it.\n"); went_wrong = true; continue }
+        if is_place(from) { complain(errors, from, BAD_NAME); went_wrong = true; continue }
+        if !copy_all(folder, from, destination(folder, from, to), facts.is_folder, 0, errors) { went_wrong = true }
+    }
+    if went_wrong { end_badly() }
+}
+
+/// The last name is where it all goes. With several things to put there, that has to be a folder.
+fn last_name_of(options: Options, folder: u64, errors: u64, example: str) -> Vec<u8> needs { System } {
+    if options.names.len() < 2 { print(errors, "Say what, and where to, such as: $example\n"); end_badly() }
+    let to = options.names[options.names.len() - 1].clone()
+    if options.names.len() > 2 && !look_at(folder, to).is_folder { print_bytes(errors, to); print(errors, ": with more than one thing, this has to be a folder.\n"); end_badly() }
+    to
+}
+
+/// What's in a folder, without . and .. because going into those would never end.
+fn things_in(folder: u64) -> Vec<Listed> needs { System } {
+    let things: Vec<Listed> = []
+    for entry in list_folder(folder) ?? [] { if !is_place(entry.name) { things.push(entry.clone()) } }
+    things
+}
+
+fn copy_all(folder: u64, from: Vec<u8>, to: Vec<u8>, is_folder: bool, depth: u64, errors: u64) -> bool needs { System } {
+    if !is_folder { return copy_one(folder, from, to, errors) }
+    if depth > DEEPEST_COPY { print_bytes(errors, from); print(errors, ": that's too many folders inside each other.\n"); return false }
+    let opened = open_in(folder, from, MAY_READ)
+    if opened.problem != 0 { complain(errors, from, opened.problem); return false }
+    let listed = things_in(opened.result) // before making the new one, which may be in here
+    let _ = close_handle(opened.result)
+    if !look_at(folder, to).is_folder {
+        let problem = call_with_name(CALL_MAKE_FOLDER, folder, to)
+        if problem != 0 { complain(errors, to, problem); return false }
+    }
+    let good = true
+    for entry in listed { if !copy_all(folder, joined(from, entry.name), joined(to, entry.name), entry.is_folder, depth + 1, errors) { good = false } }
+    good
+}
+
+fn copy_one(folder: u64, from: Vec<u8>, to: Vec<u8>, errors: u64) -> bool needs { System } {
+    let old = open_in(folder, from, MAY_READ)
+    if old.problem != 0 { complain(errors, from, old.problem); return false }
+    let size = file_size(old.result)
+    let copy = open_in(folder, to, MAY_WRITE | OPEN_NEW)
+    if copy.problem != 0 { let _ = close_handle(old.result); complain(errors, to, copy.problem); return false }
+    if file_size(old.result) != size {
+        // It was the same file, by another name perhaps, and is empty now. Ending like this forgets that, so the disk still has it.
+        print_bytes(errors, from)
+        print(errors, ": that would copy it onto itself.\n")
+        let _ = System.call(CALL_END, 1, 0, 0, 0)
+    }
+    let done: u64 = 0
+    let problem: u64 = 0
+    while problem == 0 && done < size {
+        let part = read_bytes(old.result, done, LONGEST_COPY)
+        problem = part.problem
+        if part.data.len() == 0 { break }
+        if problem == 0 { problem = write_bytes(copy.result, part.data, done) }
+        done += part.data.len()
+    }
+    let _ = close_handle(old.result)
+    let saved = close_handle(copy.result)
+    if problem == 0 { problem = saved }
+    if problem != 0 { complain(errors, to, problem) }
+    problem == 0
+}
+
+fn file_size(file: u64) -> u64 needs { System } { let _ = System.call(CALL_ASK, file, 0, 0, 0); System.result() >> 3 }
+
+@export("program_mv")
+pub fn mv(_terminal: u64, folder: u64, words: u64, words_size: u64) needs { System } {
+    let errors = errors_to()
+    let options = options_from(words, words_size, "", errors)
+    let to = last_name_of(options, folder, errors, "mv notes.txt old.txt")
+    let went_wrong = false
+    for i: u64 in 0..options.names.len() - 1 {
+        let from = options.names[i]
+        if is_place(from) { complain(errors, from, BAD_NAME); went_wrong = true; continue }
+        let goes = destination(folder, from, to)
+        let both = from.clone()
+        for b in goes { both.push(b) }
+        let memory = memory_with(both)
+        let problem = System.call(CALL_MOVE, folder, memory, from.len(), goes.len())
+        release(memory)
+        if problem != 0 { complain(errors, from, problem); went_wrong = true }
+    }
+    if went_wrong { end_badly() }
+}
+
+@export("program_rm")
+pub fn rm(_terminal: u64, folder: u64, words: u64, words_size: u64) needs { System } {
+    let errors = errors_to()
+    let options = options_from(words, words_size, "r", errors)
+    needs_name(options, errors, "rm notes.txt")
+    let went_wrong = false
+    for name in options.names {
+        if is_place(name) { complain(errors, name, BAD_NAME); went_wrong = true; continue }
+        let facts = look_at(folder, name)
+        if facts.problem != 0 { complain(errors, name, facts.problem); went_wrong = true; continue }
+        if facts.is_folder && !has_option(options, 114) { print_bytes(errors, name); print(errors, ": that's a folder. rm -r deletes it, with all that's in it.\n"); went_wrong = true; continue }
+        if !delete_all(folder, name, facts.is_folder, errors) { went_wrong = true }
+    }
+    if went_wrong { end_badly() }
+}
+
+fn delete_all(folder: u64, name: Vec<u8>, is_folder: bool, errors: u64) -> bool needs { System } {
+    if is_folder {
+        let opened = open_in(folder, name, MAY_READ)
+        if opened.problem != 0 { complain(errors, name, opened.problem); return false }
+        let listed = things_in(opened.result)
+        let _ = close_handle(opened.result)
+        for entry in listed { if !delete_all(folder, joined(name, entry.name), entry.is_folder, errors) { return false } }
+    }
+    let problem = call_with_name(CALL_DELETE, folder, name)
+    if problem != 0 { complain(errors, name, problem) }
+    problem == 0
+}
+
+@export("program_mkdir")
+pub fn mkdir(_terminal: u64, folder: u64, words: u64, words_size: u64) needs { System } {
+    let errors = errors_to()
+    let options = options_from(words, words_size, "p", errors)
+    needs_name(options, errors, "mkdir projects")
+    let went_wrong = false
+    for name in options.names {
+        // -p makes the folders it's in too, and doesn't mind if they're there.
+        if has_option(options, 112) {
+            let path: Vec<u8> = []
+            for b in name {
+                if b == 47 && path.len() > 0 && !look_at(folder, path).is_folder { let _ = call_with_name(CALL_MAKE_FOLDER, folder, path) }
+                path.push(b)
+            }
+            if look_at(folder, name).is_folder { continue }
+        }
+        let problem = call_with_name(CALL_MAKE_FOLDER, folder, name)
+        if problem != 0 { complain(errors, name, problem); went_wrong = true }
+    }
+    if went_wrong { end_badly() }
+}
+
+/// Makes an empty file, or gives one that's there today's date.
+@export("program_touch")
+pub fn touch(_terminal: u64, folder: u64, words: u64, words_size: u64) needs { System } {
+    let errors = errors_to()
+    let options = options_from(words, words_size, "", errors)
+    needs_name(options, errors, "touch notes.txt")
+    let went_wrong = false
+    for name in options.names {
+        let facts = look_at(folder, name)
+        if facts.is_folder { continue }
+        let file = open_in(folder, name, if facts.problem == NOT_FOUND { MAY_WRITE | OPEN_NEW } else { MAY_WRITE })
+        let problem = file.problem
+        if problem == 0 && facts.problem == 0 { problem = System.call(CALL_SET_SIZE, file.result, facts.size, 0, 0) }
+        if problem == 0 { problem = close_handle(file.result) }
+        if problem != 0 { complain(errors, name, problem); went_wrong = true }
+    }
+    if went_wrong { end_badly() }
+}

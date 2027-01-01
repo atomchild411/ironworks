@@ -53,11 +53,17 @@ const CALL_SHOW_PICTURE: u64 = 30 // the terminal's handle, address of a part of
 const CALL_NEXT_EVENTS: u64 = 31 // the terminal's handle, address and size of some room, for how many nanoseconds to wait at most. The result is how many events it got
 const CALL_DESCRIBE_WINDOW: u64 = 32 // the terminal's handle, what to set, then its value: see pictures.blood
 
+// These are for a shell. It has to be granted that.
+const CALL_GO: u64 = 33 // folder's handle, address and size of a name. The result is a handle for the same folder, where names start from that one
+const CALL_KEEP_GOING: u64 = 34 // from now on, Ctrl-C only stops what it started. And if it was typed before this, that's forgotten
+const CALL_WHERE: u64 = 35 // folder's handle, address and size of some room. The result is the size of the path that names start from
+
 const ASK_CLOCK: u64 = 0 // nanoseconds, from any moment. Only differences mean something
 const ASK_TIME: u64 = 1 // microseconds since 1970, or 0 if we don't know
 const ASK_CORES: u64 = 2
 const ASK_MEMORY: u64 = 3 // in bytes, for the whole machine
 const ASK_OWN_MEMORY: u64 = 4 // how much of it is in use for what this program asked for, and its first stack
+const ASK_ZONE: u64 = 5 // minutes to add to UTC for local time, plus a day's worth so that it's never negative
 
 const OPEN_NEW: u64 = 4 // for CALL_OPEN, with MAY_WRITE: start with an empty file, whether it exists or not
 const LONGEST_COPY: u64 = 65536 // for one read or write
@@ -105,19 +111,25 @@ fn answer_call(program: u64, number: u64, a: u64, b: u64, c: u64, d: u64) -> Ans
     if number == CALL_WAKE { return fine(wake_in_program(program, a, b)) }
     if number == CALL_ASK_MACHINE { return if a == ASK_OWN_MEMORY { fine(Cpu.load64(program + P_REAL_MEMORY)) } else { answer_about_machine(a) } }
     if number == CALL_WAIT_FOR_PROGRAM { return wait_for_child(program, a, b) }
+    if number == CALL_KEEP_GOING {
+        if Cpu.load64(program + P_GRANTS) & GRANT_SHELL == 0 { return refuse(ANSWER_NOT_ALLOWED) }
+        Cpu.store64(program + P_KEEPS_GOING, 1)
+        Cpu.store64(terminal_at(this_terminal()) + T_STOP, 0)
+        return fine(0)
+    }
     if number == CALL_RANDOM { return random_for_program(program, a, b) }
-    if number == 0 || number > CALL_DESCRIBE_WINDOW || number > CALL_DELETE && number < CALL_START_PROGRAM { return refuse(ANSWER_NO_SUCH_CALL) }
+    if number == 0 || number > CALL_WHERE || number == CALL_KEEP_GOING || number > CALL_DELETE && number < CALL_START_PROGRAM { return refuse(ANSWER_NO_SUCH_CALL) }
 
     // The rest is about handles.
     take_program_turn(program, P_FILES_TURN)
     let at = find_handle(program, a)
     let allows = if at == NO_HANDLE { 0 } else { get64(handle_at(program, at), HANDLE_ALLOWS) }
     let place = if at == NO_HANDLE { 0 } else { get64(handle_at(program, at), HANDLE_THING) }
-    if at != NO_HANDLE && get64(thing_at(program, place), THING_KIND) == A_TERMINAL && (number == CALL_WRITE || number == CALL_READ || number >= CALL_SHOW_PICTURE) {
+    if at != NO_HANDLE && get64(thing_at(program, place), THING_KIND) == A_TERMINAL && (number == CALL_WRITE || number == CALL_READ || is_about_window(number)) {
         let may_draw = number != CALL_SHOW_PICTURE || has_grant(program, thing_at(program, place), GRANT_WINDOW)
         // Terminals can take as long as they like, so don't keep other threads from their files.
         end_program_turn(program, P_FILES_TURN)
-        if number >= CALL_SHOW_PICTURE {
+        if is_about_window(number) {
             if allows & (MAY_READ | MAY_WRITE) != MAY_READ | MAY_WRITE { return refuse(ANSWER_NOT_ALLOWED) }
             if number == CALL_SHOW_PICTURE && !may_draw { return refuse(ANSWER_NOT_ALLOWED) }
             return if number == CALL_SHOW_PICTURE { show_picture(program, b, c, d) } else if number == CALL_NEXT_EVENTS { next_events(program, b, c, d) } else { describe_window(program, b, c, d) }
@@ -134,23 +146,25 @@ fn answer_call(program: u64, number: u64, a: u64, b: u64, c: u64, d: u64) -> Ans
     answer
 }
 
+fn is_about_window(number: u64) -> bool { number >= CALL_SHOW_PICTURE && number <= CALL_DESCRIBE_WINDOW }
+
 fn answer_about_handle(program: u64, number: u64, at: u64, allows: u64, place: u64, b: u64, c: u64, d: u64) -> Answer needs { Cpu, Place, VisitThread } {
     if number == CALL_CLOSE { return fine_unless(drop_handle(program, at)) }
     let thing = thing_at(program, place)
     let kind = get64(thing, THING_KIND)
 
     if number == CALL_SHARE {
-        if b & allows != b { return refuse(ANSWER_NOT_ALLOWED) } // the same or less, never more
+        if b & with_adding(allows) != b { return refuse(ANSWER_NOT_ALLOWED) } // the same or less, never more
         if handle_count(program) >= MOST_HANDLES { return refuse(ANSWER_TOO_MANY) }
         return fine(add_handle(program, place, b))
     }
     if number == CALL_ASK { return fine(kind | get64(thing, THING_DATA_SIZE) << 3) }
 
     if number == CALL_WRITE {
-        if allows & MAY_WRITE == 0 { return refuse(ANSWER_NOT_ALLOWED) }
+        if allows & (MAY_WRITE | MAY_ADD) == 0 { return refuse(ANSWER_NOT_ALLOWED) }
         if c > LONGEST_COPY { return refuse(ANSWER_TOO_BIG) }
         if !can_use(program, b, c, false) { return refuse(ANSWER_BAD_MEMORY) }
-        if kind == A_FILE { probe_amount(CALL_WRITE, c); return write_to_file(program, thing, b, c, d) }
+        if kind == A_FILE { probe_amount(CALL_WRITE, c); return write_to_file(program, thing, b, c, if allows & MAY_WRITE == 0 { data_of(thing).size } else { d }) }
         return refuse(ANSWER_WRONG_KIND)
     }
     if number == CALL_READ {
@@ -193,19 +207,25 @@ fn answer_about_handle(program: u64, number: u64, at: u64, allows: u64, place: u
         return_memory(host)
         return answer
     }
-    if number == CALL_WAIT_FOR_CONNECTION || number == CALL_LOOK_UP || number >= CALL_SHOW_PICTURE { return refuse(ANSWER_WRONG_KIND) }
+    if number == CALL_WAIT_FOR_CONNECTION || number == CALL_LOOK_UP || is_about_window(number) { return refuse(ANSWER_WRONG_KIND) }
 
     // The rest is about what's in a folder.
     if kind != A_FOLDER { return refuse(ANSWER_WRONG_KIND) }
     if number == CALL_LIST {
         if allows & MAY_READ == 0 { return refuse(ANSWER_NOT_ALLOWED) }
-        if !may_use_path(program, thing, path_of_thing(thing), false) { return refuse(ANSWER_NOT_ALLOWED) }
-        return list_for_program(program, path_of_thing(thing), b, c, d)
+        if !may_use_path(program, thing, start_of(thing), false) { return refuse(ANSWER_NOT_ALLOWED) }
+        return list_for_program(program, start_of(thing), b, c, d)
     }
     if number == CALL_LIST_MANY {
         if allows & MAY_READ == 0 { return refuse(ANSWER_NOT_ALLOWED) }
-        if !may_use_path(program, thing, path_of_thing(thing), false) { return refuse(ANSWER_NOT_ALLOWED) }
-        return list_many(program, path_of_thing(thing), b, c, d)
+        if !may_use_path(program, thing, start_of(thing), false) { return refuse(ANSWER_NOT_ALLOWED) }
+        return list_many(program, start_of(thing), b, c, d)
+    }
+    if number == CALL_WHERE {
+        if get64(thing, THING_GRANTS) & GRANT_SHELL == 0 { return refuse(ANSWER_NOT_ALLOWED) }
+        let start = start_of(thing)
+        if start.len() > c { return refuse(ANSWER_TOO_BIG) }
+        return if copy_list_to_program(program, b, start) { fine(start.len()) } else { refuse(ANSWER_BAD_MEMORY) }
     }
     if number == CALL_MOVE {
         if allows & MAY_WRITE == 0 { return refuse(ANSWER_NOT_ALLOWED) }
@@ -215,12 +235,16 @@ fn answer_about_handle(program: u64, number: u64, at: u64, allows: u64, place: u
     let name = take_memory(c)
     if name.size == 0 { return refuse(ANSWER_FAILED) }
     let good = copy_from_program(program, b, name)
-    let path = if good { path_inside(path_of_thing(thing), list_from(name)) } else { [] }
+    let inside = if good { path_inside(path_of_thing(thing), start_of(thing), list_from(name)) } else { Inside { is_good: false, path: [] } }
     return_memory(name)
     if !good { return refuse(ANSWER_BAD_MEMORY) }
-    if path.len() == 0 { return refuse(ANSWER_BAD_NAME) }
-    if !may_use_path(program, thing, path, number == CALL_MAKE_FOLDER || number == CALL_DELETE) { return refuse(ANSWER_NOT_ALLOWED) }
+    let path = inside.path
+    let changes = number == CALL_MAKE_FOLDER || number == CALL_DELETE
+    if !inside.is_good || path.len() == 0 && changes { return refuse(ANSWER_BAD_NAME) }
+    let is_on_the_way = (number == CALL_MAKE_FOLDER || number == CALL_LOOK) && leads_to_named(thing, path) && kept_from(thing, path, changes) == 0
+    if !is_on_the_way && !may_use_path(program, thing, path, changes) { return refuse(ANSWER_NOT_ALLOWED) }
     if number == CALL_OPEN { return open_for_program(program, thing, path, allows, d) }
+    if number == CALL_GO { return go_for_program(program, thing, path, allows) }
     if number == CALL_LOOK { return if allows & MAY_READ == 0 { refuse(ANSWER_NOT_ALLOWED) } else { look_for_program(program, path, d) } }
     if allows & MAY_WRITE == 0 { return refuse(ANSWER_NOT_ALLOWED) }
     if number == CALL_MAKE_FOLDER { return fine_unless(make_folder(path)) }
@@ -273,6 +297,7 @@ fn answer_about_machine(which: u64) -> Answer needs { Cpu, Place } {
     if which == ASK_CLOCK { return fine(Cpu.clock() / Cpu.clock_speed() * 1000000000 + Cpu.clock() % Cpu.clock_speed() * 1000000000 / Cpu.clock_speed()) }
     if which == ASK_TIME { return fine(time_now()) }
     if which == ASK_CORES { return fine(machine(CORE_COUNT)) }
+    if which == ASK_ZONE { return fine(machine(ZONE)) }
     if which == ASK_MEMORY { return fine(memory_size()) }
     refuse(ANSWER_NO_SUCH_CALL)
 }
@@ -337,7 +362,7 @@ fn open_for_program(program: u64, folder: Memory, path: Vec<u8>, allows: u64, wa
     let open = find_open_file(program, path)
     let found = Looked { problem: "", is_folder: false, size: 0, stamp: NO_STAMP, path: path.clone() }
     if open == NO_HANDLE {
-        found = look_at_file(path)
+        found = look_at_place(path)
         if found.problem.len() > 0 && !(is_new && found.problem == FILE_NOT_FOUND) { return fine_unless(found.problem) }
         if found.problem.len() > 0 {
             if !is_good_name(last_name(path)) { return refuse(ANSWER_BAD_NAME) }
@@ -345,11 +370,11 @@ fn open_for_program(program: u64, folder: Memory, path: Vec<u8>, allows: u64, wa
         }
         if found.is_folder {
             if is_new { return refuse(ANSWER_WRONG_KIND) }
-            // If you named this folder, all that's in it was granted.
-            let grants = get64(folder, THING_GRANTS) & ~GRANT_FIRST_HAND
-            if grants & (GRANT_FOLDER | GRANT_READ_FOLDER) == 0 { grants = grants | GRANT_FOLDER }
+            // From now on this is all it can reach through the new handle. So what counts is what it may do with this folder.
+            let grants = get64(folder, THING_GRANTS) & ~(GRANT_FIRST_HAND | GRANT_SHELL | GRANT_FOLDER) | GRANT_READ_FOLDER
+            if allows_path(folder, found.path, true) { grants = grants | GRANT_FOLDER }
             let number = hand_to(program, A_FOLDER, found.path, no_memory(), false, may)
-            return fine_handle(if number > 0 && limit_thing(program, number, grants, []) { number } else { 0 })
+            return fine_handle(if number > 0 && limit_thing(program, number, grants, [], []) { number } else { 0 })
         }
         open = find_open_file(program, found.path) // by its other name
     }
@@ -373,6 +398,21 @@ fn open_for_program(program: u64, folder: Memory, path: Vec<u8>, allows: u64, wa
     }
     fine_handle(hand_to(program, A_FILE, found.path, data, is_new, may))
 }
+
+/// Another handle for the same folder, where names start from somewhere else. For `cd`.
+fn go_for_program(program: u64, folder: Memory, path: Vec<u8>, allows: u64) -> Answer needs { Cpu, Place } {
+    let grants = get64(folder, THING_GRANTS)
+    if grants & GRANT_SHELL == 0 { return refuse(ANSWER_NOT_ALLOWED) }
+    if handle_count(program) >= MOST_HANDLES { return refuse(ANSWER_TOO_MANY) }
+    let found = look_at_place(path)
+    if found.problem.len() > 0 { return fine_unless(found.problem) }
+    if !found.is_folder { return refuse(ANSWER_WRONG_KIND) }
+    let number = hand_to(program, A_FOLDER, path_of_thing(folder), no_memory(), false, allows)
+    fine_handle(if number > 0 && limit_thing(program, number, grants, named_in(folder), found.path) { number } else { 0 })
+}
+
+/// Who may write may also do less, and only add.
+fn with_adding(allows: u64) -> u64 { if allows & MAY_WRITE != 0 { allows | MAY_ADD } else { allows } }
 
 fn fine_handle(number: u64) -> Answer { if number == 0 { refuse(ANSWER_FAILED) } else { fine(number) } }
 

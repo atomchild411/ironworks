@@ -23,19 +23,29 @@ const GRANT_NETWORK: u64 = 4
 const GRANT_WINDOW: u64 = 8 // drawing in its terminal's window
 const GRANT_TOKEN: u64 = 16 // reading the token that `git push` uses
 const GRANT_FILTER: u64 = 32
-const GRANT_WORDS: [str; 6] = ["folder", "folder:read", "network", "window", "token", "filter"]
-const GRANT_FIRST_HAND: u64 = 64 // this is what it was handed when it started, and not something it opened
+const GRANT_SHELL: u64 = 64 // acting for you: the whole disk, and Ctrl-C only stops what it started
+const GRANT_NAMES_TO_READ: u64 = 128 // the other way round: the files you name are only to read
+const GRANT_WORDS: [str; 8] = ["folder", "folder:read", "network", "window", "token", "filter", "shell", "names:read"]
+const GRANT_FIRST_HAND: u64 = 256 // this is what it was handed when it started, and not something it opened
 const WANTED_KEPT: u64 = 32 // only for P_WANTED: it wanted to change what no program may
 
-const GRANTED: [str; 8] = [
+const GRANTED: [str; 16] = [
     "/bin/blood folder",
     "/bin/browse network",
     "/bin/browser network window",
     "/bin/builder folder",
+    "/bin/cat names:read",
     "/bin/get network",
     "/bin/git folder network token",
+    "/bin/grep names:read",
+    "/bin/head names:read",
+    "/bin/ls folder:read names:read",
+    "/bin/sh network window token shell",
+    "/bin/sort names:read",
+    "/bin/tail names:read",
     "/bin/time folder network window",
-    "/bin/tree folder:read",
+    "/bin/tree folder:read names:read",
+    "/bin/wc names:read",
 ]
 
 /// One line of the list. `is_ours` if it's from GRANTED and not from the file.
@@ -92,6 +102,7 @@ fn grants_for(path: Vec<u8>) -> u64 needs { Cpu, Place } {
 fn grants_in(lines: Vec<RightsLine>, path: Vec<u8>) -> u64 {
     let grants: u64 = 0
     for i in lines_about(lines, path) { grants = grants | lines[i].grants }
+    if grants & GRANT_SHELL != 0 { grants = grants | GRANT_FOLDER }
     if grants & GRANT_FOLDER != 0 { grants = grants | GRANT_READ_FOLDER }
     grants & ~GRANT_FILTER
 }
@@ -118,7 +129,7 @@ fn add_rights_line(mut lines: Vec<RightsLine>, text: Vec<u8>, is_ours: bool) nee
     lines.push(RightsLine { path: place_called(words[0]), grants: grants, is_ours: is_ours })
 }
 
-const GRANTS_THERE_ARE: str = ". These are fine: folder, folder:read, network, window, token, filter.\n"
+const GRANTS_THERE_ARE: str = ". These are fine: folder, folder:read, network, window, token, filter, shell, names:read.\n"
 
 fn grant_called(word: Vec<u8>) -> u64 {
     for i: u64 in 0..GRANT_WORDS.len() { if is_same_name(word, bytes_of(GRANT_WORDS[i])) { return 1 << i } }
@@ -152,21 +163,14 @@ fn is_at_or_below(path: Vec<u8>, place: Vec<u8>) -> bool {
 
 /// The files that the words after a program's name could mean, with a 0 after each. Naming a file grants it. A word that
 /// isn't meant as a file does no harm: it only leads to something with that name.
-fn files_named(words: Vec<u8>) -> Vec<u8> needs { Cpu, Place } {
-    let folder = current_folder()
+fn files_named(folder: Vec<u8>, start: Vec<u8>, words: Vec<u8>) -> Vec<u8> {
     let named: Vec<u8> = []
     let word: Vec<u8> = []
     for b in words {
         if b != 0 { word.push(b); continue }
-        if word.len() > 2 && word[0] == 46 && word[1] == 47 { // without the ./
-            let rest: Vec<u8> = []
-            for i: u64 in 2..word.len() { rest.push(word[i]) }
-            word = rest
-        }
-        while word.len() > 1 && word[word.len() - 1] == 47 { let _ = word.pop() ?? 0 }
-        let path = path_inside(folder, word)
-        if path.len() > 0 {
-            for c in path { named.push(c) }
+        let inside = path_inside(folder, start, word)
+        if inside.is_good { // for the main folder it's empty, and everything is below that
+            for c in inside.path { named.push(c) }
             named.push(0)
         }
         word = []
@@ -178,20 +182,25 @@ fn files_named(words: Vec<u8>) -> Vec<u8> needs { Cpu, Place } {
 fn grants_for_child(child: u64, thing: Memory) -> u64 needs { Cpu } {
     let grants = get64(thing, THING_GRANTS)
     let own = Cpu.load64(child + P_GRANTS)
-    if grants & GRANT_FIRST_HAND != 0 { grants & (own | GRANT_FIRST_HAND) } else { grants & (own | ~GRANT_TOKEN) }
+    let both = if grants & GRANT_FIRST_HAND != 0 { grants & (own | GRANT_FIRST_HAND) } else { grants & (own | ~GRANT_TOKEN) }
+    both | (grants | own) & GRANT_NAMES_TO_READ
 }
 
 /// Limits what a handle leads to. Everything that's handed out from a terminal goes through here. False if there's no
 /// memory. Needs the program's files turn, unless it hasn't started.
-fn limit_thing(program: u64, number: u64, grants: u64, named: Vec<u8>) -> bool needs { Cpu, Place } {
+fn limit_thing(program: u64, number: u64, grants: u64, named: Vec<u8>, start: Vec<u8>) -> bool needs { Cpu, Place } {
     let at = find_handle(program, number)
     if at == NO_HANDLE { return false }
     let thing = thing_at(program, get64(handle_at(program, at), HANDLE_THING))
     let kept = memory_from(named)
     if named.len() > 0 && kept.size == 0 { return false }
+    let begin = memory_from(start)
+    if start.len() > 0 && begin.size == 0 { return_memory(kept); return false }
     set64(thing, THING_GRANTS, grants)
     set64(thing, THING_NAMED, kept.start)
     set64(thing, THING_NAMED_SIZE, kept.size)
+    set64(thing, THING_START, begin.start)
+    set64(thing, THING_START_SIZE, begin.size)
     true
 }
 
@@ -199,24 +208,49 @@ fn named_in(thing: Memory) -> Vec<u8> needs { Cpu } { list_from(Memory { start: 
 
 /// Whether a program may use this path through this folder. If not, we remember what it wanted, to tell you.
 fn may_use_path(program: u64, folder: Memory, path: Vec<u8>, changes: bool) -> bool needs { Cpu, Place } {
-    let grants = get64(folder, THING_GRANTS)
+    let kept = kept_from(folder, path, changes)
+    if kept != 0 { note_wanted(program, kept); return false }
+    if allows_path(folder, path, changes) { return true }
+    // Programs made for Unix try to keep things in a folder called .blood. They manage without, so it's not worth a word.
+    let own = start_of(folder)
+    push_text(mut own, "/.blood")
+    if !is_at_or_below(path, own) { note_wanted(program, if changes { GRANT_FOLDER } else { GRANT_READ_FOLDER }) }
+    false
+}
+
+/// A few places are out of bounds, whatever a program is granted. Returns what to note, or 0 if this isn't one.
+fn kept_from(folder: Memory, path: Vec<u8>, changes: bool) -> u64 needs { Cpu, Place } {
     // A file has two names on FAT32, and the other one has a ~ in it. These places could be meant by that.
     let real = path.clone()
     for b in path { if b == 126 { let looked = look_at_file(path); if looked.problem.len() == 0 { real = looked.path.clone() }; break } }
-    if grants & GRANT_TOKEN == 0 && is_same_name(real, bytes_of(TOKEN_PLACE)) { note_wanted(program, GRANT_TOKEN); return false }
-    if changes && (is_at_or_below(real, bytes_of("/bin")) || is_same_name(real, bytes_of(RIGHTS_FILE))) { note_wanted(program, WANTED_KEPT); return false }
+    if get64(folder, THING_GRANTS) & GRANT_TOKEN == 0 && is_same_name(real, bytes_of(TOKEN_PLACE)) { return GRANT_TOKEN }
+    if changes && (is_at_or_below(real, bytes_of("/bin")) || is_same_name(real, bytes_of(RIGHTS_FILE))) { return WANTED_KEPT }
+    0
+}
 
-    if grants & GRANT_FOLDER != 0 || grants & GRANT_READ_FOLDER != 0 && !changes { return true }
+/// Only what's granted, by the folder it's in or by its name.
+fn allows_path(folder: Memory, path: Vec<u8>, changes: bool) -> bool needs { Cpu } {
+    let grants = get64(folder, THING_GRANTS)
+    if grants & GRANT_SHELL != 0 { return true }
+    if (grants & GRANT_FOLDER != 0 || grants & GRANT_READ_FOLDER != 0 && !changes) && is_at_or_below(path, start_of(folder)) { return true }
+    if changes && grants & GRANT_NAMES_TO_READ != 0 { return false }
     let name: Vec<u8> = []
     for b in named_in(folder) {
         if b != 0 { name.push(b); continue }
         if is_at_or_below(path, name) { return true }
         name = []
     }
-    // Programs made for Unix try to keep things in a folder called .blood. They manage without, so it's not worth a word.
-    let own = path_of_thing(folder)
-    push_text(mut own, "/.blood")
-    if !is_at_or_below(path, own) { note_wanted(program, if changes { GRANT_FOLDER } else { GRANT_READ_FOLDER }) }
+    false
+}
+
+/// Whether something you named is in this folder, or would be. So `mkdir -p a/b` may make a, but not change what's in it.
+fn leads_to_named(folder: Memory, path: Vec<u8>) -> bool needs { Cpu } {
+    let name: Vec<u8> = []
+    for b in named_in(folder) {
+        if b != 0 { name.push(b); continue }
+        if is_at_or_below(name, path) { return true }
+        name = []
+    }
     false
 }
 
@@ -243,6 +277,7 @@ fn note_file(program: u64, path: Vec<u8>) needs { Cpu, Place } {
 /// Says what a program wanted and didn't get, and how to grant it.
 fn show_wanted(program: u64) needs { Cpu, Place } {
     let grants = Cpu.load64(program + P_GRANTS)
+    if grants & GRANT_SHELL != 0 { return } // it ends much later, and it said so itself
     let path = list_from(Memory { start: program + P_FILE, size: Cpu.load64(program + P_FILE_SIZE) })
     let missing: u64 = 0
     let wanted: u64 = 0

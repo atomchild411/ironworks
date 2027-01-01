@@ -15,6 +15,7 @@ namespace ironworks
 // same order.
 const GIFTS_HEADER: u64 = 8
 const GIFT_SIZE: u64 = 16 // the handle, then what it allows
+const GIFT_BY_WORDS: u64 = 16 // in what a folder allows: the words are the files you named, as when you start a program from the kernel's prompt. For a shell
 
 const MOST_CHILDREN: u64 = 240 // on the whole machine, so that you can always start one from a terminal
 const MEMORY_FOR_CHILD: u64 = 0x80000 // what the kernel needs for one, about
@@ -63,9 +64,11 @@ fn is_family_ending(program: u64) -> bool needs { Cpu } {
 fn fill_child(program: u64, child: u64, file: Memory, gifts: Memory) -> u64 needs { Cpu, Place } {
     let count = get64(gifts, 0)
     if count > MOST_HANDLES || GIFTS_HEADER + count * GIFT_SIZE > gifts.size { return ANSWER_BAD_MEMORY }
+    let from = GIFTS_HEADER + count * GIFT_SIZE
+    let words = list_from(part_of(gifts, from, gifts.size - from))
     for i: u64 in 0..count {
         let gift = part_of(gifts, GIFTS_HEADER + i * GIFT_SIZE, GIFT_SIZE)
-        let problem = give_to_child(program, child, get64(gift, 0), get64(gift, 8))
+        let problem = give_to_child(program, child, get64(gift, 0), get64(gift, 8), words)
         if problem != ANSWER_FINE { return problem }
     }
 
@@ -73,20 +76,25 @@ fn fill_child(program: u64, child: u64, file: Memory, gifts: Memory) -> u64 need
     let wrong = load_program(child, file, mut start)
     if wrong == NO_ROOM_FOR_PROGRAM { return ANSWER_TOO_BIG }
     if wrong.len() > 0 { return ANSWER_NOT_A_PROGRAM }
-    let from = GIFTS_HEADER + count * GIFT_SIZE
-    let words = list_from(part_of(gifts, from, gifts.size - from))
     if prepare_program(child, start, words) { ANSWER_FINE } else { ANSWER_TOO_BIG }
 }
 
 /// Gives a new program the same thing that one of the first one's handles stands for.
-fn give_to_child(program: u64, child: u64, number: u64, allows: u64) -> u64 needs { Cpu, Place } {
+fn give_to_child(program: u64, child: u64, number: u64, asked: u64, words: Vec<u8>) -> u64 needs { Cpu, Place } {
     let at = find_handle(program, number)
     if at == NO_HANDLE { return ANSWER_NOT_YOURS }
-    if allows & get64(handle_at(program, at), HANDLE_ALLOWS) != allows { return ANSWER_NOT_ALLOWED } // the same or less, never more
+    let allows = asked & ~GIFT_BY_WORDS
+    if allows & with_adding(get64(handle_at(program, at), HANDLE_ALLOWS)) != allows { return ANSWER_NOT_ALLOWED } // the same or less, never more
     let thing = thing_at(program, get64(handle_at(program, at), HANDLE_THING))
     let kind = get64(thing, THING_KIND)
     if kind == A_PROGRAM || kind == A_CONNECTION { return ANSWER_WRONG_KIND } // these belong to one program
     let path = path_of_thing(thing)
+    let named = named_in(thing)
+    if asked & GIFT_BY_WORDS != 0 {
+        if kind != A_FOLDER { return ANSWER_WRONG_KIND }
+        if get64(thing, THING_GRANTS) & GRANT_SHELL == 0 { return ANSWER_NOT_ALLOWED } // it may use all of them itself
+        named = files_named(path, start_of(thing), words)
+    }
     let data = no_memory()
     if kind == A_FILE {
         let open = find_open_file(child, path)
@@ -101,7 +109,7 @@ fn give_to_child(program: u64, child: u64, number: u64, allows: u64) -> u64 need
         }
     }
     let given = hand_to(child, kind, path, data, false, allows)
-    if given == 0 || !limit_thing(child, given, grants_for_child(child, thing), named_in(thing)) { ANSWER_TOO_BIG } else { ANSWER_FINE }
+    if given == 0 || !limit_thing(child, given, grants_for_child(child, thing), named, if get64(thing, THING_START_SIZE) > 0 { start_of(thing) } else { [] }) { ANSWER_TOO_BIG } else { ANSWER_FINE }
 }
 
 @export("blood_run_child")

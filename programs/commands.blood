@@ -1,0 +1,180 @@
+/// What the everyday commands share: their options, and saying what went wrong.
+namespace programs
+
+/// Where to say what went wrong. With `ls > list.txt` that's still the terminal, and not the file. Call this before
+/// you open anything, because what you open could get the same number.
+fn errors_to() -> u64 needs { System } {
+    if System.call(CALL_ASK, THE_ERRORS, 0, 0, 0) == 0 && System.result() & 7 == A_TERMINAL { THE_ERRORS } else { THE_TERMINAL }
+}
+
+/// Ends the program and says that it didn't work, so `&&` goes no further. What it printed to a file is kept.
+fn end_badly() needs { System } {
+    let _ = close_handle(THE_TERMINAL)
+    let _ = System.call(CALL_END, 1, 0, 0, 0)
+}
+
+/// The words after a command: letters such as the l in -l, a number such as in -n 5, and the rest.
+struct Options { letters: Vec<u8>, number: Option<u64>, names: Vec<Vec<u8>> }
+
+/// Sorts out the words. Anything but the letters in `known` ends the program. After -- it's all names.
+fn options_from(address: u64, size: u64, known: str, errors: u64) -> Options needs { System } {
+    let options = Options { letters: [], number: .None, names: [] }
+    let only_names = false
+    let wants_number = false
+    for word in words_from(address, size) {
+        if wants_number {
+            options.number = number_in(word, 0)
+            if options.number.is_none() { print(errors, "After -n comes a number, such as: -n 5\n"); end_badly() }
+            wants_number = false
+            continue
+        }
+        if only_names || word.len() < 2 || word[0] != 45 { options.names.push(word.clone()); continue }
+        if word.len() == 2 && word[1] == 45 { only_names = true; continue }
+        let digits = number_in(word, 1)
+        if digits.is_some() && known.byte(0) == 110 { options.number = digits; continue } // -5 is -n 5
+        for i: u64 in 1..word.len() {
+            let is_known = false
+            for k: u64 in 0..known.len() { if known.byte(k) == word[i] { is_known = true } }
+            if !is_known {
+                print_bytes(errors, word)
+                print(errors, if known.len() == 0 { ": this command has no options.\n" } else { ": that isn't an option here. There's only -$known\n" })
+                end_badly()
+            }
+            if word[i] == 110 && known.byte(0) == 110 { wants_number = true } else { options.letters.push(word[i]) }
+        }
+    }
+    if wants_number { print(errors, "After -n comes a number, such as: -n 5\n"); end_badly() }
+    options
+}
+
+fn has_option(options: Options, letter: u8) -> bool {
+    for b in options.letters { if b == letter { return true } }
+    false
+}
+
+/// The number that a word is from `from` on, if that's all digits.
+fn number_in(word: Vec<u8>, from: u64) -> Option<u64> {
+    if word.len() <= from || word.len() - from > 15 { return .None }
+    let number: u64 = 0
+    for i: u64 in from..word.len() {
+        if word[i] < 48 || word[i] > 57 { return .None }
+        number = number * 10 + word[i].to_u64() - 48
+    }
+    .Some(number)
+}
+
+/// Says what's wrong with something.
+fn complain(errors: u64, name: Vec<u8>, problem: u64) needs { System } {
+    print_bytes(errors, name)
+    print(errors, ": ${problem_text(problem)}\n")
+}
+
+fn problem_text(problem: u64) -> str {
+    if problem == TOO_BIG { return "that's too big" }
+    if problem == NOT_ALLOWED { return "this program may not do that" }
+    if problem == WRONG_KIND { return "that's a folder, or something else that isn't a file" }
+    if problem == NOT_FOUND { return "there's nothing with that name" }
+    if problem == BAD_NAME { return "that isn't a name it can use" }
+    if problem == TOO_MANY { return "too much is open already" }
+    if problem == NOT_A_PROGRAM { return "that isn't a program, or it's damaged" }
+    if problem == 14 { return "there's something with that name already" }
+    if problem == 15 { return "that folder isn't empty" }
+    if problem == 16 { return "the disk is full" }
+    "that didn't work"
+}
+
+// ---- Files and folders ----
+
+struct Facts { problem: u64, is_folder: bool, size: u64, time: u64 } // microseconds since 1970
+
+fn look_at(folder: u64, name: Vec<u8>) -> Facts needs { System } {
+    let memory = allocate(64 + name.len(), HEADER, false)
+    for i: u64 in 0..name.len() { System.store8(memory + 64 + i, name[i].to_u64()) }
+    let problem = System.call(CALL_LOOK, folder, memory + 64, name.len(), memory)
+    let facts = if problem == 0 { Facts { problem: 0, is_folder: System.load64(memory) == A_FOLDER, size: System.load64(memory + 8), time: System.load64(memory + 16) } } else { Facts { problem: problem, is_folder: false, size: 0, time: 0 } }
+    release(memory)
+    facts
+}
+
+/// For the calls that only need a name. Returns what went wrong, or 0.
+fn call_with_name(number: u64, folder: u64, name: Vec<u8>) -> u64 needs { System } {
+    let memory = memory_with(name)
+    let problem = System.call(number, folder, memory, name.len(), 0)
+    release(memory)
+    problem
+}
+
+fn last_part(path: Vec<u8>) -> Vec<u8> {
+    let part: Vec<u8> = []
+    for i: u64 in 0..path.len() {
+        if path[i] != 47 { part.push(path[i]) } else if i + 1 < path.len() && path[i + 1] != 47 { part = [] }
+    }
+    part
+}
+
+fn joined(folder: Vec<u8>, name: Vec<u8>) -> Vec<u8> {
+    let path = folder.clone()
+    if path.len() > 0 && path[path.len() - 1] != 47 { path.push(47) }
+    for b in name { path.push(b) }
+    path
+}
+
+/// Whether this is a name like . or .. or / and not one of something in a folder. Copying, moving or deleting those is a mistake.
+fn is_place(path: Vec<u8>) -> bool {
+    for b in last_part(path) { if b != 46 { return false } }
+    true
+}
+
+/// Where something goes: into a folder, if that's what the second name is.
+fn destination(folder: u64, from: Vec<u8>, to: Vec<u8>) -> Vec<u8> needs { System } { if look_at(folder, to).is_folder { joined(to, last_part(from)) } else { to.clone() } }
+
+/// A file's lines, without what ends them.
+fn lines_in(data: Vec<u8>) -> Vec<Vec<u8>> {
+    let lines: Vec<Vec<u8>> = []
+    let line: Vec<u8> = []
+    for b in data { if b == 10 { lines.push(line); line = [] } else { line.push(b) } }
+    if line.len() > 0 { lines.push(line) }
+    lines
+}
+
+/// Everything in a file that was named. None, after saying why, if it can't be read.
+fn named_file(folder: u64, name: Vec<u8>, errors: u64) -> Option<Vec<u8>> needs { System } {
+    let file = open_in(folder, name, MAY_READ)
+    if file.problem != 0 { complain(errors, name, file.problem); return .None }
+    let all = read_all(file.result)
+    let _ = close_handle(file.result)
+    if all.problem != 0 { complain(errors, name, all.problem); return .None }
+    .Some(all.data)
+}
+
+fn needs_name(options: Options, errors: u64, example: str) needs { System } { if options.names.len() == 0 { print(errors, "Say which, such as: $example\n"); end_badly() } }
+
+fn lower_byte(b: u8) -> u8 { if b >= 65 && b <= 90 { b + 32 } else { b } }
+
+/// Whether a comes before b, or is the same.
+fn is_in_order(a: Vec<u8>, b: Vec<u8>, any_case: bool) -> bool {
+    let i: u64 = 0
+    while i < a.len() && i < b.len() {
+        let x = if any_case { lower_byte(a[i]) } else { a[i] }
+        let y = if any_case { lower_byte(b[i]) } else { b[i] }
+        if x != y { return x < y }
+        i += 1
+    }
+    a.len() <= b.len()
+}
+
+// ---- Dates ----
+
+/// A time as local date and time, such as 2027-01-31 21:14.
+fn date_text(time: u64) -> str needs { System } {
+    let minutes = time / 60000000 + ask_machine(ASK_ZONE) - 1440
+    let days = minutes / 1440
+    let year: u64 = 1970
+    while days >= days_in_year(year) { days -= days_in_year(year); year += 1 }
+    let month: u64 = 1
+    while days >= days_in_month(year, month) { days -= days_in_month(year, month); month += 1 }
+    "$year-${two_digits(month)}-${two_digits(days + 1)} ${two_digits(minutes / 60 % 24)}:${two_digits(minutes % 60)}"
+}
+fn two_digits(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+fn days_in_year(year: u64) -> u64 { if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) { 366 } else { 365 } }
+fn days_in_month(year: u64, month: u64) -> u64 { if month == 2 { days_in_year(year) - 337 } else if month == 4 || month == 6 || month == 9 || month == 11 { 30 } else { 31 } }

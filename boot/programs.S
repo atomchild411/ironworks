@@ -23,4 +23,19 @@ program tee
 program primes
 program time
 program trespass
+program sh
+program ls
+program cat
+program cp
+program mv
+program rm
+program mkdir
+program touch
+program echo
+program head
+program tail
+program grep
+program sort
+program sleep
+program date
     .skip   48                      // no more

@@ -98,7 +98,7 @@ the commands, `demo` for a tour, and `off` or Ctrl-C to quit. Backspace works, C
 | `system.blood` | Stand-ins for operating system calls |
 | `format.blood` | A small `printf` for Blood's error messages |
 | `keep.blood` | Stops Blood leaving out functions that only its runtime calls |
-| **`programs/`** | **The programs themselves.** `hello.blood` is the one to copy, and `system.blood` has what they can ask for. `runtime/` is what Blood itself needs there |
+| **`programs/`** | **The programs themselves.** `hello.blood` is the one to copy, and `system.blood` has what they can ask for. `shell.blood` is the shell, and `file_programs.blood` and `text_programs.blood` have its commands. `runtime/` is what Blood itself needs there |
 | **`boot/`** | **Assembly** |
 | `boot/start.S` | First instructions, and switching between threads |
 | `boot/uefi.S` | Starts from UEFI firmware, as in Parallels |
@@ -391,22 +391,25 @@ such as `./hello` or `/notes/hello`.
 | `tee notes.txt` | Saves what you type, until Ctrl-D |
 | `primes 1000000` | Counts prime numbers with one thread, then on all cores, and says how long each took |
 | `time primes 1000000` | Runs another program, and says how long it took |
+| `sh` | A shell like the one on Unix: see below |
 | `hello` | The smallest there is |
 | `trespass` | Tries to read the kernel's memory, and gets stopped |
 
 A program has memory of its own, and can only ask the kernel for things. When it starts it gets its
 terminal, `/bin` to read, and the files you name after it. `wc notes.txt` can use `notes.txt` and nothing else. Name a folder, and it
-gets what's in there. Files have to be in the folder you're in or below it, so `wc ../notes.txt` doesn't work.
+gets what's in there. They can be anywhere on the disk, such as `../notes.txt` or `/work/notes.txt`.
 
 Anything more has to be granted. Ironworks grants its own programs what they need:
 
 | Grant | What it's for | Who has it |
 |---|---|---|
 | `folder` | Everything in the folder you're in, to read and change | `blood`, `builder`, `git`, `time` |
-| `folder:read` | The same, only to read | `tree` |
-| `network` | Other computers | `browse`, `browser`, `get`, `git`, `time` |
-| `window` | Drawing in its window | `browser`, `time` |
-| `token` | Your access token for `git push` | `git` |
+| `folder:read` | The same, only to read | `ls`, `tree` |
+| `network` | Other computers | `browse`, `browser`, `get`, `git`, `time`, `sh` |
+| `window` | Drawing in its window | `browser`, `time`, `sh` |
+| `token` | Your access token for `git push` | `git`, `sh` |
+| `shell` | Acting for you: the whole disk, and Ctrl-C only stops what it started | `sh` |
+| `names:read` | The other way round: the files you name are only to read | `cat`, `grep`, `head`, `ls`, `sort`, `tail`, `tree`, `wc` |
 
 If a program wants something it isn't granted, it's refused, and Ironworks tells you what to type to grant it. The `rights` command shows
 all this, and changes it:
@@ -442,6 +445,30 @@ kernel. What a program has finished with goes back while it runs, apart from som
 
 What a program writes is saved when it closes the file or ends. If it crashes or you stop it first, the file stays as
 it was. Ctrl-C in a window stops a program, and so does closing the window.
+
+### The shell
+
+Type `sh`. What you had until then is the prompt of the kernel, which is for looking after the machine and may do anything. The
+shell is a program. It can only hand on what it's granted, and each command is a program too, with its own grants: `cat` can read
+the files you name, and nothing else. `exit` or Ctrl-D goes back.
+
+| Type | What it does |
+|---|---|
+| `ls`, `ls -l`, `ls -a` | Lists a folder: with sizes and dates, or with hidden files too |
+| `cat`, `head -n 5`, `tail -n 5` | Shows a file, or its first or last lines |
+| `grep -i milk *.txt` | Shows the lines with `milk` in them. `-i` ignores capitals, `-n` numbers the lines, `-v` shows the others. It only looks for plain text |
+| `sort`, `sort -r` | Sorts lines, or the other way round |
+| `cp`, `mv`, `rm` | Copies, moves and deletes. `cp -r` and `rm -r` do whole folders |
+| `mkdir`, `mkdir -p a/b`, `touch` | Makes folders, and empty files |
+| `echo`, `date`, `sleep 5` | Prints words, prints the time, waits |
+| `cd`, `pwd`, `help` | Part of the shell itself |
+
+- `ls > list.txt` puts what a program prints in a file, and `>>` adds to one. The program isn't told which file, and can only add to it.
+- `a && b` does `b` only if `a` worked, and `a ; b` always.
+- `*` and `?` stand for any letters, and for one letter. Quotes keep words together: `cat "my notes.txt"`.
+- The up and down arrows bring back what you typed.
+- Programs can't change `/bin`, so putting one there takes the kernel's `cp`.
+- It can't do `|`, `<`, `&`, variables or scripts yet, and `vi` is only in the kernel so far.
 
 ### Write your own
 

@@ -49,6 +49,7 @@ const P_OWNER: u64 = 672 // who takes turns for it: see THREAD_OWNER
 const P_WANTED: u64 = 680 // 1 for each thing it wanted and isn't granted, 8 bytes each: see grants.blood
 const P_GRANTS: u64 = 728 // what it's granted
 const P_FILE_SIZE: u64 = 736 // the path of its file
+const P_KEEPS_GOING: u64 = 744 // 1 if Ctrl-C only stops what it started, for a shell
 const P_FILE: u64 = 1024 // up to LONGEST_PATH bytes
 const MOST_BLOCKS: u64 = 64
 

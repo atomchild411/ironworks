@@ -10,6 +10,7 @@ namespace ironworks
 
 // What a handle allows.
 const MAY_READ: u64 = 1
+const MAY_ADD: u64 = 8 // only for a file: everything written goes at its end. What may be written may also be added to
 const MAY_WRITE: u64 = 2 // for a folder: make, change and delete what's in it
 
 // What it can stand for.
@@ -41,7 +42,9 @@ const THING_STAMP: u64 = 64 // when it changed, as FAT32 has it. It's saved with
 const THING_GRANTS: u64 = 72 // what it may be used for, and which files it leads to if not all: see grants.blood
 const THING_NAMED: u64 = 80
 const THING_NAMED_SIZE: u64 = 88
-const THING_SIZE: u64 = 96
+const THING_START: u64 = 96 // for a folder: which folder in it names start from, if not itself. So ../notes.txt works, and /notes.txt
+const THING_START_SIZE: u64 = 104
+const THING_SIZE: u64 = 112
 const HANDS_SIZE: u64 = MOST_HANDLES * (HANDLE_SIZE + THING_SIZE)
 
 fn hands_of(program: u64) -> Memory needs { Cpu } { Memory { start: Cpu.load64(program + P_HANDS), size: HANDS_SIZE } }
@@ -134,6 +137,7 @@ fn forget_thing(thing: Memory) needs { Cpu, Place } {
     if kind == A_PROGRAM { end_child(get64(thing, THING_DATA)) } else if kind == A_CONNECTION { let_go_of_connection(connection_of(thing)) } else { release(get64(thing, THING_DATA)) }
     release(get64(thing, THING_PATH))
     release(get64(thing, THING_NAMED))
+    release(get64(thing, THING_START))
     clear(thing)
 }
 
@@ -201,25 +205,43 @@ fn list_from(memory: Memory) -> Vec<u8> needs { Cpu } {
     list
 }
 
-/// The path of something in a folder. Empty if the name could lead anywhere else: names go down from a folder, never
-/// up or back to the main one.
-fn path_inside(folder: Vec<u8>, name: Vec<u8>) -> Vec<u8> {
-    let path = folder.clone()
-    path.push(47)
-    let letters: u64 = 0 // in this part of the name
-    let dots: u64 = 0
+/// Where names start from in a folder that a program has: the one you're in, for what it was handed when it started.
+fn start_of(thing: Memory) -> Vec<u8> needs { Cpu } {
+    if get64(thing, THING_START_SIZE) == 0 { return path_of_thing(thing) }
+    list_from(Memory { start: get64(thing, THING_START), size: get64(thing, THING_START_SIZE) })
+}
+
+/// A path, if the name was a good one. The main folder's path is empty.
+struct Inside { is_good: bool, path: Vec<u8> }
+
+/// The path of something in a folder. Names start from `start`, or with a / in front from the folder itself. They can go
+/// up with .., but never out of the folder.
+fn path_inside(folder: Vec<u8>, start: Vec<u8>, name: Vec<u8>) -> Inside {
+    let bad = Inside { is_good: false, path: [] }
+    if name.len() == 0 || name.len() > LONGEST_PATH { return bad }
+    let path = if name[0] == 47 { folder.clone() } else { start.clone() }
+    let part: Vec<u8> = []
     for i: u64 in 0..name.len() + 1 {
         let b: u8 = if i < name.len() { name[i] } else { 47 }
-        if b == 0 { return [] }
-        if b == 47 {
-            if letters == dots { return [] } // nothing, or . or .. or more of them
-            letters = 0
-            dots = 0
-        } else {
-            letters += 1
-            if b == 46 { dots += 1 }
+        if b == 0 { return bad }
+        if b != 47 { part.push(b); continue }
+        let dots: u64 = 0
+        for c in part { if c == 46 { dots += 1 } }
+        if dots == part.len() && dots > 2 { return bad }
+        if dots == part.len() && dots == 2 {
+            if folder.len() == 0 && path.len() == 0 { part = []; continue } // the main folder is as far up as it goes
+            if path.len() <= folder.len() { return bad }
+            while (path.pop() ?? 47) != 47 { }
+        } else if dots != part.len() {
+            path.push(47)
+            for c in part { path.push(c) }
         }
-        if i < name.len() { path.push(b) }
+        part = []
     }
-    path
+    Inside { is_good: true, path: path }
+}
+
+/// What a path from there leads to. An empty path would mean the folder you're in to the file functions.
+fn look_at_place(path: Vec<u8>) -> Looked needs { Cpu, Place } {
+    if path.len() == 0 { Looked { problem: "", is_folder: true, size: 0, stamp: NO_STAMP, path: [] } } else { look_at_file(path) }
 }

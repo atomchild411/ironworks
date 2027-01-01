@@ -14,7 +14,7 @@ fn push_facts(mut data: Vec<u8>, is_folder: bool, size: u64, time: u64) {
 /// A file that's open may have changed, or not be on the disk yet, so what the program sees comes first.
 fn look_for_program(program: u64, path: Vec<u8>, address: u64) -> Answer needs { Cpu, Place } {
     if !can_use(program, address, FACTS_SIZE, true) { return refuse(ANSWER_BAD_MEMORY) }
-    let found = look_at_file(path)
+    let found = look_at_place(path)
     let open = find_open_file(program, if found.problem.len() == 0 { found.path } else { path })
     if open == NO_HANDLE && found.problem.len() > 0 { return fine_unless(found.problem) }
     let time = time_of_stamp(found.stamp)
@@ -30,12 +30,12 @@ fn look_for_program(program: u64, path: Vec<u8>, address: u64) -> Answer needs {
 /// Moves or renames something in a folder. A file that's open keeps its handles, under its new name.
 fn move_for_program(program: u64, place: Memory, address: u64, from_size: u64, to_size: u64) -> Answer needs { Cpu, Place } {
     if from_size == 0 || to_size == 0 || from_size > LONGEST_PATH || to_size > LONGEST_PATH { return refuse(ANSWER_BAD_NAME) }
-    let folder = path_of_thing(place)
     let names = take_memory(from_size + to_size)
     if names.size == 0 { return refuse(ANSWER_FAILED) }
     let good = copy_from_program(program, address, names)
-    let from = if good { path_inside(folder, list_from(part_of(names, 0, from_size))) } else { [] }
-    let to = if good { path_inside(folder, list_from(part_of(names, from_size, to_size))) } else { [] }
+    let none = Inside { is_good: false, path: [] }
+    let from = (if good { path_inside(path_of_thing(place), start_of(place), list_from(part_of(names, 0, from_size))) } else { none.clone() }).path
+    let to = (if good { path_inside(path_of_thing(place), start_of(place), list_from(part_of(names, from_size, to_size))) } else { none }).path
     return_memory(names)
     if !good { return refuse(ANSWER_BAD_MEMORY) }
     if from.len() == 0 || to.len() == 0 { return refuse(ANSWER_BAD_NAME) }

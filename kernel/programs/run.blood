@@ -67,17 +67,18 @@ pub fn blood_run_program(memory: u64) needs { Cpu, Place, VisitThread } {
 ///
 /// This decides what a program is handed when it's started from a terminal: the terminal, the folder you're in, /bin, so
 /// that it can run other programs but not change them, and the network. They're always the same four. What they lead to
-/// is up to its grants: without any, the folder only has the files you named in it, and the network goes nowhere.
+/// is up to its grants: without any, the folder only leads to the files you named, and the network goes nowhere. The folder is
+/// the whole disk, with names that start from the one you're in, so you can name ../notes.txt too.
 fn run_until_it_ends(program: u64, start: u64, words: Vec<u8>) needs { Cpu, Place, VisitThread } {
     let granted = Cpu.load64(program + P_GRANTS)
     let grants = granted | GRANT_FIRST_HAND
     let terminal = hand_to(program, A_TERMINAL, [], no_memory(), false, MAY_READ | MAY_WRITE)
-    let folder = hand_to(program, A_FOLDER, current_folder(), no_memory(), false, MAY_READ | MAY_WRITE)
+    let folder = hand_to(program, A_FOLDER, [], no_memory(), false, MAY_READ | MAY_WRITE)
     let bin: Vec<u8> = []
     push_text(mut bin, "/bin")
     let programs = hand_to(program, A_FOLDER, bin, no_memory(), false, MAY_READ)
     let network = hand_to(program, A_NETWORK, [], no_memory(), false, MAY_READ | MAY_WRITE)
-    if terminal == 0 || folder == 0 || programs == 0 || network == 0 || !limit_thing(program, terminal, grants, []) || !limit_thing(program, folder, grants, files_named(words)) || !limit_thing(program, programs, granted | GRANT_FOLDER, []) || !limit_thing(program, network, grants, []) || !prepare_program(program, start, words) { print(NO_ROOM_FOR_PROGRAM); return }
+    if terminal == 0 || folder == 0 || programs == 0 || network == 0 || !limit_thing(program, terminal, grants, [], []) || !limit_thing(program, folder, grants, files_named([], current_folder(), words), current_folder()) || !limit_thing(program, programs, granted | GRANT_FOLDER, [], []) || !limit_thing(program, network, grants, [], []) || !prepare_program(program, start, words) { print(NO_ROOM_FOR_PROGRAM); return }
     run_first_visit(program)
 }
 
