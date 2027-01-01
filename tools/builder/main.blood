@@ -4,7 +4,7 @@ namespace builder
 priv const HOW: str = """
 builder assemble in.S out.o [-DNAME=VALUE]... [-Ifolder]...
 builder link script.ld out.elf in.o... [name=other]...      a kernel or a program
-builder program script.ld out.elf in.o... [name=other]...   the same, marked as BloodOS's
+builder program script.ld out.elf in.o... [name=other]...   the same, marked as Ironworks's
 builder memory script.ld out.bin in.o...                    only what goes in memory
 builder efi in.o out.efi                                    a program for UEFI firmware
 """

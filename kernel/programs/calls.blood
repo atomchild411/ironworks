@@ -1,16 +1,16 @@
-/// BloodOS's own system calls: what a program can ask for.
+/// Ironworks's own system calls: what a program can ask for.
 ///
 /// This is ordinary Blood code, on a kernel thread for each of the program's threads, so it can wait and print. A failed safety check here ends
 /// the program and nothing else. Still, believe nothing from a program: check every number before doing arithmetic
 /// with it, and reach its memory only through program_memory.blood.
-namespace bloodos
+namespace ironworks
 
 // Personalities: which system a program was made for. That decides what its calls mean, before anything looks at
 // their numbers. See docs/userland.md.
-const FOR_BLOODOS: u64 = 1
+const FOR_IRONWORKS: u64 = 1
 
 /// Our own calls use this with `svc`. Linux and FreeBSD use 0, and Darwin 0x80.
-const BLOODOS_SVC: u64 = 0xb10
+const IRONWORKS_SVC: u64 = 0xb10
 
 // The number is in x8 and the rest from x0 on. Never change what a number means. programs/system.blood has the
 // same list, for programs.

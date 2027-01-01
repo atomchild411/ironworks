@@ -2,7 +2,7 @@
 ///
 /// Each line of the text gets one row. Long ones carry on past the right edge, and the view moves
 /// sideways to follow the cursor.
-namespace bloodos
+namespace ironworks
 
 const TAB_WIDTH: u64 = 8
 

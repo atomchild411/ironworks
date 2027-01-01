@@ -3,7 +3,7 @@
 /// In messages, a name is a list of parts, each with its length before it, and a 0 at the end. To save
 /// space, the rest of a name can be a pointer to somewhere earlier in the message. A name can also be
 /// another way to say a second name, so the answer may take a few steps to follow.
-namespace bloodos
+namespace ironworks
 
 const NAME_PORT: u64 = 53
 const NAME_START: u64 = UDP_HEADER // where the message starts in what we take from the inbox

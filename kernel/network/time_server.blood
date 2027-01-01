@@ -3,12 +3,12 @@
 /// A message goes there, and one comes back that says when the server got ours and when it answered. We
 /// assume both took equally long on the way.
 ///
-/// A thread does this once BloodOS has an address, then every hour, because clocks drift. It asks the
+/// A thread does this once Ironworks has an address, then every hour, because clocks drift. It asks the
 /// server that the network suggests, if there is one, or else TIME_SERVER.
 ///
 /// Nothing proves that an answer is from the server. We put a number in the question that's hard to
 /// guess, and the answer has to have it too, but someone who can see our packets can still lie.
-namespace bloodos
+namespace ironworks
 
 const TIME_SERVER: str = "pool.ntp.org" // thousands of volunteers' servers. It gives a different one each time
 const TIME_PORT: u64 = 123

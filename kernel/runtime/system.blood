@@ -1,6 +1,6 @@
 /// Stand-ins for the operating system. Blood's runtime expects the C library to provide these;
 /// boot/link.ld connects each C name to the function here.
-namespace bloodos
+namespace ironworks
 
 const NO_SUCH_FILE: u64 = 2
 const NOT_SUPPORTED: u64 = 38

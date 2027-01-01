@@ -5,7 +5,7 @@
 namespace programs
 
 // A thread's record.
-const T_IS_OVER: u64 = 0 // 32 bits. BloodOS puts a 1 here when the thread won't run again
+const T_IS_OVER: u64 = 0 // 32 bits. Ironworks puts a 1 here when the thread won't run again
 const T_STATE: u64 = 8
 const T_MEMORY: u64 = 16 // where its memory starts, and how much there is. 0 for the first thread
 const T_MEMORY_SIZE: u64 = 24

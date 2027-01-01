@@ -5,7 +5,7 @@
 ///
 /// You can change it with the editor too, for the next start. A line that makes no sense doesn't count. To start
 /// over, delete it.
-namespace bloodos
+namespace ironworks
 
 const SETTINGS_FILE: str = "/settings.txt"
 const LONGEST_SETTINGS: u64 = 4096

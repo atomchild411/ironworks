@@ -3,7 +3,7 @@
 /// Functions marked `@c_fn(..., signal_safe: true)` in this kernel are "bare": Blood adds no setup
 /// or crash recovery around them, so they can run before its runtime is ready, or be called by it.
 /// Bare functions can't use Blood's own raw pointers, so they read and write memory with these.
-namespace bloodos
+namespace ironworks
 
 extern service Cpu {
     fn load8(address: u64) -> u64 = "cpu_load8"

@@ -1,5 +1,5 @@
 /// The `fetch` command: gets a page from a web server, with HTTP, and shows it or saves it in a file.
-namespace bloodos
+namespace ironworks
 
 const WEB_PORT: u64 = 80
 const MOST_SHOWN: u64 = 3000 // bytes of the page
@@ -15,7 +15,7 @@ fn read_web_address(line: Vec<u64>, from: u64) -> WebAddress {
     let end = line.len()
     while end > at && line[end - 1] == KEY_SPACE { end = end - 1 }
     if starts_with(line, at, "https://") {
-        a.problem = "BloodOS can't do https yet, because it has no encryption. Try http:// instead.\n"
+        a.problem = "Ironworks can't do https yet, because it has no encryption. Try http:// instead.\n"
         return a
     }
     if starts_with(line, at, "http://") { at += 7 }
@@ -75,7 +75,7 @@ fn fetch_command(card: u64, whole: Vec<u64>, from: u64) needs { Cpu, Place } {
             push_text(mut request, ":")
             push_digits(mut request, web.port)
         }
-        push_text(mut request, "\r\nUser-Agent: BloodOS\r\nAccept: */*\r\nConnection: close\r\n\r\n")
+        push_text(mut request, "\r\nUser-Agent: Ironworks\r\nAccept: */*\r\nConnection: close\r\n\r\n")
         if send_data(mut c, request) { complete = show_page(mut c, start, saving, mut page) }
     }
     let trouble = c.trouble

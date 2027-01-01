@@ -6,7 +6,7 @@
 ///
 /// Times are in UTC, in microseconds since the start of 1970. Local time is only for showing, and for
 /// the dates of files, because FAT32 wants that.
-namespace bloodos
+namespace ironworks
 
 const MICROSECONDS: u64 = 1000000 // in a second
 const MINUTES_PER_DAY: u64 = 1440

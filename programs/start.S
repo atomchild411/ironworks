@@ -6,7 +6,7 @@
 .section .text.start, "ax"
 .global _start
 _start:
-    // BloodOS starts a program with what it was handed in x0 to x3: see system.blood. Keep those for later.
+    // Ironworks starts a program with what it was handed in x0 to x3: see system.blood. Keep those for later.
     mov     x19, x0
     mov     x20, x1
     mov     x21, x2
@@ -49,7 +49,7 @@ system_thread_start_here:
     brk     #1
 
 .text
-// system_call(number, a, b, c, d): asks BloodOS for something. BloodOS wants the number in x8 and the rest from x0
+// system_call(number, a, b, c, d): asks Ironworks for something. Ironworks wants the number in x8 and the rest from x0
 // on. It answers with what went wrong in x0, or 0, and the result in x1, which system_result returns.
 .global system_call, system_result
 system_call:

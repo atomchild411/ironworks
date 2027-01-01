@@ -5,7 +5,7 @@
 /// goes out. It always exists, even when it has no window.
 ///
 /// The console's lock covers everything here except the keys, which have their own.
-namespace bloodos
+namespace ironworks
 
 const MOST_TERMINALS: u64 = 6
 const MOST_COLUMNS: u64 = 384

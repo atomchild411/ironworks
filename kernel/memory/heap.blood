@@ -9,7 +9,7 @@
 ///
 /// The 16 bytes before the memory a caller gets are the block's header: the size asked for, the
 /// block's size number, and where the block starts.
-namespace bloodos
+namespace ironworks
 
 const HEADER: u64 = 16
 const SIZE_BITS: u64 = 48 // the size asked for is this much of its first number, and the size number the rest

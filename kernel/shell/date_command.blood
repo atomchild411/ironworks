@@ -1,5 +1,5 @@
 /// The `date` command.
-namespace bloodos
+namespace ironworks
 
 const WEEKDAYS: [str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
 const MONTHS: [str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
@@ -38,7 +38,7 @@ fn sync_command(card: u64, host: Vec<u64>) needs { Cpu, Place } {
 
 fn show_date() needs { Cpu, Place } {
     let time = time_now()
-    if time == 0 { print("BloodOS doesn't know the date. This machine has no clock, and no time server has answered.\n"); return }
+    if time == 0 { print("Ironworks doesn't know the date. This machine has no clock, and no time server has answered.\n"); return }
     let m = moment_of(local_seconds(time))
     let source = machine(TIME_SOURCE)
     let minutes = (Cpu.clock() - machine(TIME_SET)) / Cpu.clock_speed() / 60

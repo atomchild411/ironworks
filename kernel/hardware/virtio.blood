@@ -3,7 +3,7 @@
 /// A device has one or more queues in memory. Each queue has three parts: a table of pieces of
 /// memory, a list we add to when we want something done, and a list the device adds to when it's
 /// done. This uses a queue for one request at a time, except when receiving from the network.
-namespace bloodos
+namespace ironworks
 
 const VIRTIO: u64 = 0x1af4 // the maker, in every virtio device's ID
 

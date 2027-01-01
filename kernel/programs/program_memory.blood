@@ -8,7 +8,7 @@
 ///
 /// All of a program's threads share its memory, so changing what's there takes the memory turn. So does using it from
 /// the kernel, or another thread could give it back halfway.
-namespace bloodos
+namespace ironworks
 
 // A program's memory is between these, in the last 256 GiB that the page tables can describe.
 const PROGRAMS_START: u64 = 0x4000000000

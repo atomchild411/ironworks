@@ -1,4 +1,4 @@
-// The programs that come with BloodOS. They're only data to the kernel, for `install` to put on the disk.
+// The programs that come with Ironworks. They're only data to the kernel, for `install` to put on the disk.
 // run.sh builds one for each line below that starts with `program`.
 
 .macro program name

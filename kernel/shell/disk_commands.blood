@@ -1,5 +1,5 @@
 /// The commands for disks. These work with numbered sectors. See file_commands.blood for files.
-namespace bloodos
+namespace ironworks
 
 const TEST_THREADS: u64 = 4
 const TEST_BLOCKS: u64 = 64 // for each thread
@@ -8,7 +8,7 @@ const TEST_BLOCK_SIZE: u64 = 16384
 extern service DiskCommand { @c_symbol("blood_test_disk_part") fn test_part() -> std.ffi.CFn<u64> }
 
 fn show_disks() needs { Cpu, Place } {
-    if disk_count() == 0 { print("There are no disks that BloodOS can use.\n") }
+    if disk_count() == 0 { print("There are no disks that Ironworks can use.\n") }
     for disk: u64 in 0..disk_count() {
         let saved = begin_print()
         put_text("  disk ")

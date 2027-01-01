@@ -7,7 +7,7 @@
 /// One lock covers the ring and every thread's state. A switch is the one place where a lock is
 /// held after the function returns: boot/start.S lets go of it once it has left the old thread's
 /// stack. Otherwise another core could start running that thread while this one is still on it.
-namespace bloodos
+namespace ironworks
 
 // What a thread can ask for with `Cpu.request`. Never ask while holding a lock.
 const REQUEST_TURN_OVER: u64 = 0

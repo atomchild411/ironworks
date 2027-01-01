@@ -5,7 +5,7 @@
 /// another, a byte for each pixel. The byte says how much of the pixel the letter covers, which makes
 /// edges smooth. x and other small letters are a whole number of pixels tall, which makes them crisp.
 /// To use other fonts, run that program on them. font_licences.txt has the terms of these.
-namespace bloodos
+namespace ironworks
 
 const TEXT_SIZES: u64 = 8
 const TEXT_WIDTHS: [u64; 8] = [8, 9, 10, 11, 13, 15, 18, 20] // of the cell that a letter is in

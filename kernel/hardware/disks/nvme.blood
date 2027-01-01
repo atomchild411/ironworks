@@ -3,7 +3,7 @@
 /// They work through pairs of queues in memory: we add commands to one, and the disk adds its
 /// answers to the other. The first pair is for managing the disk, and we make a second pair for
 /// reading and writing. As with USB, one bit in each answer flips every time round the queue.
-namespace bloodos
+namespace ironworks
 
 const NVME_LIMITS: u64 = 0
 const NVME_SETTINGS: u64 = 0x14

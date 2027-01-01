@@ -1,9 +1,9 @@
-/// Changing the screen's resolution while BloodOS runs, for graphics cards that can.
+/// Changing the screen's resolution while Ironworks runs, for graphics cards that can.
 ///
 /// The menu in kernel/windows/desktop.blood notes which one is wanted. Whoever draws the next frame
 /// makes the change first, so nothing else is using the pictures. The new ones exist before the old
 /// ones go, so if the card refuses, everything stays as it was.
-namespace bloodos
+namespace ironworks
 
 struct Resolution { width: u64, height: u64 }
 

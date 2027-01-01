@@ -1,5 +1,5 @@
 /// The `cube` command: a spinning cube, drawn by the graphics card in this terminal's window.
-namespace bloodos
+namespace ironworks
 
 const CUBE_DEPTH: u64 = 12 // how far away each pixel is, so that near things hide far ones
 const CUBE_POINTS: u64 = 13

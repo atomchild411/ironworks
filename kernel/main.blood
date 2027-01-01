@@ -1,4 +1,4 @@
-namespace bloodos
+namespace ironworks
 
 /// The n-th prime.
 fn nth_prime(n: u64) -> u64 {

@@ -9,7 +9,7 @@
 ///
 /// One thread does everything here, so nothing needs a lock. It looks for events 100 times a second,
 /// which is often enough for typing and saves setting up another interrupt.
-namespace bloodos
+namespace ironworks
 
 // The controller's registers. The first few say where the rest are.
 const HOST_LENGTH: u64 = 0

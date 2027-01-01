@@ -2,7 +2,7 @@
 ///
 /// kernel/windows decides what the screen shows. This draws that one pixel at a time, for machines
 /// whose graphics card can't. It's slower.
-namespace bloodos
+namespace ironworks
 
 fn smaller(a: u64, b: u64) -> u64 { if a < b { a } else { b } }
 

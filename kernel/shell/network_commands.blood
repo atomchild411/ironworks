@@ -1,5 +1,5 @@
 /// The commands for the network.
-namespace bloodos
+namespace ironworks
 
 /// Prints one address with a name before it. The caller holds the console.
 fn put_address_line(name: str, address: u64) needs { Cpu, Place } {
@@ -25,7 +25,7 @@ fn put_card_address(address: u64) needs { Cpu, Place } {
 
 fn show_network() needs { Cpu, Place } {
     let card = machine(NETWORK)
-    if card == 0 { print("There's no network card that BloodOS can use.\n"); return }
+    if card == 0 { print("There's no network card that Ironworks can use.\n"); return }
     let address = Cpu.load64(card + NET_ADDRESS)
     let end = Cpu.load64(card + NET_LEASE_END)
     let now = Cpu.clock()
@@ -84,7 +84,7 @@ const COMMAND_TIME: u64 = 4
 /// These read what strangers send, so they run as a thread: if one crashes, the prompt carries on.
 fn run_network_command(command: u64, line: Vec<u64>, from: u64) needs { Cpu, Place, Command } {
     let card = machine(NETWORK)
-    if card == 0 || Cpu.load64(card + NET_ADDRESS) == 0 { print("BloodOS has no network address yet. Type network to see why.\n"); return }
+    if card == 0 || Cpu.load64(card + NET_ADDRESS) == 0 { print("Ironworks has no network address yet. Type network to see why.\n"); return }
     run_with_line(Command.network(), command, line, from)
     close_our_inboxes(card) // these are in case it crashed
     end_turn(card + NET_ASKING)
@@ -121,7 +121,7 @@ fn find_host(card: u64, host: Vec<u64>) -> u64 needs { Cpu, Place } {
     if only_numbers {
         let address = read_address(host, 0)
         if is_usable(address) { return address }
-        print("That isn't an address BloodOS can reach. They look like 1.1.1.1\n")
+        print("That isn't an address Ironworks can reach. They look like 1.1.1.1\n")
         return 0
     }
     match look_up(card, host) {

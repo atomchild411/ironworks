@@ -1,12 +1,12 @@
 /// The graphics card, a virtio-gpu.
 ///
 /// Pictures are "resources" that live in the card, each with a number. To show one, we connect it to
-/// the screen. There are three ways to show the desktop, and BloodOS uses the first that works:
+/// the screen. There are three ways to show the desktop, and Ironworks uses the first that works:
 ///
 /// 1. The card draws it, in 3D mode: see gpu_screen.blood.
 /// 2. We draw it in ordinary memory (screen.blood), and copy that to the card.
 /// 3. Without a card like this, we copy it to the memory that the UEFI firmware set up for the screen.
-namespace bloodos
+namespace ironworks
 
 const GRAPHICS_ID: u64 = 0x10501af4
 const CARD_HAS_3D: u64 = 1 // a virtio feature: it understands VirGL. See virgl.blood.

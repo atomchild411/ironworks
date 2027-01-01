@@ -1,6 +1,6 @@
 /// The commands for files. They read whatever is on the disk, so they run as a thread: if one
 /// crashes, the prompt carries on.
-namespace bloodos
+namespace ironworks
 
 const COMMAND_FILES: u64 = 1
 const COMMAND_SHOW: u64 = 2
@@ -203,7 +203,7 @@ fn format_command(line: Vec<u64>) needs { Cpu, Place } {
     let word = "erase"
     let is_sure = sure.len() == word.len()
     if is_sure { for i: u64 in 0..word.len() { if sure[i] != word.byte(i) { is_sure = false } } }
-    if has_partitions(disk) && !has_files(disk) { print("That disk has partitions, so something else uses it. BloodOS won't write to it.\n"); return }
+    if has_partitions(disk) && !has_files(disk) { print("That disk has partitions, so something else uses it. Ironworks won't write to it.\n"); return }
     if !is_blank(disk) && !is_sure {
         print("There's something on that disk already, and formatting erases all of it. If you're sure,\nadd the word erase after the number.\n")
         return

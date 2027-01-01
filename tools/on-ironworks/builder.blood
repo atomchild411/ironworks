@@ -1,4 +1,4 @@
-/// The assembler and linker as a BloodOS program.
+/// The assembler and linker as an Ironworks program.
 namespace programs
 
 extern service Keep { @c_symbol("program_builder") fn builder() -> std.ffi.CFn<u64> }

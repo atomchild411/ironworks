@@ -6,7 +6,7 @@
 /// one for each point, to say where it lands on the screen, and one for each pixel, to colour it.
 ///
 /// Names and numbers come from virglrenderer's virgl_protocol.h.
-namespace bloodos
+namespace ironworks
 
 // Commands to the card. A "context" is a separate set of 3D objects. Everything
 // on the screen shares one: see gpu_screen.blood.
@@ -94,8 +94,8 @@ fn run_3d(context: u64, list: Vec<u64>) -> bool needs { Cpu, Place } {
 }
 
 fn create_context(context: u64) -> bool needs { Cpu, Place } {
-    let details: Vec<u64> = [7, 0, 0x6f6f6c42, 0x00534f64] // a name with 7 letters: BloodOS
-    for i: u64 in 0..14 { details.push(0) }
+    let details: Vec<u64> = [9, 0, 0x6e6f7249, 0x6b726f77, 0x73] // a name with 9 letters: Ironworks
+    for i: u64 in 0..13 { details.push(0) }
     card_command(machine(CARD), CREATE_CONTEXT, 0, context, details)
 }
 

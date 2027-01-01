@@ -1,6 +1,6 @@
 /// Turns: for things that commands in different terminals mustn't do at the same time, and that take
 /// too long for a lock. A turn is a number in memory: 0, or whoever has it, plus 1: see this_owner.
-namespace bloodos
+namespace ironworks
 
 fn take_turn(turn: u64) needs { Cpu, Place } {
     while true {

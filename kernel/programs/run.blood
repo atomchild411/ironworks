@@ -2,7 +2,7 @@
 ///
 /// Program files are ELF, the same format that Linux and the BSDs use. A mark in the file says which system it's
 /// for. This reads the file with checked memory, and believes nothing in it.
-namespace bloodos
+namespace ironworks
 
 extern service ProgramThread { @c_symbol("blood_run_program") fn run() -> std.ffi.CFn<u64> }
 
@@ -11,7 +11,7 @@ const PROGRAM_NAME_SIZE: u64 = 32
 
 const NO_ROOM_FOR_PROGRAM: str = "Not enough memory for that program.\n"
 
-const BLOODOS_MARK: u64 = 0xb1 // what kind of system the file is for. ELF gives Linux 3 and FreeBSD 9
+const IRONWORKS_MARK: u64 = 0xb1 // what kind of system the file is for. ELF gives Linux 3 and FreeBSD 9
 const LARGEST_PROGRAM: u64 = 0x10000000 // 256 MiB
 const MOST_PARTS: u64 = 16
 
@@ -134,7 +134,7 @@ fn show_name(before: str, name: Vec<u8>, after: str) needs { Cpu, Place } {
     end_print(saved)
 }
 
-/// The `install` command: puts the programs that come with BloodOS in /bin, replacing older ones.
+/// The `install` command: puts the programs that come with Ironworks in /bin, replacing older ones.
 fn install_programs() needs { Cpu, Place } {
     let bin: Vec<u8> = []
     push_text(mut bin, "/bin")
@@ -160,8 +160,8 @@ fn load_program(program: u64, file: Memory, mut start: u64) -> str needs { Cpu, 
     let broken = "That program's file is damaged.\n"
     if file.size < 64 || get32(file, 0) != 0x464c457f { return "That isn't a program.\n" } // "\x7fELF"
     if get8(file, 4) != 2 || get8(file, 5) != 1 || get16(file, 18) != 183 { return "That program is for another kind of CPU.\n" }
-    if get8(file, 7) != BLOODOS_MARK { return "That program is for another system.\n" }
-    Cpu.store64(program + P_PERSONALITY, FOR_BLOODOS)
+    if get8(file, 7) != IRONWORKS_MARK { return "That program is for another system.\n" }
+    Cpu.store64(program + P_PERSONALITY, FOR_IRONWORKS)
     if get16(file, 16) != 2 || get16(file, 54) != 56 { return broken }
     let count = get16(file, 56)
     let list = part_or_none(file, get64(file, 32), count * 56)
@@ -203,7 +203,7 @@ fn show_ending(name: Vec<u8>, program: u64) needs { Cpu, Place } {
     let address = Cpu.load64(program + P_ADDRESS)
     let saved = begin_print()
     if problem == WAS_STOPPED { put_text("^C\n") }
-    put_text("BloodOS stopped ")
+    put_text("Ironworks stopped ")
     for b in name { put_byte(b.to_u64()) }
     if problem == BROKE_MEMORY_RULE {
         put_text(": it used memory that isn't its own, at ")
@@ -224,7 +224,7 @@ fn show_ending(name: Vec<u8>, program: u64) needs { Cpu, Place } {
     } else if problem == STACK_OVERFLOWED {
         put_text(": its stack overflowed. A function may be calling itself without end")
     } else if problem == KERNEL_FAILED {
-        put_text(": a mistake in BloodOS itself got in its way")
+        put_text(": a mistake in Ironworks itself got in its way")
     } else {
         put_text(": it did something that programs can't")
     }

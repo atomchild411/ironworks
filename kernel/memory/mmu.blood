@@ -8,7 +8,7 @@
 ///
 /// The page tables have three levels. An entry in the first covers 1 GiB, in the second 2 MiB, and
 /// in the third one page. An entry either describes memory or points to a table one level down.
-namespace bloodos
+namespace ironworks
 
 const PAGE_SIZE: u64 = 4096
 const TABLE_SIZE: u64 = 4096 // 512 entries of 8 bytes

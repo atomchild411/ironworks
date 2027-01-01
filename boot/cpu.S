@@ -1,4 +1,4 @@
-// The parts of BloodOS that Blood can't express: single CPU instructions, functions that take any
+// The parts of Ironworks that Blood can't express: single CPU instructions, functions that take any
 // number of arguments, and space for the kernel's variables. start.S explains the basics.
 
 // ---- Reading and writing memory ----

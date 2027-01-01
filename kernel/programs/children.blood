@@ -8,7 +8,7 @@
 /// belong to the same terminal.
 ///
 /// The new program's record stays until then, to say why it ended. Everything else goes as soon as it's over.
-namespace bloodos
+namespace ironworks
 
 // What a program sends along when it starts another: how many handles it gives, each with what the new one may do, and
 // then its words, with a 0 after each. The new program finds the handles under the numbers 1, 2 and so on, in the

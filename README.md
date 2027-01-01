@@ -1,4 +1,4 @@
-# BloodOS
+# Ironworks
 
 A tiny kernel in Blood and assembly, with no C, that boots on a 64-bit ARM virtual machine with no operating system.
 
@@ -8,7 +8,7 @@ A tiny kernel in Blood and assembly, with no C, that boots on a 64-bit ARM virtu
     CORES=8 MEMORY=4 ./parallels.sh    # with 8 CPU cores and 4 GB of memory (works for all three)
     ./parallels.sh grow 32    # moves your files to a 32 GB disk, and keeps the old one
 
-BloodOS uses as many cores, disks and gigabytes as it finds. Plain `./run.sh` has at most 8 cores, because QEMU's older
+Ironworks uses as many cores, disks and gigabytes as it finds. Plain `./run.sh` has at most 8 cores, because QEMU's older
 interrupt controller does. In Parallels the machine keeps its amount of memory until you set another.
 
 It starts a command prompt, here and in the first window on its screen: see Windows. Type `help` for
@@ -27,7 +27,7 @@ the commands, `demo` for a tour, and `off` or Ctrl-C to quit. Backspace works, C
 | `network_commands.blood` | The commands for the network |
 | `cube.blood` | The `cube` command, which draws in 3D |
 | **`kernel/files/`** | **Files** |
-| `files.blood` | Reading, saving and deleting, for the rest of BloodOS |
+| `files.blood` | Reading, saving and deleting, for the rest of Ironworks |
 | `folders.blood` | Folders and names |
 | `fat32.blood` | How files are laid out on a disk |
 | **`kernel/windows/`** | **Windows** |
@@ -94,17 +94,21 @@ the commands, `demo` for a tour, and `off` or Ctrl-C to quit. Backspace works, C
 | `boot/start.S` | First instructions, and switching between threads |
 | `boot/uefi.S` | Starts from UEFI firmware, as in Parallels |
 | `boot/cpu.S` | Assembly helpers: memory access, CPU and clock control, `printf` arguments |
-| `boot/programs.S` | The list of programs that come with BloodOS |
+| `boot/programs.S` | The list of programs that come with Ironworks |
 | `boot/memory.S` | Copying, filling and comparing memory, for the kernel and the programs |
 | `boot/link.ld` | Memory layout, and which Blood function answers each C library name |
 | `c-version.tar.gz` | The earlier version, with these parts in C |
-| `compiler.sh` | Makes the compiler that builds BloodOS. `run.sh` calls it when it has to |
+| `compiler.sh` | Makes the compiler that builds Ironworks. `run.sh` calls it when it has to |
 | `toolchain/` | Blood 0.0.28 for Apple Silicon Macs (official release), and our own compiler in `toolchain/own` |
 | `tools/builder/` | The assembler and linker that make the kernel, the programs and the UEFI file, in Blood |
-| `tools/on-bloodos/` | Makes Blood's compiler, and that assembler and linker, run on BloodOS, so it can build itself. `docs/userland.md` says how |
+| `tools/on-ironworks/` | Makes Blood's compiler, and that assembler and linker, run on Ironworks, so it can build itself. `docs/userland.md` says how |
 
-Needs Homebrew's `qemu`, or Parallels, and our compiler's source in `blood-bloodos`, next to this folder. Our
-compiler writes all of BloodOS's code itself, without LLVM. The first build makes that compiler, which takes about a
+Needs Homebrew's `qemu`, or Parallels, and our compiler's source in `blood-ironworks`, next to this folder:
+
+    git clone -b ironworks https://github.com/atomchild411/blood ../blood-ironworks
+
+Our
+compiler writes all of Ironworks's code itself, without LLVM. The first build makes that compiler, which takes about a
 minute and needs about 10 GB of memory. So does the next build after its source changes. That step uses the
 official Blood, LLVM and the Mac's own linker.
 
@@ -132,13 +136,13 @@ The desktop starts empty. The icon at the top left, or Ctrl-N, opens a terminal,
 | Make the text bigger or smaller | Ctrl-plus or Ctrl-minus. Ctrl-0 goes back to the usual size |
 
 The screen can be from 1024 by 768 up to 3840 by 2160. Windows that no longer fit move back onto it.
-Without a virtio graphics card, BloodOS can't change the resolution.
+Without a virtio graphics card, Ironworks can't change the resolution.
 
-BloodOS keeps the mode and resolution you pick in `settings.txt`, in the main folder of the disk with your files. If you
-ever pick a resolution that you can't use, type `rm /settings.txt` in the Mac terminal that you started BloodOS in, then
+Ironworks keeps the mode and resolution you pick in `settings.txt`, in the main folder of the disk with your files. If you
+ever pick a resolution that you can't use, type `rm /settings.txt` in the Mac terminal that you started Ironworks in, then
 restart it.
 
-The date and time at the top right are local time, in the Mac's time zone when you built BloodOS. Until BloodOS
+The date and time at the top right are local time, in the Mac's time zone when you built Ironworks. Until Ironworks
 knows the time, its name is there instead.
 
 The Command key works like Ctrl for these, if your Mac lets it through. The first terminal is also the
@@ -150,32 +154,32 @@ things look, edit `kernel/windows/draw.blood`; the colours of each mode are at t
 ## Debug it in VS Code
 
 Open this folder in VS Code, click to the left of a line number in `kernel/main.blood` to set a
-breakpoint, and press F5. BloodOS builds with debug info and starts in the Terminal panel. Type a
+breakpoint, and press F5. Ironworks builds with debug info and starts in the Terminal panel. Type a
 command there that reaches your breakpoint, such as `prime 1000`. This needs the CodeLLDB extension.
 
 Numbers show their values. Text (`str`) shows as `<not available>`, and lists show only their
 length and other internals: that is a current limit of Blood.
 
-Every Blood file here is in the `bloodos` namespace, whatever its folder, so they can use each
+Every Blood file here is in the `ironworks` namespace, whatever its folder, so they can use each
 other's functions without imports.
 
 ## Parallels
 
-`./parallels.sh` makes a virtual machine called BloodOS the first time, puts the latest build on its
+`./parallels.sh` makes a virtual machine called Ironworks the first time, puts the latest build on its
 disk, starts it, and connects this terminal to its serial port. What you type here also shows up on
 its screen, and you can type in the Parallels window and use the mouse there. The pointer turns red
 while a button is down. Nothing can be clicked yet.
 
-Ctrl-C disconnects the terminal and leaves BloodOS running. `./parallels.sh connect` reconnects.
-The virtual machine's files are in `parallels/`. To remove it: `prlctl delete BloodOS`.
+Ctrl-C disconnects the terminal and leaves Ironworks running. `./parallels.sh connect` reconnects.
+The virtual machine's files are in `parallels/`. To remove it: `prlctl delete Ironworks`.
 
-Parallels starts BloodOS through UEFI firmware, which loads `EFI/BOOT/BOOTAA64.EFI` from the disk.
+Parallels starts Ironworks through UEFI firmware, which loads `EFI/BOOT/BOOTAA64.EFI` from the disk.
 The firmware's ACPI tables then say where the serial port and other hardware are.
 
 ## Disks
 
 `disks` lists them. `write 0 100 hello` puts text in sector 100 of disk 0, `read 0 100` shows it, and
-`testdisk 0` tests the disk, wiping its first 4 MB. BloodOS won't do either to a disk with files or
+`testdisk 0` tests the disk, wiping its first 4 MB. Ironworks won't do either to a disk with files or
 partitions, such as the one it starts from.
 
 In Parallels the disk is an NVMe one, in `parallels/data.hdd`. A new one is 8 GB, but on the Mac it
@@ -209,8 +213,8 @@ asks you to type `format 0 erase`.
 where you are. Each terminal has its own folder, and a path that starts with `/` starts at the main one.
 
 Files are on the first disk with FAT32, which Macs and Windows understand. To move files in or out, type
-`off` in BloodOS, then run `./parallels.sh files`: its disk opens in Finder. Eject it before you start
-BloodOS again. Macs leave hidden files whose names start with a dot, which `files` leaves out.
+`off` in Ironworks, then run `./parallels.sh files`: its disk opens in Finder. Eject it before you start
+Ironworks again. Macs leave hidden files whose names start with a dot, which `files` leaves out.
 
 If the power goes while a file is being saved, you get the old one or the new one. At worst some space
 is lost, which Disk Utility can get back. To use files in your own code, see the functions in
@@ -240,13 +244,13 @@ go in a file with `.save` after its name. Ctrl-W closes the window here, so don'
 
 ## Network
 
-BloodOS asks for an address with DHCP when it starts, and extends it before it runs out. `network`
-shows it. `ping 1.1.1.1` checks that another computer answers, and BloodOS answers pings too, so in
+Ironworks asks for an address with DHCP when it starts, and extends it before it runs out. `network`
+shows it. `ping 1.1.1.1` checks that another computer answers, and Ironworks answers pings too, so in
 Parallels you can ping it from the Mac.
 
 `lookup example.com` finds the address that belongs to a name, and `fetch example.com` gets a web page.
 It shows the start of the page as plain text, then its size and CRC-32, which you can compare with the
-`crc32` command on a Mac. Any key stops it. BloodOS can start TCP connections but not accept them, and
+`crc32` command on a Mac. Any key stops it. Ironworks can start TCP connections but not accept them, and
 has no encryption, so no https. There's no IPv6 yet either.
 
 `fetch.blood` is the example to copy: `connect`, `send_data`, `wait_for_data`, then `hang_up`.
@@ -255,22 +259,22 @@ Like disks, the network needs UEFI, so not plain `./run.sh`.
 
 ## Date and time
 
-`date` shows them. BloodOS gets the time from the machine at startup, then asks a time server as soon as it's
+`date` shows them. Ironworks gets the time from the machine at startup, then asks a time server as soon as it's
 on the network, and again every hour. It uses the server that the network suggests, or else pool.ntp.org.
 `date sync` asks right away, and `date sync time.apple.com` asks that one.
 
-The time zone is the one your Mac was in when BloodOS was built, which `run.sh` and `parallels.sh` do each time
+The time zone is the one your Mac was in when Ironworks was built, which `run.sh` and `parallels.sh` do each time
 they start it. It doesn't follow daylight saving while it runs. Someone on your network could fake a time
 server's answer, so don't rely on it for security.
 
 ## 3D graphics
 
-The Mac's own graphics hardware draws the screen: BloodOS sends VirGL commands to the virtual graphics
+The Mac's own graphics hardware draws the screen: Ironworks sends VirGL commands to the virtual graphics
 card, and the virtual machine passes them on. Each frame is the windows, with whatever a program
 draws in 3D inside its own, then the mouse pointer. `cube` spins a cube until you press a key.
 
 This works in Parallels. Homebrew's QEMU has no VirGL, so there, or if the graphics card stops
-working, BloodOS draws the desktop itself, one pixel at a time, and `cube` isn't available.
+working, Ironworks draws the desktop itself, one pixel at a time, and `cube` isn't available.
 
 `kernel/shell/cube.blood` is the example to copy: it makes a list of points, two small shader
 programs, and a list of commands for each frame.
@@ -295,7 +299,7 @@ build stops if a new one isn't listed.
 
 ## Programs outside the kernel
 
-Programs are files in `/bin` on the disk. `install` makes that folder and puts the ones that come with BloodOS
+Programs are files in `/bin` on the disk. `install` makes that folder and puts the ones that come with Ironworks
 there, and after that you run one by typing its name. `run` lists them. A program somewhere else needs its path,
 such as `./hello` or `/notes/hello`.
 
@@ -325,7 +329,7 @@ What a program writes is saved when it closes the file or ends. If it crashes or
 it was. Ctrl-C in a window stops a program, and so does closing the window.
 
 To write one, copy `programs/hello.blood`, or `programs/wc.blood` for one that reads files. Then add its name to the
-lists in `programs/main.blood` and `boot/programs.S`. Start the new BloodOS and type `install` again. Or copy it from
+lists in `programs/main.blood` and `boot/programs.S`. Start the new Ironworks and type `install` again. Or copy it from
 `build/programs/hello.elf` to the disk yourself, with `./parallels.sh files`. A program that uses
 tasks needs a little more: see `programs/primes.blood`. Blood's own functions for files and the network don't work in
 programs, which use handles instead. `docs/userland.md` has the plan for what comes next.
@@ -334,8 +338,8 @@ programs, which use handles instead. `docs/userland.md` has the plan for what co
 
 - Wait for every thread you start, once. Until then its memory can't be used again.
 - The functions marked `signal_safe` have no crash recovery: a failed check in one stops the machine with a CPU fault.
-- A thread that crashes loses about 2 MB of memory until BloodOS restarts, because Blood's runtime doesn't give it back.
-- BloodOS has no source of real randomness, so someone on the same network could forge answers to it.
+- A thread that crashes loses about 2 MB of memory until Ironworks restarts, because Blood's runtime doesn't give it back.
+- Ironworks has no source of real randomness, so someone on the same network could forge answers to it.
 - The network is checked 100 times a second, so answers can take up to 10 ms longer than they should.
 - Only one program can draw in 3D at a time.
 - Every thread gets an equal turn, so a program that starts hundreds of busy ones makes other windows very slow until you

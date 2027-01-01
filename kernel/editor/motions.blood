@@ -1,7 +1,7 @@
 /// Where the keys that move the cursor go. With d, c and y, the text up to there is what they act on.
 ///
 /// These follow Vim where it differs from the first vi, down to its odd cases.
-namespace bloodos
+namespace ironworks
 
 // How d, c and y treat where a motion ends.
 const UP_TO: u64 = 0 // not the letter it ends on

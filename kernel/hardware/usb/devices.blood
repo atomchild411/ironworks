@@ -5,7 +5,7 @@
 /// from or goes to. Endpoint 0 is for questions and settings, and every device has it.
 ///
 /// Only devices plugged straight into the machine work so far, not ones behind a USB hub.
-namespace bloodos
+namespace ironworks
 
 // In a port's register.
 const PORT_CONNECTED: u64 = 1

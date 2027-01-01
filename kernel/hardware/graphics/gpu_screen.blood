@@ -11,7 +11,7 @@
 /// screen.blood's drawing is shown. That's also the picture Parallels goes back to.
 ///
 /// If the card can't do this, or stops, we draw every pixel instead: see card.blood.
-namespace bloodos
+namespace ironworks
 
 const SCREEN_CONTEXT: u64 = 1
 const LETTER_PICTURE: u64 = 4

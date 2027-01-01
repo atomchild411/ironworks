@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds BloodOS and boots it in QEMU, in this terminal. Use
+# Builds Ironworks and boots it in QEMU, in this terminal. Use
 #   ./run.sh window   for a window with a keyboard, mouse, disks and network, started by UEFI firmware
 #   ./run.sh build    to build only
 #   ./run.sh debug    to build with debug info and wait for a debugger on port 12399
@@ -23,11 +23,11 @@ OWN=$PWD/toolchain/own/blood
 mkdir -p build/cache
 export XDG_CACHE_HOME=${XDG_CACHE_HOME:-$PWD/build/cache}
 QEMU=${QEMU:-qemu-system-aarch64}
-need() { command -v "$1" >/dev/null || { echo "BloodOS needs '$1', which isn't here" >&2; exit 1; }; }
+need() { command -v "$1" >/dev/null || { echo "Ironworks needs '$1', which isn't here" >&2; exit 1; }; }
 need "$OFFICIAL"
 if [ -z "${BLOOD:-}" ] && [ $MODE = debug ]; then BLOOD=$OFFICIAL; fi # our compiler doesn't write debug information
 if [ -z "${BLOOD:-}" ]; then
-  SOURCE=${BLOOD_SOURCE:-$PWD/../blood-bloodos}
+  SOURCE=${BLOOD_SOURCE:-$PWD/../blood-ironworks}
   if [ ! -x "$OWN" ] || [ -n "$(find "$SOURCE/compiler" "$SOURCE/std" -name '*.blood' -newer "$OWN" 2>/dev/null | head -1)" ]; then ./compiler.sh; fi
   BLOOD=$OWN
   # Blood's own generator writes all the code. If there's something it can't write, the build stops and says so.
@@ -45,8 +45,8 @@ if [ -n "$(find tools/builder toolchain/blood -newer $BUILDER 2>/dev/null || ech
 fi
 
 # Blood has no bare-metal target, so build an ARM Linux library and link it without Linux.
-(cd kernel && "$BLOOD" build bloodos.main ${BLOODFLAGS[@]+"${BLOODFLAGS[@]}"} --emit staticlib \
-  --target aarch64-unknown-linux-musl -o ../$OUT/libbloodos.a)
+(cd kernel && "$BLOOD" build ironworks.main ${BLOODFLAGS[@]+"${BLOODFLAGS[@]}"} --emit staticlib \
+  --target aarch64-unknown-linux-musl -o ../$OUT/libironworks.a)
 
 # The programs that run outside the kernel. They're all in one library, and each links its own part of it.
 mkdir -p $OUT/programs
@@ -71,28 +71,28 @@ if [ $MODE = debug ]; then
     "$CLANG" --target=aarch64-none-elf "-DZONE_MINUTES=($ZONE_MINUTES)" -Wa,-I,$OUT -g -c "$f" -o "$o"
     KERNEL+=("$o")
   done
-  "$LLD" -flavor gnu -T boot/link.ld --gc-sections "${KERNEL[@]}" $OUT/libbloodos.a -o $OUT/bloodos.elf
+  "$LLD" -flavor gnu -T boot/link.ld --gc-sections "${KERNEL[@]}" $OUT/libironworks.a -o $OUT/ironworks.elf
 else
   for f in start cpu programs memory; do
     "$BUILDER" assemble boot/$f.S $OUT/$f.o -I$OUT "-DZONE_MINUTES=($ZONE_MINUTES)"
     KERNEL+=($OUT/$f.o)
   done
-  "$BUILDER" link boot/link.ld $OUT/bloodos.elf "${KERNEL[@]}" $OUT/libbloodos.a
+  "$BUILDER" link boot/link.ld $OUT/ironworks.elf "${KERNEL[@]}" $OUT/libironworks.a
   # The same kernel inside a UEFI program, for machines with firmware, such as Parallels.
-  "$BUILDER" memory boot/link.ld $OUT/bloodos.bin "${KERNEL[@]}" $OUT/libbloodos.a
+  "$BUILDER" memory boot/link.ld $OUT/ironworks.bin "${KERNEL[@]}" $OUT/libironworks.a
   "$BUILDER" assemble boot/uefi.S $OUT/uefi.o -I$OUT
   mkdir -p $OUT/disk/EFI/BOOT
   "$BUILDER" efi $OUT/uefi.o $OUT/disk/EFI/BOOT/BOOTAA64.EFI
 fi
-echo "built $OUT/bloodos.elf"
+echo "built $OUT/ironworks.elf"
 [ $MODE = build ] && exit 0
 if [ $MODE = window ]; then
   FIRMWARE=${FIRMWARE:-$(dirname "$(dirname "$(command -v "$QEMU")")")/share/qemu/edk2-aarch64-code.fd}
-  [ -f "$FIRMWARE" ] || { echo "BloodOS needs QEMU's UEFI firmware, which isn't at $FIRMWARE" >&2; exit 1; }
-  # Two disks to use, which keep what's on them. BloodOS itself starts from a third, made from build/disk.
+  [ -f "$FIRMWARE" ] || { echo "Ironworks needs QEMU's UEFI firmware, which isn't at $FIRMWARE" >&2; exit 1; }
+  # Two disks to use, which keep what's on them. Ironworks itself starts from a third, made from build/disk.
   mkdir -p disks
   for d in blk scsi; do [ -f disks/$d.img ] || dd if=/dev/zero of=disks/$d.img bs=1 count=0 seek=8g 2>/dev/null; done
-  # The highmem settings put every device where BloodOS can reach it.
+  # The highmem settings put every device where Ironworks can reach it.
   exec "$QEMU" -M virt,gic-version=3,highmem-ecam=off,highmem-mmio=off -cpu max -smp ${CORES:-4} -m ${MEMORY:-0.5}G -bios "$FIRMWARE" -no-reboot \
     -monitor none -serial stdio -netdev ${NETDEV:-user},id=net -device virtio-net-pci,netdev=net -device virtio-gpu-pci -device qemu-xhci -device usb-kbd -device usb-tablet \
     -drive if=none,id=boot,format=raw,file=fat:rw:$OUT/disk -device virtio-blk-pci,drive=boot,bootindex=0 \
@@ -105,4 +105,4 @@ if [ $MODE = debug ]; then
   EXTRA=(-S -gdb tcp:127.0.0.1:12399)
   (sleep 1; echo "waiting for the debugger on port 12399") &
 fi
-exec "$QEMU" -M virt -cpu max -smp ${CORES:-4} -m ${MEMORY:-0.25}G -nographic -no-reboot -monitor none -serial stdio -kernel $OUT/bloodos.elf ${EXTRA[@]+"${EXTRA[@]}"}
+exec "$QEMU" -M virt -cpu max -smp ${CORES:-4} -m ${MEMORY:-0.25}G -nographic -no-reboot -monitor none -serial stdio -kernel $OUT/ironworks.elf ${EXTRA[@]+"${EXTRA[@]}"}

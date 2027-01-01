@@ -4,7 +4,7 @@
 /// There are two designs in use. In version 2 (QEMU's default) a core talks to its half through
 /// memory. In version 3 (Parallels, and newer machines) it uses CPU registers instead, and each
 /// core also has a collector of its own for interrupts 0 to 31.
-namespace bloodos
+namespace ironworks
 
 // In the collector. The first has one bit for each interrupt, the others a byte or 8 bytes.
 const COLLECTOR_ON: u64 = 0

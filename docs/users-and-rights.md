@@ -1,6 +1,6 @@
 # Users and rights: a design for later
 
-This is a design, not something BloodOS does yet. BloodOS has no users, and its commands are part of
+This is a design, not something Ironworks does yet. Ironworks has no users, and its commands are part of
 the kernel. This needs separate programs first.
 
 The goal is one model from the start, for who you are, what you may do, which machines you can use and
@@ -91,6 +91,6 @@ Two rules, because tokens get stolen and people leave:
 
 1. Programs that run outside the kernel, with system calls.
 2. Capabilities for those programs, on one machine.
-3. Real randomness and cryptography. BloodOS has neither, and tokens are worthless without them.
+3. Real randomness and cryptography. Ironworks has neither, and tokens are worthless without them.
 4. A file system that can store rights.
 5. The tree on one machine, and then on several.

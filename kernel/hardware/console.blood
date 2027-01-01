@@ -4,7 +4,7 @@
 /// Threads and cores share the console. The `print` functions hold a lock, so each piece of text
 /// comes out whole. To keep several pieces together, use the `put` functions between `begin_print`
 /// and `end_print`.
-namespace bloodos
+namespace ironworks
 
 // In the serial port, a PL011.
 const UART_DATA: u64 = 0 // writing a byte here sends it; reading takes one that was received

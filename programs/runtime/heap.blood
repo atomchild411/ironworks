@@ -1,10 +1,10 @@
 /// A program's heap: hands out memory and takes it back.
 ///
 /// Small blocks come in fixed sizes: 32 bytes, 48, 64, 96, 128 and so on. They're cut from chunks of 1 MiB, each for one
-/// size. When nothing in a chunk is in use any more, it goes back to BloodOS. A few are kept, so that a program that
+/// size. When nothing in a chunk is in use any more, it goes back to Ironworks. A few are kept, so that a program that
 /// goes back and forth doesn't have to ask every time.
 ///
-/// Bigger blocks come straight from BloodOS and go straight back, except for a few that are kept in the same way.
+/// Bigger blocks come straight from Ironworks and go straight back, except for a few that are kept in the same way.
 ///
 /// The 16 bytes before the memory a caller gets are its header: the size asked for with the block's size number, and
 /// where the block starts. A big block starts with its whole size.
@@ -15,7 +15,7 @@ const SIZE_BITS: u64 = 48
 const SMALLEST_BLOCK: u64 = 32
 const LARGEST_BLOCK: u64 = 0x10000 // 64 KiB
 const IS_BIG: u64 = 0xff // in place of a size number
-const PIECE: u64 = 0x4000 // BloodOS hands out memory in these
+const PIECE: u64 = 0x4000 // Ironworks hands out memory in these
 const BIGGEST: u64 = 0xffffffffffffffff
 const OUT_OF_MEMORY: i32 = 12
 

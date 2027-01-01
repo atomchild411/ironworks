@@ -6,7 +6,7 @@
 ///
 /// Everything here runs in the thread that uses the connection. We can only start connections, not
 /// accept them, and send one packet at a time, which is plenty for asking questions.
-namespace bloodos
+namespace ironworks
 
 const PROTOCOL_TCP: u64 = 6
 const TCP_HEADER: u64 = 20

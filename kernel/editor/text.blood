@@ -2,7 +2,7 @@
 ///
 /// Every change to the text goes through `change_lines`, which keeps what was there before. The changes
 /// that one command makes are a step, and u takes back a step.
-namespace bloodos
+namespace ironworks
 
 const MOST_STEPS: u64 = 1000
 

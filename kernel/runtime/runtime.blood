@@ -1,5 +1,5 @@
 /// Functions that Blood's own runtime provides.
-namespace bloodos
+namespace ironworks
 
 extern service Runtime {
     /// Every thread calls these first and last, so the runtime can set up and free its own data.

@@ -1,6 +1,6 @@
 /// The timer. It interrupts each core 100 times a second, whatever it is doing. That is also when
 /// the scheduler can switch threads.
-namespace bloodos
+namespace ironworks
 
 const TICKS_PER_SECOND: u64 = 100
 

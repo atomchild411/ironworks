@@ -1,6 +1,6 @@
 /// Blood leaves out bare functions that nothing in Blood uses. Only assembly and Blood's runtime
 /// call these, so this list keeps them in. Add any new `@c_fn` here.
-namespace bloodos
+namespace ironworks
 
 extern service Keep {
     @c_symbol("k_find_hardware") fn find_hardware() -> std.ffi.CFn<u64>

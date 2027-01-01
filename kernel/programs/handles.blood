@@ -6,7 +6,7 @@
 /// file has to fit in memory for that.
 ///
 /// All of a program's threads share its handles. Everything here needs the program's files turn.
-namespace bloodos
+namespace ironworks
 
 // What a handle allows.
 const MAY_READ: u64 = 1

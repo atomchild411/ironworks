@@ -1,9 +1,9 @@
 /// Finds out what hardware this machine has and where it is.
 ///
-/// Started directly by QEMU, BloodOS assumes the layout of QEMU's `virt` machine, which is what
+/// Started directly by QEMU, Ironworks assumes the layout of QEMU's `virt` machine, which is what
 /// boot/cpu.S fills in. Started through UEFI firmware, as in Parallels, it reads the firmware's
 /// ACPI tables, which describe the hardware, and replaces those values.
-namespace bloodos
+namespace ironworks
 
 // Where things are in the machine's description.
 const UART: u64 = 0 // the serial port; 0 if there isn't one

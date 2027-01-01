@@ -1,5 +1,5 @@
 /// The editor's keys that change the text.
-namespace bloodos
+namespace ironworks
 
 /// Returns whether . can repeat it.
 fn change_text(mut e: Editor, key: u64) -> bool needs { Cpu, Place } {

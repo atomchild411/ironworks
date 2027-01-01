@@ -2,7 +2,7 @@
 ///
 /// boot/start.S calls the first two in the middle of an exception. They're bare, so a failed safety check here stops
 /// the machine. That's why they do so little: `run_visit` in program_threads.blood does the rest, as ordinary code.
-namespace bloodos
+namespace ironworks
 
 const NO_REASON: u64 = 0xffffffffffffffff // it was only interrupted, because it has to stop
 

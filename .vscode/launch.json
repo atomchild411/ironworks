@@ -2,11 +2,11 @@
   "version": "0.2.0",
   "configurations": [
     {
-      "name": "Debug BloodOS",
+      "name": "Debug Ironworks",
       "type": "lldb",
       "request": "launch",
-      "preLaunchTask": "BloodOS: start for debugging",
-      "targetCreateCommands": ["target create \"${workspaceFolder}/build/debug/bloodos.elf\""],
+      "preLaunchTask": "Ironworks: start for debugging",
+      "targetCreateCommands": ["target create \"${workspaceFolder}/build/debug/ironworks.elf\""],
       "processCreateCommands": ["gdb-remote 127.0.0.1:12399"],
       "postRunCommands": ["process continue"]
     }

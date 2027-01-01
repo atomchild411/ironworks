@@ -3,7 +3,7 @@
 ///
 /// Some mice say how far they moved. Virtual machines, tablets and touch screens say where the
 /// pointer is. Both work.
-namespace bloodos
+namespace ironworks
 
 // What the parts of a report are for.
 const GENERAL: u64 = 1

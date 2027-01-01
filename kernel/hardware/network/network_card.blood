@@ -3,7 +3,7 @@
 ///
 /// Parallels' card predates version 1 of the virtio standard, so its registers are laid out
 /// differently. Its queues work the same way, which is all that matters once it has started.
-namespace bloodos
+namespace ironworks
 
 const NETWORK_CARD_ID: u64 = 0x10411af4
 const NETWORK_CARD_OLD_ID: u64 = 0x10001af4 // may still offer the new registers as well

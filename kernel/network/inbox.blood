@@ -2,7 +2,7 @@
 ///
 /// A thread opens an inbox for one port here and one port on another computer. The network thread puts
 /// each packet that fits into it, and the owner takes them out in order. Each inbox has a lock.
-namespace bloodos
+namespace ironworks
 
 const INBOX_COUNT: u64 = 8
 const INBOX_SLOTS: u64 = 32
@@ -101,7 +101,7 @@ fn take_from_inbox(inbox: u64) -> Vec<u8> needs { Cpu } {
     packet
 }
 
-/// A number that's hard to foresee, though not a secret: BloodOS has no source of real randomness.
+/// A number that's hard to foresee, though not a secret: Ironworks has no source of real randomness.
 fn unusual_number(card: u64) -> u64 needs { Cpu } {
     let n = Cpu.clock() ^ Cpu.load64(card + NET_CARD_ADDRESS) ^ Cpu.load64(card + NET_LEASE_END) >> 7
     n = n & 0xffffffff ^ n >> 32

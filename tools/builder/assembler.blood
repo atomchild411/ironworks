@@ -1,4 +1,4 @@
-/// The assembler: turns an assembly file into an object file. It knows what BloodOS's own files use, and stops at
+/// The assembler: turns an assembly file into an object file. It knows what Ironworks's own files use, and stops at
 /// anything else. It writes what clang would, which is how it's tested.
 namespace builder
 

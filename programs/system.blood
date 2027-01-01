@@ -1,4 +1,4 @@
-/// What a program can ask BloodOS for. kernel/programs/calls.blood answers these.
+/// What a program can ask Ironworks for. kernel/programs/calls.blood answers these.
 ///
 /// A program is handed four things: the terminal it was started from, the folder you were in, and where the words after
 /// its name are in memory, with their size. The first two are handles. There's a third, THE_PROGRAMS, for running what's
@@ -182,7 +182,7 @@ fn words_from(address: u64, size: u64) -> Vec<Vec<u8>> needs { System } {
 /// Says why opening something didn't work.
 fn print_problem(terminal: u64, name: Vec<u8>, problem: u64) needs { System } {
     print_bytes(terminal, name)
-    print(terminal, if problem == NOT_FOUND { ": there's nothing with that name.\n" } else if problem == BAD_NAME { ": this program can only use what's in the folder you're in.\n" } else if problem == WRONG_KIND { ": that's a folder.\n" } else if problem == NOT_ALLOWED { ": this program isn't allowed to do that.\n" } else if problem == TOO_BIG { ": there isn't enough memory for a file that big.\n" } else if problem == NOT_A_PROGRAM { ": that isn't a program for BloodOS.\n" } else if problem == TOO_MANY { ": there are too many programs or threads already.\n" } else { ": that didn't work.\n" })
+    print(terminal, if problem == NOT_FOUND { ": there's nothing with that name.\n" } else if problem == BAD_NAME { ": this program can only use what's in the folder you're in.\n" } else if problem == WRONG_KIND { ": that's a folder.\n" } else if problem == NOT_ALLOWED { ": this program isn't allowed to do that.\n" } else if problem == TOO_BIG { ": there isn't enough memory for a file that big.\n" } else if problem == NOT_A_PROGRAM { ": that isn't a program for Ironworks.\n" } else if problem == TOO_MANY { ": there are too many programs or threads already.\n" } else { ": that didn't work.\n" })
 }
 
 // ---- Starting programs ----

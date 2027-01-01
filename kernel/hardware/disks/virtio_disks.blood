@@ -1,6 +1,6 @@
 /// The two kinds of virtio disk. virtio-blk is the simple one: each device is one disk. virtio-scsi
 /// is one device with many disks, which understand SCSI, a set of commands older than PCs.
-namespace bloodos
+namespace ironworks
 
 // In a controller's record.
 const VIRTIO_DISK_QUEUE: u64 = CONTROLLER_REST

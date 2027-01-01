@@ -2,7 +2,7 @@
 ///
 /// An entry only has room for a name like README.TXT, in capitals. Other names have extra entries in
 /// front, with 13 letters each, last part first. A folder ends at an entry that starts with 0.
-namespace bloodos
+namespace ironworks
 
 const ENTRY_SIZE: u64 = 32
 const IS_READ_ONLY: u64 = 1

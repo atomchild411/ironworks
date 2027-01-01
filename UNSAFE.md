@@ -1,4 +1,4 @@
-# Unsafe code in BloodOS
+# Unsafe code in Ironworks
 
 Blood checks ordinary code: a list can't be read past its end, and memory can't be used after it's
 freed. The code below goes around that, by using memory at an address, so a mistake in it can damage
@@ -31,7 +31,7 @@ as before.
 | `boot/uefi.S` | Starting from the firmware, before Blood can run |
 | `boot/cpu.S` | The helpers that everything below goes through, and controlling the CPU |
 | `boot/memory.S` | Copies, fills and compares memory at whatever addresses it gets. Blood's own code relies on it |
-| `boot/programs.S` | Holds the programs that come with BloodOS, as data |
+| `boot/programs.S` | Holds the programs that come with Ironworks, as data |
 | `kernel/memory/checked.blood` | **The checks themselves.** Every read and write here goes through `place_in` |
 | `kernel/memory/heap.blood` | Keeps its notes in the memory it hands out |
 | `kernel/memory/pieces.blood` | Keeps its notes in the memory that programs get, when they aren't using it |
@@ -70,7 +70,7 @@ as before.
 | `kernel/programs/children.blood` | Records of programs that programs start, which both of their threads use |
 | `kernel/programs/handles.blood` | The program's record. The handles themselves are checked |
 | `kernel/programs/calls.blood` | The program's record |
-| `kernel/programs/run.blood` | The programs that come with BloodOS, for `install`. Program files are checked |
+| `kernel/programs/run.blood` | The programs that come with Ironworks, for `install`. Program files are checked |
 | `kernel/runtime/format.blood` | C text and arguments from Blood's runtime |
 | `kernel/runtime/system.blood` | What Blood's runtime expects of an operating system |
 | `kernel/start.blood` | Clears memory at startup |

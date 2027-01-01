@@ -104,7 +104,7 @@ core_start:
 // The exception table. The CPU requires exactly 16 entries, 128 bytes apart, with the table
 // aligned to 2048 bytes. Each entry is for a different kind of event. Entry 4 is for
 // errors and requests made by the kernel itself, and entry 5 is for interrupts that arrive while it
-// is running. Entries 8 and 9 are the same for programs, which run outside the kernel. BloodOS treats
+// is running. Entries 8 and 9 are the same for programs, which run outside the kernel. Ironworks treats
 // all the others as fatal errors.
 .balign 2048
 vectors:

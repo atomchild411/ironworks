@@ -1,6 +1,6 @@
 /// The small part of C's printf that Blood's runtime uses for its error messages: %s %c %d %i %u
 /// %x %p and %%, with a precision for %s and the l, z and j sizes. Widths are ignored.
-namespace bloodos
+namespace ironworks
 
 const PERCENT: u64 = 37
 const STAR: u64 = 42

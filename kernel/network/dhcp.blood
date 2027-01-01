@@ -2,7 +2,7 @@
 ///
 /// We ask everyone for an address, a server offers one, we ask for that one, and it confirms. The
 /// address is only ours for a while, called the lease, so halfway through we ask to extend it.
-namespace bloodos
+namespace ironworks
 
 const DHCP_PORT: u64 = 68
 const DHCP_SERVER_PORT: u64 = 67
@@ -29,6 +29,8 @@ const OPTION_KIND: u64 = 53
 const OPTION_SERVER: u64 = 54
 const OPTION_TELL_ME: u64 = 55
 const OPTION_END: u64 = 255
+
+const OUR_NAME: str = "Ironworks" // routers often list it
 
 enum Step { Looking, Asking, Have }
 
@@ -106,7 +108,9 @@ fn send_dhcp(card: u64, lease: Lease, kind: u64, to_card: u64) needs { Cpu, Plac
         add_option(mut m, OPTION_WANTED, lease.address, 4)
         add_option(mut m, OPTION_SERVER, lease.server, 4)
     }
-    add_option(mut m, OPTION_OUR_NAME, 0x426c6f6f644f53, 7) // BloodOS
+    push_number(mut m, OPTION_OUR_NAME, 1)
+    push_number(mut m, OUR_NAME.len(), 1)
+    push_text(mut m, OUR_NAME)
     add_option(mut m, OPTION_TELL_ME, OPTION_MASK << 24 | OPTION_ROUTER << 16 | OPTION_NAME_SERVER << 8 | OPTION_SECONDS, 4)
     m[m.len() - 5] = 5 // and one more
     push_number(mut m, OPTION_TIME_SERVER, 1)

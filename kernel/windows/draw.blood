@@ -1,6 +1,6 @@
 /// What the desktop looks like, as a list of pieces from back to front. The graphics card draws them
 /// (gpu_screen.blood), or if it can't, we do (screen.blood).
-namespace bloodos
+namespace ironworks
 
 /// The colours of one mode.
 struct Look {
@@ -14,7 +14,7 @@ struct Look {
     only: u64, // the one colour that programs should draw in, or 0 for any
 }
 
-// The modes, in the order of the menu. BloodOS starts with the first.
+// The modes, in the order of the menu. Ironworks starts with the first.
 const MODE_COUNT: u64 = 8
 const MODE_NAMES: [str; 8] = ["Light", "Sepia", "Grey", "Dark", "Night", "Amber", "Green", "Cyan"]
 const LOOKS: [Look; 8] = [
@@ -277,11 +277,11 @@ const RESOLUTION_NAMES: [str; 9] = [
     "1024 x 768", "1280 x 800", "1440 x 900", "1680 x 1050", "1920 x 1080", "1920 x 1200", "2560 x 1440", "2560 x 1600", "3840 x 2160",
 ]
 
-/// Such as: Thu Dec 31 9:14 PM, at the right. Until we know the time, it says BloodOS.
+/// Such as: Thu Dec 31 9:14 PM, at the right. Until we know the time, it says Ironworks.
 fn add_date(mut pieces: Vec<Piece>, width: u64, y: u64, minute: u64, colour: u64) needs { Cpu, Place } {
     let from = pieces.len()
     let x: u64 = 0
-    if minute == 0 { x = add_label(mut pieces, TITLES, LABEL_LEFT, y, "BloodOS", 7, colour) } else {
+    if minute == 0 { x = add_label(mut pieces, TITLES, LABEL_LEFT, y, "Ironworks", 9, colour) } else {
         let m = moment_of(minute * 60)
         let space = label_width(TITLES, 32)
         x = add_label(mut pieces, TITLES, LABEL_LEFT, y, WEEKDAYS[m.weekday], 3, colour) + space

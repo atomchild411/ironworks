@@ -1,1 +1,1 @@
-Package { name: "bloodos", ffi: Ffi { symbols: ["blood_*", "k_*", "cpu_*", "core_start", "__*", "memcpy", "memset"] } }
+Package { name: "ironworks", ffi: Ffi { symbols: ["blood_*", "k_*", "cpu_*", "core_start", "__*", "memcpy", "memset"] } }

@@ -3,7 +3,7 @@
 /// Numbers in packets have their biggest byte first. Internet addresses here are plain numbers:
 /// 10.0.0.1 is 0x0a000001. Everything that arrives may be wrong, by accident or on purpose, so
 /// check lengths before reading.
-namespace bloodos
+namespace ironworks
 
 const TO_EVERYONE: u64 = 0xffffffffffff // a card address
 const ALL_ADDRESSES: u64 = 0xffffffff // the same, as an internet address

@@ -2,7 +2,7 @@
   "version": "2.0.0",
   "tasks": [
     {
-      "label": "BloodOS: run",
+      "label": "Ironworks: run",
       "type": "process",
       "command": "${workspaceFolder}/run.sh",
       "presentation": { "focus": true },
@@ -10,14 +10,14 @@
       "problemMatcher": []
     },
     {
-      "label": "BloodOS: start for debugging",
+      "label": "Ironworks: start for debugging",
       "type": "process",
       "command": "${workspaceFolder}/run.sh",
       "args": ["debug"],
       "presentation": { "focus": true },
       "isBackground": true,
       "problemMatcher": {
-        "owner": "bloodos",
+        "owner": "ironworks",
         "pattern": { "regexp": "^(error): (.*)$", "severity": 1, "message": 2, "kind": "file", "file": 1 },
         "background": {
           "activeOnStart": true,

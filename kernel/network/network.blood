@@ -3,7 +3,7 @@
 ///
 /// Only this thread receives. Threads that wait for something get it through an inbox: see inbox.blood. Others may send, and read the fields below. Each field is one number,
 /// so nobody can see half of a change.
-namespace bloodos
+namespace ironworks
 
 // In the card's record, after the card's own fields. All 0 until known.
 const NET_ADDRESS: u64 = 1064

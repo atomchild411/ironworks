@@ -1,4 +1,4 @@
-/// Tries to read the kernel's memory. BloodOS stops it, and nothing else notices.
+/// Tries to read the kernel's memory. Ironworks stops it, and nothing else notices.
 namespace programs
 
 const SOMEWHERE_IN_THE_KERNEL: u64 = 0x40200000

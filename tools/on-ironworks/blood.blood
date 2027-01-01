@@ -1,4 +1,4 @@
-/// Blood's compiler as a BloodOS program.
+/// Blood's compiler as an Ironworks program.
 namespace programs
 
 extern service Keep { @c_symbol("program_blood") fn blood() -> std.ffi.CFn<u64> }

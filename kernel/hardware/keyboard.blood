@@ -1,5 +1,5 @@
 /// Typing over the serial port. Each key causes an interrupt, and goes to the first terminal.
-namespace bloodos
+namespace ironworks
 
 const UART_ALLOW_INTERRUPTS: u64 = 0x38
 const UART_RECEIVED: u64 = 0x50 // two kinds of interrupt: enough bytes, or a few and then a pause

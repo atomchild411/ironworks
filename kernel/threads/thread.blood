@@ -2,7 +2,7 @@
 ///
 /// A thread runs a Blood function marked `@export` that takes one number. If it fails a safety
 /// check, only that thread ends.
-namespace bloodos
+namespace ironworks
 
 // Where things are in a thread's record. `Cpu.this_thread()` is the running thread's record.
 const THREAD_STACK_POINTER: u64 = 0 // while it isn't running

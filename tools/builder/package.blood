@@ -1,2 +1,2 @@
-/// The assembler and linker that build BloodOS, in Blood, so that nothing else is needed.
+/// The assembler and linker that build Ironworks, in Blood, so that nothing else is needed.
 Package { name: "builder", src: ".", entry: "builder.main", ffi: Ffi {} }

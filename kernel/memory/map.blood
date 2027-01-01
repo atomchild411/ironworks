@@ -4,7 +4,7 @@
 /// directly, leaves a description of the machine at the start of memory instead, called a device tree.
 ///
 /// This runs before the caches are on, so it reads small numbers one byte at a time.
-namespace bloodos
+namespace ironworks
 
 const RAM_START: u64 = 0x40000000 // addresses below this are devices
 const RAM_LIMIT: u64 = 0x1000000000 // 64 GiB, which boot/cpu.S has page tables for. Memory past this isn't used.
@@ -82,7 +82,7 @@ fn add_memory_area(start: u64, end: u64) needs { Cpu, Place } {
     }
 }
 
-/// Bytes of memory that BloodOS can use, with the kernel itself.
+/// Bytes of memory that Ironworks can use, with the kernel itself.
 fn memory_size() -> u64 needs { Cpu, Place } {
     let size = Place.stack_top().raw() - Place.kernel_start().raw()
     for i: u64 in 0..MOST_AREAS { size += Cpu.load64(area_at(i) + A_END) - Cpu.load64(area_at(i) + A_START) }

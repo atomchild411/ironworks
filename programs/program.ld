@@ -53,7 +53,7 @@ open = program_no_file;
 fstat = program_no_file;
 close = program_no_file;
 
-/* Things that BloodOS doesn't have. */
+/* Things that Ironworks doesn't have. */
 epoll_ctl = program_not_supported;
 eventfd = program_not_supported;
 fcntl = program_not_supported;

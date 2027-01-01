@@ -5,7 +5,7 @@ handles, and are ordinary Blood. Every other command is still part of the kernel
 
 ## Decided
 
-- BloodOS has **its own system calls**, designed for it and not copied from Unix.
+- Ironworks has **its own system calls**, designed for it and not copied from Unix.
 - Other systems can be added later as **personalities**: Linux, FreeBSD, Darwin, Solaris, IRIX. Each lets
   programs made for that system run here.
 - Ours must never conflict with theirs.
@@ -32,14 +32,14 @@ Ours also gets an `svc` number of its own, `0xb10`, as a second check. A program
 running as one of ours by mistake is stopped at its first call, instead of doing something random.
 
 ```
-program ── svc ──> which personality? ──┬── BloodOS ──────────────┐
+program ── svc ──> which personality? ──┬── Ironworks ──────────────┐
                                         ├── Linux: translate ─────┼──> the same kernel functions,
                                         └── FreeBSD: translate ───┘    with the same checks
 ```
 
 - **A personality only translates.** It has no way round the checks, so it can't do more than one of our own
   programs could.
-- **A process can't mix them.** A Linux program can't make BloodOS calls. That keeps each one simple to
+- **A process can't mix them.** A Linux program can't make Ironworks calls. That keeps each one simple to
   reason about. We can relax it later; taking it away later would break programs.
 
 ## Our own calls
@@ -102,7 +102,7 @@ more simply.
 
 | Personality | On this CPU | Verdict |
 |---|---|---|
-| Linux | Lots of ARM programs, and stable, documented calls | **First.** Blood's own compiler comes as an ARM Linux program, so this could be how Blood runs on BloodOS |
+| Linux | Lots of ARM programs, and stable, documented calls | **First.** Blood's own compiler comes as an ARM Linux program, so this could be how Blood runs on Ironworks |
 | FreeBSD | ARM programs exist, and the source is open | Second. Much is shared with Linux |
 | Darwin | ARM programs exist, but they go through Apple's own libraries, which we can't hand out | Command-line programs at most, and hard |
 | Solaris | illumos, its open descendant, is still being moved to ARM | Wait for that |
@@ -128,9 +128,9 @@ Each one works on its own and can be tried before the next.
 4. **Move commands out**, one at a time, starting with `cat` and `ls`. The kernel's versions stay until then.
 5. **The first personality.** A small Linux program runs without being changed.
 
-## Building BloodOS and Blood on BloodOS
+## Building Ironworks and Blood on Ironworks
 
-Decided: BloodOS will build its own kernel and Blood's compiler, with no outside
+Decided: Ironworks will build its own kernel and Blood's compiler, with no outside
 tools. That rules out LLVM, clang and lld as the end state. Using them on the Mac
 to get there is fine.
 
@@ -146,7 +146,7 @@ Blood's own ARM generator is further along than expected. It wrote about 44,800 
 the compiler's functions and turned down 20: 18 with very large stack frames, one
 that takes the address of a C function, and one exported to C. One more function,
 a check for encryption hardware, had to be stubbed out by hand. The compiler it
-made runs, and built a BloodOS kernel that boots and passes `demo`.
+made runs, and built an Ironworks kernel that boots and passes `demo`.
 
 That is not yet a build without LLVM. About 28,900 standard library functions and
 the runtime still came from clang, the generator only makes Mac programs, and the
@@ -157,25 +157,25 @@ What is missing, in order:
 1. **Blood's runtime outside the kernel**, with threads. **Done:** this was step 3 above.
 2. **Room for a compiler.** **Done.** One program can use most of the machine's memory, files
    can be up to 4 GB, and disks as big as FAT32 allows. Programs can start other programs.
-3. **ARM code for BloodOS. Done.** In our copy of the compiler, Blood writes every object
+3. **ARM code for Ironworks. Done.** In our copy of the compiler, Blood writes every object
    file for the kernel and the programs itself. LLVM makes none of them.
 4. **Faster code from Blood's generator. Done.** It keeps values in registers, drops work that isn't needed, uses
    16-byte instructions for short runs of bytes, and places small functions where they're used. Most things
    take one to two times as long as with LLVM. What could still be gained is listed under "Speed work".
 5. **An assembler and a linker in Blood. Done.** `tools/builder` turns our assembly files into object files,
    links the kernel and the programs, and makes the UEFI file. `run.sh` uses it for every build but `debug`.
-6. **Build the kernel on BloodOS. Done.** Blood's compiler, and our assembler and linker, run there as programs. They
-   build BloodOS's programs, its kernel and the UEFI file, byte for byte the same as on the Mac, and that kernel starts.
-7. **Build the compiler on BloodOS**, which hasn't been tried. The proof is a compiler that builds itself and gets
+6. **Build the kernel on Ironworks. Done.** Blood's compiler, and our assembler and linker, run there as programs. They
+   build Ironworks's programs, its kernel and the UEFI file, byte for byte the same as on the Mac, and that kernel starts.
+7. **Build the compiler on Ironworks**, which hasn't been tried. The proof is a compiler that builds itself and gets
    the same file twice.
 
 Steps 3 to 6 change Blood's compiler, so they need our own copy of it.
 
 ### Where steps 3 to 5 stand
 
-Our copy of the compiler is `blood-bloodos`, next to this folder, on the branch `bloodos`. Setting
+Our copy of the compiler is `blood-ironworks`, next to this folder, on the branch `ironworks`. Setting
 `BLOOD_NATIVE_ARM64=1` turns the generator on. Without it, the compiler writes exactly what an unchanged one
-does. `run.sh` turns it on, so this is how BloodOS is built every day. `compiler.sh` makes the compiler from its source
+does. `run.sh` turns it on, so this is how Ironworks is built every day. `compiler.sh` makes the compiler from its source
 when that has changed.
 
 With it on, Blood makes all 58 object files of the kernel's library and all 39 of the programs'. A batch
@@ -189,7 +189,7 @@ clang, Xcode's tools and Rust all blocked, it makes the same kernel, byte for by
 Two things are still made with tools from outside, both only when their source changes: the compiler itself, which the
 official Blood builds through LLVM, and `tools/builder`, a Mac program that needs the Mac's linker.
 
-The assembler and linker know only what BloodOS uses, and stop with a message at anything else. They were compared with
+The assembler and linker know only what Ironworks uses, and stop with a message at anything else. They were compared with
 LLVM's: every assembly file gives the same bytes as clang, and the kernel and programs made by Blood's generator are
 the same as from lld, byte for byte. Code that LLVM made is linked a little differently, because ours doesn't need a table of
 addresses. There, each address was checked against lld's. Linking the kernel takes about a tenth of a second.
@@ -212,24 +212,24 @@ The code uses ARM's newer atomic instructions, so it needs ARMv8.1 or later. Eve
 | The spinning cube | 60 frames a second | 60 frames a second |
 | The kernel, with its programs | 6.2 MB | 7.8 MB |
 
-The five rows in ns are for one thing each, from a small test program that isn't part of BloodOS. Before step 4, the same kernel was 17.5 MB, and on QEMU `sort 1000000` took 82 ms instead of 16.
+The five rows in ns are for one thing each, from a small test program that isn't part of Ironworks. Before step 4, the same kernel was 17.5 MB, and on QEMU `sort 1000000` took 82 ms instead of 16.
 
 What makes the code faster is in `compiler/emit/direct/tidy*.blood`. It works on finished machine code, so it has to
 know which parts of a function's stack memory belong together. The generator lists them. If a function uses a place that
 isn't on the list, or an instruction that isn't known, it keeps its plain code. A few dozen do, such as the
 ones that report crashes.
 
-### How to build BloodOS on BloodOS
+### How to build Ironworks on Ironworks
 
-`tools/on-bloodos/build.sh` makes the two programs on the Mac: `build/on-bloodos/blood.elf` and `builder.elf`. On a
-BloodOS disk they go in `bin`, as `blood` and `builder`. The disk also needs our compiler's source and BloodOS's own, for
+`tools/on-ironworks/build.sh` makes the two programs on the Mac: `build/on-ironworks/blood.elf` and `builder.elf`. On an
+Ironworks disk they go in `bin`, as `blood` and `builder`. The disk also needs our compiler's source and Ironworks's own, for
 example in `/src` and `/os`, and 6 GB of memory is plenty.
 
-Once for each new compiler, BloodOS makes the standard library: `cd /src`, then `blood build --std-store /here/store`,
-then `mv store /bin/std-store`. After that, `tools/on-bloodos/commands.sh` prints the commands that build BloodOS. There are
-about twenty, because BloodOS can't run a list of commands from a file yet.
+Once for each new compiler, Ironworks makes the standard library: `cd /src`, then `blood build --std-store /here/store`,
+then `mv store /bin/std-store`. After that, `tools/on-ironworks/commands.sh` prints the commands that build Ironworks. There are
+about twenty, because Ironworks can't run a list of commands from a file yet.
 
-The compiler expects Unix: files with numbers, paths, and about a hundred C functions. `tools/on-bloodos/files.blood` gives
+The compiler expects Unix: files with numbers, paths, and about a hundred C functions. `tools/on-ironworks/files.blood` gives
 it those, inside the program, on top of handles. So it can't reach more than the folder it was started in, which it
 sees as `/here`, and `/bin`. What's simpler than on Unix:
 
@@ -242,7 +242,7 @@ sees as `/here`, and `/bin`. What's simpler than on Unix:
 
 #### Speed work
 
-The goal was for BloodOS to use Blood's generator every day. Timed in QEMU on the same evening, in tenths of a
+The goal was for Ironworks to use Blood's generator every day. Timed in QEMU on the same evening, in tenths of a
 nanosecond for each step:
 
 | | Before inlining | Now | LLVM |
@@ -287,7 +287,7 @@ memory, so the network stays our job. It needs these from us first:
 3. **A list of trusted certificate authorities**, and the right date, which we have.
 4. **The C functions it calls.** It's written in C and comes as a ready-made library. The Linux ARM one is the closest to
    our programs, and nobody has tried linking it. Blood's own small C file that goes with it has to be compiled on the
-   Mac, because BloodOS has no C compiler.
+   Mac, because Ironworks has no C compiler.
 
 ## Known gaps
 
@@ -301,7 +301,7 @@ memory, so the network stays our job. It needs these from us first:
   files that don't fit there, and a file being written can take up to three times its size for a moment. If
   two programs change one file at once, the last to close it wins.
 - A handle for a folder is really its path. If the folder is moved and another takes its name, the handle means that one.
-- In Parallels, programs can read the CPU's cycle counter, though BloodOS forbids it. QEMU does stop them. It gives
+- In Parallels, programs can read the CPU's cycle counter, though Ironworks forbids it. QEMU does stop them. It gives
   away timing, not memory.
 - Tricks that work out the kernel's memory from timing, like Meltdown, aren't dealt with. On CPUs that have
   that problem, the kernel can't stay in a program's page tables.
@@ -314,4 +314,4 @@ memory, so the network stays our job. It needs these from us first:
 - What a program gets when you start it from a terminal. For now it's the whole folder you're in, to read and change.
   Only the files you name would be safer, but then the kernel has to know which words are files.
 - Whether the window system and drivers move out of the kernel too, and when.
-- What our programs are called. "ELF file with a BloodOS mark" isn't a name.
+- What our programs are called. "ELF file with an Ironworks mark" isn't a name.

@@ -1,12 +1,12 @@
 #!/bin/bash
-# Makes the compiler that builds BloodOS: our own copy of Blood's, whose ARM code generator writes every
+# Makes the compiler that builds Ironworks: our own copy of Blood's, whose ARM code generator writes every
 # object file itself. It goes into toolchain/own, with a standard library to match. `run.sh` calls this when
 # the compiler's source has changed. It takes about a minute and a half, and 2 GB with what it keeps for next time.
 # The official Blood in toolchain/ compiles it, and that step still uses LLVM.
-# Set BLOOD_SOURCE=/path/to/source if our compiler's source isn't next to this folder, in blood-bloodos.
+# Set BLOOD_SOURCE=/path/to/source if our compiler's source isn't next to this folder, in blood-ironworks.
 set -euo pipefail
 cd "$(dirname "$0")"
-SOURCE=${BLOOD_SOURCE:-$PWD/../blood-bloodos}
+SOURCE=${BLOOD_SOURCE:-$PWD/../blood-ironworks}
 OFFICIAL=$PWD/toolchain/blood
 NEW=$PWD/toolchain/own-new
 [ -d "$SOURCE/compiler" ] || { echo "our compiler's source isn't at $SOURCE; set BLOOD_SOURCE to where it is" >&2; exit 1; }

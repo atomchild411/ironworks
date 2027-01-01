@@ -1,4 +1,4 @@
-/// Files, for the rest of BloodOS: load_file and store_file for any size, read_file, save_file, add_to_file, copy_file, move_file, delete_file, make_folder
+/// Files, for the rest of Ironworks: load_file and store_file for any size, read_file, save_file, add_to_file, copy_file, move_file, delete_file, make_folder
 /// and list_files.
 ///
 /// A path is a name, or folders and a name with / between them, as bytes. It starts at the current folder
@@ -7,7 +7,7 @@
 ///
 /// They use the first disk with a FAT32 file system, preferring virtio-scsi ones. One thing at a time:
 /// threads take turns.
-namespace bloodos
+namespace ironworks
 
 const LARGEST_FILE: u64 = 0xffffffff // FAT32's own limit
 

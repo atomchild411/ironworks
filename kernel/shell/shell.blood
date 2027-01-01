@@ -2,7 +2,7 @@
 /// command that crashes doesn't take the prompt with it.
 ///
 /// To add a command, add it to `help` and to `run_command`.
-namespace bloodos
+namespace ironworks
 
 const KEY_BACKSPACE: u64 = 8
 const KEY_NEW_LINE: u64 = 10
@@ -32,7 +32,7 @@ pub fn blood_shell(_unused: u64) needs { Cpu, Place, Command, DiskCommand, Edito
     while !is_closing() {
         // The folder is in front, unless it's the main one.
         let saved = begin_print()
-        put_text("blood")
+        put_text("iron")
         let folder = current_folder()
         if folder.len() > 0 { put_text(" ") }
         for b in folder { put_byte(b.to_u64()) }
@@ -125,7 +125,7 @@ fn run_command(line: Vec<u64>) needs { Cpu, Place, Command, DiskCommand, EditorT
         if machine(CARD_3D) == 1 {
             run_thread_and_wait(Command.cube(), 0)
             give_back_screen(DRAWN_BY_PROGRAM) // in case it crashed
-        } else { print("This machine has no 3D graphics card that BloodOS can use.\n") }
+        } else { print("This machine has no 3D graphics card that Ironworks can use.\n") }
     } else if is_word(line, start, end, "files") || is_word(line, start, end, "ls") {
         run_file_command(COMMAND_FILES, line, end)
     } else if is_word(line, start, end, "cd") {
@@ -186,7 +186,7 @@ fn run_command(line: Vec<u64>) needs { Cpu, Place, Command, DiskCommand, EditorT
 
 fn help() needs { Cpu, Place } {
     print("  run       list the programs on the disk, in /bin. Type a name to run one. Ctrl-C stops it\n")
-    print("  install   put the programs that come with BloodOS in /bin\n")
+    print("  install   put the programs that come with Ironworks in /bin\n")
     print("  prime N   find the Nth prime number\n")
     print("  sort N    sort a list of N numbers\n")
     print("  demo      show off timers, threads and cores\n")
@@ -216,7 +216,7 @@ fn help() needs { Cpu, Place } {
     print("  fetch W   get the page at web address W. Add > F to save it in a file\n")
     print("  memory    show how much memory is used\n")
     print("  date      show the date and time. date sync asks a time server first\n")
-    print("  uptime    show how long BloodOS has been running\n")
+    print("  uptime    show how long Ironworks has been running\n")
     print("  crash     crash a thread on purpose\n")
     print("  clear     clear the screen\n")
     print("  off       switch the machine off\n")

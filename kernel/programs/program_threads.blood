@@ -2,7 +2,7 @@
 /// program until that asks for something, then does it. We call that a visit.
 ///
 /// The first visit is on the thread that started the program. It stays until all the others are gone, then cleans up.
-namespace bloodos
+namespace ironworks
 
 extern service VisitThread {
     @c_symbol("blood_visit") fn visit() -> std.ffi.CFn<u64>
@@ -93,7 +93,7 @@ fn run_visit(program: u64, visit: u64) needs { Cpu, Place, VisitThread } {
             if result == NOTHING_LEFT { end_program(program, USED_ALL_MEMORY, 0); return }
         }
         if kind != 0x15 { end_program(program, rule_for(kind), get64(record, V_ADDRESS)); return } // not svc
-        if Cpu.load64(program + P_PERSONALITY) != FOR_BLOODOS || reason & 0xffff != BLOODOS_SVC {
+        if Cpu.load64(program + P_PERSONALITY) != FOR_IRONWORKS || reason & 0xffff != IRONWORKS_SVC {
             end_program(program, WRONG_SVC, reason & 0xffff)
             return
         }

@@ -1,5 +1,5 @@
 /// The `demo` command: shows off timers, threads and cores, using the functions in main.blood.
-namespace bloodos
+namespace ironworks
 
 /// The demos, called from outside so that Blood's crash recovery is on: a function that fails a
 /// safety check returns 0 and records why.

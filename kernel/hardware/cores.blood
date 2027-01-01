@@ -1,5 +1,5 @@
 /// Starts the machine's other CPU cores. At power-on only the first one runs.
-namespace bloodos
+namespace ironworks
 
 const MOST_WITH_VERSION_2: u64 = 8 // the most that version 2 of the interrupt controller supports
 

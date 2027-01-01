@@ -3,7 +3,7 @@
 /// Three kinds work: NVMe, and the two that virtual machines offer, virtio-blk and virtio-scsi.
 /// Several disks can share one controller, which does one thing at a time. A thread that wants to
 /// use a busy one sleeps until it's free.
-namespace bloodos
+namespace ironworks
 
 // About all of them. boot/cpu.S has space for this.
 const DISKS_COUNT: u64 = 0
@@ -50,7 +50,7 @@ fn disk_info(disk: u64, what: u64) -> u64 needs { Cpu, Place } { get64(disk_list
 
 extern service DiskThread { @c_symbol("blood_find_disks") fn find_disks() -> std.ffi.CFn<u64> }
 
-/// Finds every disk. This runs once, as a thread, so that a problem here doesn't stop BloodOS.
+/// Finds every disk. This runs once, as a thread, so that a problem here doesn't stop Ironworks.
 @export("blood_find_disks")
 pub fn blood_find_disks(_unused: u64) needs { Cpu, Place } {
     for i: u64 in 0..PCI_MOST_DEVICES {

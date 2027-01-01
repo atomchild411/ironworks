@@ -1,6 +1,6 @@
 /// USB keyboards. A report lists the keys that are down, by their position on a US keyboard, so it's
 /// up to us to notice new ones, turn them into letters, and repeat a key that's held.
-namespace bloodos
+namespace ironworks
 
 const KEYS_AT_ONCE: u64 = 6
 const FIRST_KEY: u64 = 4

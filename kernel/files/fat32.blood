@@ -10,7 +10,7 @@
 /// marked as used by nobody, which the Mac's Disk Utility can fix.
 ///
 /// We keep the whole FAT in memory. Everything here expects the caller to have the turn: see files.blood.
-namespace bloodos
+namespace ironworks
 
 // What we know about the disk with files. boot/cpu.S has space for it.
 const FILES_TURN: u64 = 0
@@ -385,7 +385,7 @@ fn make_file_system(disk: u64) -> str needs { Cpu, Place } {
     let fat_sectors = left / (size / 4 * cluster_sectors + 2) + 1
     let data_start = RESERVED_SECTORS + 2 * fat_sectors
     if (total - data_start) / cluster_sectors < FEWEST_CLUSTERS { return "That disk is too small. FAT32 needs about 34 MB.\n" }
-    if fat_sectors * size > LARGEST_FAT { return "That disk is too big for BloodOS.\n" }
+    if fat_sectors * size > LARGEST_FAT { return "That disk is too big for Ironworks.\n" }
     if !has_memory_for(fat_sectors * (size + 1)) { return "There isn't enough memory to use a disk this big.\n" }
 
     // The first sector goes last. Until then, this isn't a disk with files.
@@ -403,12 +403,12 @@ fn make_file_system(disk: u64) -> str needs { Cpu, Place } {
     set_little(mut info, 492, 4, 0xffffffff)
     set_little(mut info, 508, 4, 0xaa550000)
     let root = zeros(size)
-    set_text(mut root, 0, "BLOODOS    ")
+    set_text(mut root, 0, "IRONWORKS  ")
     root[11] = 8 // this entry is the disk's name
 
     let start = zeros(size)
     set_little(mut start, 0, 3, 0x9058eb)
-    set_text(mut start, 3, "BLOODOS ")
+    set_text(mut start, 3, "IRONWRKS")
     set_little(mut start, 11, 2, size)
     set_little(mut start, 13, 1, cluster_sectors)
     set_little(mut start, 14, 2, RESERVED_SECTORS)
@@ -424,7 +424,7 @@ fn make_file_system(disk: u64) -> str needs { Cpu, Place } {
     set_little(mut start, 64, 1, 0x80)
     set_little(mut start, 66, 1, 0x29)
     set_little(mut start, 67, 4, Cpu.clock() & 0xffffffff) // to tell disks apart
-    set_text(mut start, 71, "BLOODOS    ")
+    set_text(mut start, 71, "IRONWORKS  ")
     set_text(mut start, 82, "FAT32   ")
     set_little(mut start, 510, 2, 0xaa55)
 

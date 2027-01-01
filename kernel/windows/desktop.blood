@@ -7,7 +7,7 @@
 /// brings the next one there. Ctrl-plus and Ctrl-minus change the size of its text, and Ctrl-0 undoes that.
 ///
 /// The console's lock covers all of it. Functions that say so expect the caller to hold it.
-namespace bloodos
+namespace ironworks
 
 const PANEL_HEIGHT: u64 = 32
 const LAUNCHER_WIDTH: u64 = 54 // the icon, with some room around it
@@ -323,7 +323,7 @@ fn drag(x: u64, y: u64) needs { Cpu, Place } {
 }
 
 
-// ---- What the rest of BloodOS uses ----
+// ---- What the rest of Ironworks uses ----
 
 fn start_desktop() needs { Cpu, Place } {
     let t = terminal_at(0)

@@ -1,14 +1,14 @@
 #!/bin/bash
-# Makes Blood's compiler, and our assembler and linker, as programs that run on BloodOS. They go into
-# build/on-bloodos as blood.elf and builder.elf. It takes about two minutes, and 2 GB with what it keeps for next time.
-# `docs/userland.md` says how to put them on a disk and build BloodOS there.
+# Makes Blood's compiler, and our assembler and linker, as programs that run on Ironworks. They go into
+# build/on-ironworks as blood.elf and builder.elf. It takes about two minutes, and 2 GB with what it keeps for next time.
+# `docs/userland.md` says how to put them on a disk and build Ironworks there.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-HERE=tools/on-bloodos
-SOURCE=${BLOOD_SOURCE:-$PWD/../blood-bloodos}
+HERE=tools/on-ironworks
+SOURCE=${BLOOD_SOURCE:-$PWD/../blood-ironworks}
 BLOOD=$PWD/toolchain/own/blood
 BUILDER=$PWD/build/builder
-OUT=$PWD/build/on-bloodos
+OUT=$PWD/build/on-ironworks
 [ -d "$SOURCE/compiler" ] || { echo "our compiler's source isn't at $SOURCE; set BLOOD_SOURCE to where it is" >&2; exit 1; }
 [ -x "$BLOOD" ] && [ -x "$BUILDER" ] || { echo "run ./run.sh build first" >&2; exit 1; }
 export XDG_CACHE_HOME=${XDG_CACHE_HOME:-$PWD/build/cache} BLOOD_NATIVE_ARM64=1
@@ -42,5 +42,5 @@ grep ' = ' $HERE/unix.ld >> "$OUT/unix.ld"
 for name in ${*:-builder blood}; do
     (cd "$OUT/$name" && "$BLOOD" build programs.main --emit staticlib --target aarch64-unknown-linux-musl -o "$OUT/$name.a")
     "$BUILDER" program "$OUT/unix.ld" "$OUT/$name.elf" "$OUT/start.o" "$OUT/memory.o" "$OUT/unix.o" "$OUT/$name.a" "program_main=program_$name"
-    echo "made build/on-bloodos/$name.elf"
+    echo "made build/on-ironworks/$name.elf"
 done

@@ -1,10 +1,10 @@
 /// Files for code that expects Unix: numbered files, and paths that start anywhere.
 ///
-/// It's all kept here, in the program itself, on top of the handles BloodOS gave it. So it can't reach more than the
+/// It's all kept here, in the program itself, on top of the handles Ironworks gave it. So it can't reach more than the
 /// program could without it. /here is the folder the program was started in, and /bin is where programs are. /cache and
 /// /tmp are for what it keeps for next time and for now. Those are really in the first one, in a folder called .blood.
 ///
-/// BloodOS saves a file when it's closed, all at once. So asking to save one earlier does nothing.
+/// Ironworks saves a file when it's closed, all at once. So asking to save one earlier does nothing.
 namespace programs
 
 extern service FileTable { fn start() -> u64 = "system_files" }
@@ -62,7 +62,7 @@ const CALL_SET_SIZE: u64 = 23
 const CALL_LOOK: u64 = 24
 const CALL_LIST_MANY: u64 = 25
 
-/// What BloodOS said went wrong, in Linux's numbers.
+/// What Ironworks said went wrong, in Linux's numbers.
 fn fail_as(problem: u64) -> i64 needs { System } {
     fail_with(if problem == NOT_FOUND { NO_SUCH_FILE }
         else if problem == NOT_ALLOWED { NO_ACCESS }
@@ -233,7 +233,7 @@ fn open_entry(entry: u64, path: u64, flags: u64, facts: u64) -> u64 needs { Syst
     if problem != 0 && !is_new { let _ = fail_as(problem); return System.load32(errno_location()) }
     if problem == 0 && flags & OPEN_CREATE != 0 && flags & OPEN_ONLY_NEW != 0 { return IT_EXISTS }
     if is_new {
-        // The folder has to be there. BloodOS would only notice when the file is saved.
+        // The folder has to be there. Ironworks would only notice when the file is saved.
         let last = last_part(path)
         if last > path {
             System.store8(last - 1, 0)
@@ -603,7 +603,7 @@ fn rename_open_files(from: u64, to: u64) needs { System, FileTable } {
     }
 }
 
-/// BloodOS's files have no links.
+/// Ironworks's files have no links.
 @c_fn("program_no_links", signal_safe: true)
 pub fn no_links() -> i64 needs { System } { fail_with(NOT_PERMITTED) }
 

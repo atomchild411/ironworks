@@ -1,5 +1,5 @@
 /// Finishes setup, then starts the command prompt. boot/start.S calls `kmain`.
-namespace bloodos
+namespace ironworks
 
 
 /// Runs setup functions that must happen before anything else. Normally the C library does this.
@@ -23,7 +23,7 @@ pub fn kmain() needs { Cpu, Place, Runtime, Shell, UsbThread, DiskThread, Graphi
     start_keyboard()
 
     wait_for_thread(start_thread(GraphicsThread.start(), 0))
-    print("Welcome to BloodOS! This is Blood, running on bare metal.\n")
+    print("Welcome to Ironworks! This is Blood, running on bare metal.\n")
     print("CPU cores running: ")
     set_machine(CORE_COUNT, start_cores())
     print_decimal(machine(CORE_COUNT))

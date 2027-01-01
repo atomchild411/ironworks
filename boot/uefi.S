@@ -1,4 +1,4 @@
-// Boots BloodOS through UEFI firmware, which is how Parallels and real computers start. The
+// Boots Ironworks through UEFI firmware, which is how Parallels and real computers start. The
 // firmware loads this program, with the kernel inside it, and calls efi_main. It notes what only
 // the firmware knows, tells the firmware to let go of the machine, puts the kernel where it expects
 // to be, and jumps to it. start.S explains the assembly basics.
@@ -168,7 +168,7 @@ no_room_text:   .short 'B','l','o','o','d','O','S',':',' ','t','h','e',' ','m','
 boot_info:      .skip 88
 
 .balign 4096
-kernel:         .incbin "bloodos.bin"
+kernel:         .incbin "ironworks.bin"
 .balign 16
 kernel_end:
 

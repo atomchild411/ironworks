@@ -35,7 +35,7 @@ own_variables: .quad v1, v2, v3, v4, v5, v6, 0
 .balign 64
 files: .skip 64 + 240 * 48
 
-// Things BloodOS doesn't have. Each prints its name and fails, so it's clear what was missing.
+// Things Ironworks doesn't have. Each prints its name and fails, so it's clear what was missing.
 .macro missing name
 .section .rodata
 name_\name: .asciz "[missing: \name]\n"

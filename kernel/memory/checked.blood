@@ -4,7 +4,7 @@
 /// Use this rather than Cpu.load and Cpu.store, which do whatever they're told. UNSAFE.md lists the
 /// code that still needs those. A check only compares numbers that the caller already has, so cores
 /// never wait for each other because of it.
-namespace bloodos
+namespace ironworks
 
 @derive(Copy)
 struct Memory { start: u64, size: u64 }
