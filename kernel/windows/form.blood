@@ -1,8 +1,12 @@
 /// The box in the middle of the screen where you log in: a few words, fields to type in, and a button to power off. It has no
 /// title or buttons of a window, and can't be moved or closed.
 ///
-/// The program login says what's in it, as lines of text, and hears each key. Only that program can, and only while nobody is
-/// logged in. The form takes the place of the terminal's text, so anything that's printed there brings an ordinary window back.
+/// The same box asks for the supervisor's password when a program wants to change rights: see kernel/programs/change_rights.blood.
+///
+/// The program login says what's in it, as lines of text, and hears each key. Only that program can, and only for these two things. While
+/// the box is there, other windows get no clicks or keys.
+///
+/// The form takes the place of the terminal's text, so anything that's printed there brings an ordinary window back.
 /// That's how you get to read why login doesn't work.
 ///
 /// Each line starts with what it is:
@@ -13,6 +17,8 @@
 ///     nName          the name of a field. With N, it's the one that gets what's typed
 ///     =atom          what's in that field
 ///     *8             the same for a secret one: only how many letters there are
+///     &Cancel        what the button says, if it isn't Power Off
+///     +Yes           another button, to the left of that one
 ///
 /// The console's lock covers this, like the rest of the desktop.
 namespace ironworks
@@ -30,6 +36,7 @@ const DOT_STEP: u64 = 13
 // What a click sends to login, as keys that no keyboard has.
 const KEY_FIRST_FIELD: u64 = 0x80
 const KEY_POWER_OFF: u64 = 0xff
+const KEY_OTHER_BUTTON: u64 = 0xfe
 
 /// A line of the form, and where it goes, from the top of the box.
 struct FormLine { kind: u64, from: u64, size: u64, top: u64 }
@@ -39,7 +46,7 @@ fn form_letter(t: u64, i: u64) -> u64 needs { Cpu } { Cpu.load8(t + T_TEXT + i) 
 fn has_form(t: u64) -> bool needs { Cpu } { Cpu.load64(t + T_FORM) != 0 }
 
 fn height_of_line(kind: u64) -> u64 {
-    if kind == 35 { 46 } else if kind == 61 || kind == 42 { FIELD_HEIGHT + 12 } else if kind == 33 { 28 } else { 23 } // # = * !
+    if kind == 35 { 46 } else if kind == 61 || kind == 42 { FIELD_HEIGHT + 12 } else if kind == 33 { 28 } else if kind == 38 || kind == 43 { 0 } else { 23 } // # = * ! & +
 }
 
 /// Works out where everything is. For drawing and for clicks, so that they always agree.
@@ -62,17 +69,21 @@ fn place_form(t: u64) -> FormPlace needs { Cpu, Place } {
     FormPlace { lines: move lines, x: less(machine(SCREEN_WIDTH), FORM_WIDTH) / 2, y: larger(less(machine(SCREEN_HEIGHT), height) * 2 / 5, PANEL_HEIGHT), height: height }
 }
 
-fn is_on_power(place: FormPlace, x: u64, y: u64) -> bool {
-    is_inside(x, y, place.x + FORM_WIDTH - FORM_EDGE - POWER_WIDTH, place.y + place.height - FORM_EDGE - POWER_HEIGHT, POWER_WIDTH, POWER_HEIGHT)
+/// `which` is 0 for the usual button, and 1 for the one to its left.
+fn button_left(place: FormPlace, which: u64) -> u64 { place.x + FORM_WIDTH - FORM_EDGE - POWER_WIDTH - which * (POWER_WIDTH + 10) }
+
+fn is_on_button(place: FormPlace, which: u64, x: u64, y: u64) -> bool {
+    is_inside(x, y, button_left(place, which), place.y + place.height - FORM_EDGE - POWER_HEIGHT, POWER_WIDTH, POWER_HEIGHT)
 }
 
 /// The key that a click on the form stands for, or 0.
 fn form_key_at(t: u64, x: u64, y: u64) -> u64 needs { Cpu, Place } {
     if Cpu.load64(t + T_FORM) == FORM_NOT_READY { return 0 }
     let place = place_form(t)
-    if is_on_power(place, x, y) { return KEY_POWER_OFF }
+    if is_on_button(place, 0, x, y) { return KEY_POWER_OFF }
     let field: u64 = 0
     for line in place.lines {
+        if line.kind == 43 && is_on_button(place, 1, x, y) { return KEY_OTHER_BUTTON }
         if line.kind != 61 && line.kind != 42 { continue }
         if is_inside(x, y, place.x + FORM_EDGE, place.y + line.top, FORM_WIDTH - 2 * FORM_EDGE, FIELD_HEIGHT) { return KEY_FIRST_FIELD + field }
         field += 1
@@ -89,8 +100,16 @@ fn add_form(mut pieces: Vec<Piece>, desktop: u64, t: u64, look: Look) needs { Cp
     add_sheet(mut pieces, place.x, place.y, FORM_WIDTH, place.height, look.paper, look.line)
 
     let is_chosen = false // whether the field that comes next is the one you're typing in
+    let button = bytes_of("Power Off")
+    let other: Vec<u8> = []
     for line in place.lines {
         let y = place.y + line.top
+        if line.kind == 38 || line.kind == 43 { // & +
+            let words: Vec<u8> = []
+            for i: u64 in 0..line.size { words.push(form_letter(t, line.from + i).to_u8()) }
+            if line.kind == 38 { button = words } else { other = words }
+            continue
+        }
         if line.kind == 35 { // the name, in the middle and bigger
             let size: u64 = 4
             let x = place.x + less(FORM_WIDTH, line.size * TEXT_WIDTHS[size]) / 2
@@ -106,14 +125,19 @@ fn add_form(mut pieces: Vec<Piece>, desktop: u64, t: u64, look: Look) needs { Cp
         }
     }
 
-    let is_pointed_at = is_on_power(place, Cpu.load64(desktop + POINTER_X), Cpu.load64(desktop + POINTER_Y)) && Cpu.load64(desktop + POINTER_SHOWN) == 1
-    let x = place.x + FORM_WIDTH - FORM_EDGE - POWER_WIDTH
+    add_form_button(mut pieces, desktop, place, 0, button, look)
+    if other.len() > 0 { add_form_button(mut pieces, desktop, place, 1, other, look) }
+}
+
+fn add_form_button(mut pieces: Vec<Piece>, desktop: u64, place: FormPlace, which: u64, words: Vec<u8>, look: Look) needs { Cpu, Place } {
+    let is_pointed_at = is_on_button(place, which, Cpu.load64(desktop + POINTER_X), Cpu.load64(desktop + POINTER_Y)) && Cpu.load64(desktop + POINTER_SHOWN) == 1
+    let x = button_left(place, which)
     let y = place.y + place.height - FORM_EDGE - POWER_HEIGHT
     add_sheet(mut pieces, x, y, POWER_WIDTH, POWER_HEIGHT, if is_pointed_at { look.ink } else { look.paper }, look.line)
-    let words = "Power Off"
     let across: u64 = 0
-    for i: u64 in 0..words.len() { across += label_width(MENUS, words.byte(i).to_u64()) }
-    let _ = add_label(mut pieces, MENUS, x + less(POWER_WIDTH, across) / 2, y + (POWER_HEIGHT - LABEL_HEIGHT) / 2, words, words.len(), if is_pointed_at { look.paper } else { look.ink })
+    for b in words { across += label_width(MENUS, b.to_u64()) }
+    let at = x + less(POWER_WIDTH, across) / 2
+    for b in words { at = add_label_letter(mut pieces, MENUS, at, y + (POWER_HEIGHT - LABEL_HEIGHT) / 2, b.to_u64(), if is_pointed_at { look.paper } else { look.ink }) }
 }
 
 fn add_form_letter(mut pieces: Vec<Piece>, letter: u64, size: u64, x: u64, y: u64, colour: u64) {
@@ -137,10 +161,10 @@ fn add_form_dots(mut pieces: Vec<Piece>, t: u64, line: FormLine, x: u64, y: u64,
     x + count * DOT_STEP
 }
 
-/// Shows what login wants to ask. Only for a login that the kernel started, in a window, while nobody is at the screen.
+/// Shows what login wants to ask. Only for a login that the kernel started, in a window, to let somebody in or to ask about a change.
 fn show_form_for_program(program: u64, address: u64, size: u64) -> Answer needs { Cpu, Place } {
     let number = this_terminal()
-    if !may_log_in(program) || number == 0 || Cpu.load64(program + P_STARTED_BY) != 0 || person_at_screen().len() > 0 { return refuse(ANSWER_NOT_ALLOWED) }
+    if !may_log_in(program) || number == 0 || Cpu.load64(program + P_STARTED_BY) != 0 || person_at_screen().len() > 0 && !is_change_window(number) { return refuse(ANSWER_NOT_ALLOWED) }
     if size < 2 || size > LARGEST_FORM { return refuse(ANSWER_TOO_BIG) }
     let memory = take_memory(size)
     if memory.size == 0 { return refuse(ANSWER_FAILED) }

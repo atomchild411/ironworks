@@ -4,6 +4,7 @@
 ///     login                  asks for a name and a password, when nobody is at the screen. The first time, it asks for new passwords
 ///     login password [NAME]  changes your own password. At the kernel's prompt, anyone's, without the old one
 ///     login kernel           asks for the supervisor's password, and opens the kernel's prompt in this window
+///     login change ...       only the kernel can start this. Asks whether some rights may change: kernel/programs/change_rights.blood
 ///
 /// What's kept about a password is `scrypt 15 8 1 SALT HASH`, or `none` if it's empty. scrypt is made to be slow and to
 /// use much memory, here 32 MiB, so that guessing many passwords is expensive. It comes from AWS-LC.
@@ -19,13 +20,16 @@ const SCRYPT_KIND: str = "scrypt 15 8 1 "
 const SALT_SIZE: u64 = 16
 const HASH_SIZE: u64 = 32
 const LONGEST_PASSWORD: u64 = 200
+const LONGEST_NOTE: u64 = 38 // letters in a line of the box
 const SUPERVISOR: str = "supervisor"
 const FOR_SCREEN: u64 = 1 // for CALL_LOG_IN
 const FOR_KERNEL_PROMPT: u64 = 2
+const FOR_CHANGE: u64 = 3
 
 // What next_key gives back, besides letters. The kernel sends the first two for clicks.
 const FIRST_FIELD: u64 = 0x80
-const POWER_OFF: u64 = 0xff
+const POWER_OFF: u64 = 0xff // or Cancel, or No
+const YES_BUTTON: u64 = 0xfe
 const WINDOW_CLOSED: u64 = 256
 const NO_KEY_YET: u64 = 258
 
@@ -40,6 +44,8 @@ pub fn login_program(_terminal: u64, _folder: u64, words: u64, size: u64) {
         let good = false
         if given.len() == 0 {
             if me.facts & NOBODY_IS_HERE == 0 { print(THE_TERMINAL, "Someone has logged in already. Type logout first, or password to change yours.\n") } else { good = let_someone_in() }
+        } else if same_bytes(given[0], bytes_of("change")) && given.len() > 2 {
+            good = ask_about_change(given)
         } else if same_bytes(given[0], bytes_of("kernel")) && given.len() == 1 {
             good = open_kernel_prompt()
         } else if same_bytes(given[0], bytes_of("password")) && given.len() <= 2 {
@@ -52,12 +58,13 @@ pub fn login_program(_terminal: u64, _folder: u64, words: u64, size: u64) {
 pub fn main() {}
 
 /// What the box on the screen has in it. The kernel draws it: see kernel/windows/form.blood.
-struct Form { note: Vec<str>, labels: Vec<str>, typed: Vec<Vec<u8>>, secret: Vec<bool>, at: u64, wrong: str }
+/// For a change, `buttons` has what the buttons say, and the one on the right ends it.
+struct Form { title: str, buttons: Vec<str>, note: Vec<str>, labels: Vec<str>, typed: Vec<Vec<u8>>, secret: Vec<bool>, at: u64, wrong: str }
 
 fn let_someone_in() -> bool needs { System, Scrambler } {
     let first = kept_password(bytes_of(SUPERVISOR))
     if first.problem == NOT_FOUND { return choose_first_passwords() }
-    let form = Form { note: [], labels: ["Name", "Password"], typed: [[], []], secret: [false, true], at: 0, wrong: "" }
+    let form = Form { title: "Ironworks", buttons: [], note: [], labels: ["Name", "Password"], typed: [[], []], secret: [false, true], at: 0, wrong: "" }
     while fill_in(mut form) {
         let name = form.typed[0].clone()
         form.wrong = ""
@@ -65,6 +72,45 @@ fn let_someone_in() -> bool needs { System, Scrambler } {
         let problem = check_password(name, form.typed[1].clone())
         forget(mut form, 1)
         if problem.len() == 0 { return tell_kernel(name, FOR_SCREEN) }
+        form.wrong = problem
+    }
+    false
+}
+
+/// The kernel's words for the change come after whether it takes a password.
+fn ask_about_change(given: Vec<Vec<u8>>) -> bool needs { System, Scrambler } {
+    let needs_password = !same_bytes(given[1], bytes_of("agree"))
+    let form = Form { title: "Change rights", buttons: if needs_password { ["Cancel"] } else { ["No", "Yes"] }, note: [], labels: [], typed: [], secret: [], at: 0, wrong: "" }
+    let line = ""
+    for i: u64 in 2..given.len() {
+        // Names can be longer than a line.
+        let word: Vec<u8> = []
+        for j: u64 in 0..given[i].len() {
+            word.push(given[i][j])
+            if word.len() < LONGEST_NOTE && j + 1 < given[i].len() { continue }
+            if line.len() > 0 && line.len() + 1 + word.len() > LONGEST_NOTE { form.note.push(line.clone()); line = "" }
+            line = if line.len() == 0 { text_from(word) } else { "$line ${text_from(word)}" }
+            word = []
+        }
+    }
+    form.note.push(line)
+    if !needs_password {
+        if !show_form(form) { return false }
+        while true {
+            let key = next_key(FOREVER)
+            if key == YES_BUTTON || key == 121 || key == 89 { return tell_kernel(bytes_of(SUPERVISOR), FOR_CHANGE) }
+            if key == POWER_OFF || key == WINDOW_CLOSED || key == 27 || key == 110 || key == 78 { return false }
+        }
+    }
+    form.labels = ["The supervisor's password"]
+    form.typed = [[]]
+    form.secret = [true]
+    while fill_in(mut form) {
+        form.wrong = ""
+        if !show_form(form) { return false }
+        let problem = check_password(bytes_of(SUPERVISOR), form.typed[0].clone())
+        forget(mut form, 0)
+        if problem.len() == 0 { return tell_kernel(bytes_of(SUPERVISOR), FOR_CHANGE) }
         form.wrong = problem
     }
     false
@@ -84,7 +130,7 @@ fn choose_first_passwords() -> bool needs { System, Scrambler } {
 
 /// Returns what to keep, or nothing if it didn't work.
 fn choose_password(note: Vec<str>, may_be_empty: bool) -> Vec<u8> needs { System, Scrambler } {
-    let form = Form { note: note.clone(), labels: ["Password", "The same again"], typed: [[], []], secret: [true, true], at: 0, wrong: "" }
+    let form = Form { title: "Ironworks", buttons: [], note: note.clone(), labels: ["Password", "The same again"], typed: [[], []], secret: [true, true], at: 0, wrong: "" }
     while fill_in(mut form) {
         let chosen = form.typed[0].clone()
         let is_same = same_bytes(chosen, form.typed[1].clone())
@@ -110,12 +156,13 @@ fn fill_in(mut form: Form) -> bool needs { System } {
         if !show_form(form) { return false }
         let key = next_key(FOREVER)
         if key == WINDOW_CLOSED { return false }
+        if key == POWER_OFF && form.buttons.len() > 0 { return false }
         if key == POWER_OFF { let _ = System.call(CALL_SWITCH_OFF, THE_TERMINAL, 0, 0, 0) }
         else if key >= FIRST_FIELD && key <= FIRST_FIELD + last { form.at = key - FIRST_FIELD }
         else if key == 13 || key == 10 { if form.at == last { return true }; form.at += 1 }
         else if key == 9 { form.at = if form.at == last { 0 } else { form.at + 1 } }
         else if key == 27 { // an arrow is Escape, [ and a letter, all at once
-            if next_key(20000000) != 91 { continue }
+            if next_key(20000000) != 91 { if form.buttons.len() > 0 { return false }; continue }
             let arrow = next_key(20000000)
             if arrow == 65 && form.at > 0 { form.at -= 1 }
             if arrow == 66 && form.at < last { form.at += 1 }
@@ -134,13 +181,15 @@ fn next_key(nanoseconds: u64) -> u64 needs { System } {
 }
 
 fn show_form(form: Form) -> bool needs { System } {
-    let text = bytes_of("#Ironworks\n")
+    let text: Vec<u8> = []
+    add_line(mut text, "#", bytes_of(form.title.clone()))
+    for i: u64 in 0..form.buttons.len() { add_line(mut text, if i == 0 { "&" } else { "+" }, bytes_of(form.buttons[i].clone())) }
     for line in form.note { add_line(mut text, "-", bytes_of(line)) }
     for i: u64 in 0..form.labels.len() {
         add_line(mut text, if i == form.at { "N" } else { "n" }, bytes_of(form.labels[i].clone()))
         if form.secret[i] { add_line(mut text, "*", bytes_of("${form.typed[i].len()}")) } else { add_line(mut text, "=", form.typed[i].clone()) }
     }
-    add_line(mut text, "!", bytes_of(form.wrong.clone()))
+    if form.labels.len() > 0 { add_line(mut text, "!", bytes_of(form.wrong.clone())) }
     let memory = memory_with(text)
     let problem = System.call(CALL_SHOW_FORM, memory, text.len(), 0, 0)
     release(memory)

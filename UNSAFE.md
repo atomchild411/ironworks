@@ -77,6 +77,7 @@ as before.
 | `kernel/programs/connections.blood` | The program's and the network's records. Its own are checked |
 | `kernel/programs/login.blood` | The records of programs, terminals and the network card, and its own lock. Names and passwords from programs go through checked memory |
 | `kernel/programs/overview.blood` | The records of other programs, while it has the turn that keeps them there. Their handles are checked |
+| `kernel/programs/change_rights.blood` | Reads a program's record and marks the terminal that asks, both by address, as `login.blood` does. What the program sent is copied and checked first |
 | `kernel/programs/people.blood` | The records of programs and terminals, for who they belong to. What's copied between them is checked memory |
 | `kernel/programs/grants.blood` | The program's record, to note what it wanted |
 | `kernel/programs/handles.blood` | The program's record. The handles themselves are checked |

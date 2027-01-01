@@ -79,6 +79,7 @@ the commands, `demo` for a tour, and `off` or Ctrl-C to quit. Backspace works, C
 | `grants.blood` | What each program is granted, by the list in it and by `/rights.txt` |
 | `people.blood` | Who a window and its programs belong to, and what that person may use. The `as` command |
 | `overview.blood` | Who may do what, and what's running, for `admin` to show |
+| `change_rights.blood` | Lets `admin` ask for a change, which you have to agree to |
 | `login.blood` | The kernel's half of logging in: who is at the screen, the passwords, and what each window runs |
 | `handles.blood` | What each program may use |
 | `full_screen.blood` | For programs that use the whole terminal, such as `vi`: single keys, its size, and time to save |
@@ -426,7 +427,7 @@ Anything more has to be granted. Ironworks grants its own programs what they nee
 | `off` | Switching the machine off | `off`, `sh` |
 | `login` | Checking passwords, and letting people in | `login`. Don't grant it to anything else |
 | `names:read` | The other way round: the files you name are only to read | `cat`, `grep`, `head`, `ls`, `sort`, `tail`, `tree`, `wc` |
-| `rights` | Seeing who may do what, and what's running | `admin` |
+| `rights` | Seeing who may do what, and what's running, and asking to change it | `admin` |
 
 If a program wants something it isn't granted, it's refused, and Ironworks tells you what to type to grant it. The `rights` command shows
 all this, and changes it:
@@ -440,7 +441,11 @@ all this, and changes it:
 
 **To see it all in a window, type `admin`.** On the left is a tree with people, running programs, devices, files and programs. Click
 something, or use the arrow keys, and its rights are on the right, with where each comes from. For a running program, that's what it can use at that moment.
-You see your own programs there, and the supervisor sees everyone's. It keeps itself up to date, and Esc closes it. It can't change anything: for that, use `rights`.
+You see your own programs there, and the supervisor sees everyone's. It keeps itself up to date, and Esc closes it.
+
+**To change a right there, click its box**, or press Tab and then Enter. Ironworks asks first: yes or no if you're logged in as the supervisor, and the
+supervisor's password if you're anyone else. Y and N work too, and Esc is no. What has a dot and no box can't be changed there: it comes from somewhere above, or it's one of
+the supervisor's, or it's one that only the kernel's prompt may change, such as `shell`. Adding people or folders takes the command `rights` too.
 
 Like when you run a program, a name alone is in `/bin`, and `./game` is in the folder you're in. A program that's running keeps what it
 has until it ends. What you change is in `/rights.txt`, which you can also edit:

@@ -1,7 +1,7 @@
 /// The `rights` command: shows what programs are granted and why, what people may do, and changes it. What it changes is in /rights.txt. The
 /// rules are in kernel/programs/grants.blood.
 ///
-/// Only the kernel's own prompt has this command, so programs can't use it. A program that's running keeps what it
+/// Only the kernel's own prompt has this command, so programs can't use it. They can only ask: see kernel/programs/change_rights.blood. A program that's running keeps what it
 /// has: a change counts from the next time it starts.
 namespace ironworks
 
@@ -124,10 +124,21 @@ fn show_rights(path: Vec<u8>) -> u64 needs { Cpu, Place } {
     grants
 }
 
-/// Writes the file again with one line for this place. Everything else in it stays, remarks too.
-fn change_rights(path: Vec<u8>, grants: u64, gives: bool) needs { Cpu, Place } {
+/// Writes the file again with one line for this place. Everything else in it stays, remarks too. Returns what's wrong, or nothing.
+fn write_rights(path: Vec<u8>, grants: u64, gives: bool) -> str needs { Cpu, Place } {
+    take_rights_turn()
+    let problem = write_rights_in_turn(path, grants, gives)
+    end_rights_turn()
+    problem
+}
+
+// So that two changes at the same time can't undo each other.
+fn take_rights_turn() needs { Cpu, Place } { if login_record().size > 0 { take_turn(login_record().start + RIGHTS_TURN) } }
+fn end_rights_turn() needs { Cpu, Place } { if login_record().size > 0 { end_turn(login_record().start + RIGHTS_TURN) } }
+
+fn write_rights_in_turn(path: Vec<u8>, grants: u64, gives: bool) -> str needs { Cpu, Place } {
     let file = read_rights_file()
-    if file.problem.len() > 0 { print("/rights.txt can't be read, so it can't be changed either. "); print(file.problem); return }
+    if file.problem.len() > 0 { return "/rights.txt can't be read, so it can't be changed either. ${file.problem}" }
     let texts = lines_of(file.data)
     let ours: u64 = 0
     for text in GRANTED { let line = grants_on_line(bytes_of(text), path); if line != NO_LINE { ours = line } }
@@ -140,7 +151,7 @@ fn change_rights(path: Vec<u8>, grants: u64, gives: bool) needs { Cpu, Place } {
         now = now | line
         has_line = true
     }
-    if path.len() > 0 && look_at_file(path).problem.len() > 0 && !(has_line && !gives) { show_name("There's nothing at ", path, ", so nothing changed.\n"); return }
+    if path.len() > 0 && look_at_file(path).problem.len() > 0 && !(has_line && !gives) { return "There's nothing with that name, so nothing changed.\n" }
 
     // Changing a folder includes reading it.
     let change = if !gives && grants & GRANT_READ_FOLDER != 0 { grants | GRANT_FOLDER } else if !gives && grants & GRANT_FOLDER != 0 { grants | GRANT_READ_FOLDER } else { grants }
@@ -155,11 +166,17 @@ fn change_rights(path: Vec<u8>, grants: u64, gives: bool) needs { Cpu, Place } {
             else if !is_written { push_rights_line(mut data, path, new); is_written = true }
         }
         if !is_written { push_rights_line(mut data, path, new) }
-        if data.len() > LONGEST_RIGHTS { print("/rights.txt would get too big.\n"); return }
+        if data.len() > LONGEST_RIGHTS { return "/rights.txt would get too big.\n" }
         let problem = save_file(bytes_of(RIGHTS_FILE), data)
-        if problem.len() > 0 { print(problem); return }
+        if problem.len() > 0 { return problem }
         write_held_files() // so that it's on the disk before we say so
     }
+    ""
+}
+
+fn change_rights(path: Vec<u8>, grants: u64, gives: bool) needs { Cpu, Place } {
+    let problem = write_rights(path, grants, gives)
+    if problem.len() > 0 { print(problem); return }
     let still = show_rights(path) & grants
     if !gives && still != 0 {
         let saved = begin_print()
@@ -223,7 +240,7 @@ fn show_person(path: Vec<u8>) needs { Cpu, Place } {
     end_print(saved)
 }
 
-/// Writes the file again with a new line for this person. `words` is what was typed, and what to change starts at the third.
+/// Changes what a person may use. `words` is what was typed, and what to change starts at the third.
 fn change_person(path: Vec<u8>, words: Vec<Vec<u8>>, gives: bool) needs { Cpu, Place } {
     let name = last_name(path)
     if name.len() > LONGEST_PERSON || path.len() > person_place(name).len() { print("That name is too long, or has a / in it.\n"); return }
@@ -232,8 +249,25 @@ fn change_person(path: Vec<u8>, words: Vec<Vec<u8>>, gives: bool) needs { Cpu, P
         let is_folder_to_take = !gives && words[i][0] == 47
         if !is_folder_to_take && !add_to_person(mut none, words[i]) { show_name("There's nothing to allow called ", words[i].clone(), PERSON_WORDS); print(PEOPLE_USE); return }
     }
+    let change: Vec<Vec<u8>> = []
+    for i: u64 in 2..words.len() { change.push(words[i].clone()) }
+    let problem = write_person_rights(path, change, gives)
+    if problem.len() > 0 { print(problem); return }
+    show_person(path)
+    print("This counts for programs that start from now on.\n")
+}
+
+/// Returns what's wrong, or nothing. The words have to make sense.
+fn write_person_rights(path: Vec<u8>, words: Vec<Vec<u8>>, gives: bool) -> str needs { Cpu, Place } {
+    take_rights_turn()
+    let problem = write_person_in_turn(path, words, gives)
+    end_rights_turn()
+    problem
+}
+
+fn write_person_in_turn(path: Vec<u8>, words: Vec<Vec<u8>>, gives: bool) -> str needs { Cpu, Place } {
     let file = read_rights_file()
-    if file.problem.len() > 0 { print("/rights.txt can't be read, so it can't be changed either. "); print(file.problem); return }
+    if file.problem.len() > 0 { return "/rights.txt can't be read, so it can't be changed either. ${file.problem}" }
     let texts = lines_of(file.data)
     let now: Vec<Vec<u8>> = []
     let has_line = false
@@ -244,22 +278,21 @@ fn change_person(path: Vec<u8>, words: Vec<Vec<u8>>, gives: bool) needs { Cpu, P
     let new: Vec<Vec<u8>> = []
     for word in now {
         let goes = false
-        for i: u64 in 2..words.len() { if is_same_right(word, words[i]) { goes = true } }
+        for i: u64 in 0..words.len() { if is_same_right(word, words[i]) { goes = true } }
         if !goes { new.push(word.clone()) }
     }
-    if gives { for i: u64 in 2..words.len() { new.push(words[i].clone()) } }
+    if gives { for i: u64 in 0..words.len() { new.push(words[i].clone()) } }
 
     let data: Vec<u8> = []
     for text in texts { if !is_line_about(text, path) { for b in text { data.push(b) }; data.push(10) } }
     for b in path { data.push(b) }
     for word in new { data.push(32); for b in word { data.push(b) } }
     data.push(10)
-    if data.len() > LONGEST_RIGHTS { print("/rights.txt would get too big.\n"); return }
+    if data.len() > LONGEST_RIGHTS { return "/rights.txt would get too big.\n" }
     let problem = save_file(bytes_of(RIGHTS_FILE), data)
-    if problem.len() > 0 { print(problem); return }
+    if problem.len() > 0 { return problem }
     write_held_files() // so that it's on the disk before we say so
-    show_person(path)
-    print("This counts for programs that start from now on.\n")
+    ""
 }
 
 fn is_line_about(text: Vec<u8>, path: Vec<u8>) -> bool {

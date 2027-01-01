@@ -205,11 +205,11 @@ fn describe_desktop(desktop: u64, program: u64) -> Frame needs { Cpu, Place } {
     let look = look_of(Cpu.load64(desktop + MODE))
     let frame = Frame { pieces: [], split: 0, x: 0, y: 0, width: 0, height: 0, good: true }
     let count = Cpu.load64(desktop + WINDOW_COUNT)
-    let is_login = false
+    let is_login = login_state() == LOGIN_ON && person_at_screen_is_nobody()
     for place: u64 in 0..count {
         let number = window_at_place(desktop, place)
         let t = terminal_in(desktop, number)
-        if has_form(t) { add_form(mut frame.pieces, desktop, t, look); is_login = true; continue }
+        if has_form(t) { add_form(mut frame.pieces, desktop, t, look); continue }
         add_window(mut frame.pieces, t, number, place + 1 == count, look)
         if number == program {
             frame.split = frame.pieces.len()

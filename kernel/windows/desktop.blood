@@ -139,17 +139,22 @@ fn place_window(t: u64) needs { Cpu, Place } {
 }
 
 /// Opens a window with a new terminal, unless somebody has to log in first.
-fn open_window() needs { Cpu, Place } { if !has_to_log_in() { open_new_window() } }
+fn open_window() needs { Cpu, Place } { if !has_to_log_in() && !is_form_in_front() { let _ = open_new_window() } }
 
-fn open_new_window() needs { Cpu, Place } {
+/// Then nothing else gets clicks and keys, until it's answered.
+fn is_form_in_front() -> bool needs { Cpu, Place } { let front = front_window(); front != NO_WINDOW && has_form(terminal_at(front)) }
+
+/// Returns its number, or NO_WINDOW.
+fn open_new_window() -> u64 needs { Cpu, Place } {
     for number: u64 in 1..MOST_TERMINALS {
         let t = terminal_at(number)
         if Cpu.load64(t + T_STATE) != T_FREE { continue }
         place_window(t)
         start_terminal(t)
         bring_to_front(number)
-        return
+        return number
     }
+    NO_WINDOW
 }
 
 /// Makes a terminal empty, and ready for a prompt.
@@ -288,6 +293,7 @@ fn press(x: u64, y: u64) -> u64 needs { Cpu, Place } {
         if has_form(t) {
             let key = form_key_at(t, x, y)
             if key != 0 { bring_to_front(number); return key }
+            if is_form_in_front() { return 0 }
             continue
         }
         let left = Cpu.load64(t + T_X)
@@ -414,7 +420,7 @@ fn change_windows(what: u64) needs { Cpu, Place } {
     let saved = begin_print()
     let front = front_window()
     Cpu.store64(desktop + DRAGGING, DRAG_NOTHING)
-    if what == OPEN { open_window() } else if front != NO_WINDOW && (what == NEXT || !has_form(terminal_at(front))) {
+    if what == OPEN { open_window() } else if front != NO_WINDOW && !is_form_in_front() {
         if what == CLOSE { close_window(front) } else if what == NEXT { bring_to_front(window_at_place(desktop, 0)) } else { change_text_size(terminal_at(front), what) }
     }
     end_print(saved)

@@ -13,10 +13,22 @@ const ROW_NO: u64 = 4 // with an empty one
 const ROW_PLAIN: u64 = 5
 const ROW_GAP: u64 = 6
 
-/// Up to three texts, in columns.
-struct Row { kind: u64, a: str, b: str, c: str }
+/// Up to three texts, in columns. `change` is what a click on it takes away or gives: a path, a space and a right. Nothing if
+/// it can't be changed here.
+struct Row { kind: u64, a: str, b: str, c: str, change: str }
 
-fn row(kind: u64, a: str, b: str, c: str) -> Row { Row { kind: kind, a: a.clone(), b: b.clone(), c: c.clone() } }
+fn row(kind: u64, a: str, b: str, c: str) -> Row { change_row(kind, a, b, c, "") }
+fn change_row(kind: u64, a: str, b: str, c: str, change: str) -> Row { Row { kind: kind, a: a.clone(), b: b.clone(), c: c.clone(), change: change.clone() } }
+
+/// What to change for taking this right away from the one whose place is `own`. Nothing if it comes from above, or is one that only
+/// the kernel's prompt may change.
+fn taking(right: Right, own: str) -> str {
+    let is_folder = folder_right(right.word).0.len() > 0
+    if right.from != own || own == "/people" || own == "/people/supervisor" || !is_folder && !can_change(right.word) { "" } else { "$own ${right.word}" }
+}
+fn can_change(word: str) -> bool { for i: u64 in 0..CHANGEABLE { if PROGRAM_RIGHTS[i] == word { return true } }; false }
+const CHANGEABLE: u64 = 6 // how many of PROGRAM_RIGHTS, from the start
+const PERSON_CHOICES: [str; 4] = ["network", "window", "token", "off"]
 
 // The words for rights, and how to say them.
 const PROGRAM_RIGHTS: [str; 10] = ["network", "window", "folder", "folder:read", "token", "off", "names:read", "shell", "rights", "login"]
@@ -103,9 +115,14 @@ fn person_page(s: Subject) -> Vec<Row> {
     let own = if s.name.len() == 0 { "/people" } else { "/people/${s.name}" }
     let has_all = has_right(s, "everything")
     for right in s.rights {
+        if is_in_list(["network", "window", "token", "off"], right.word) { continue } // these have a fixed order, below
         let parts = folder_right(right.word)
         let text = if right.word == "everything" { "Everything" } else if right.word == "filter" { continue } else if parts.0.len() > 0 { "${parts.0}${if parts.1 == "folder" { ", to change" } else { ", to read" }}" } else if right.word == "window" { "Drawing in windows" } else { text_for_right(right.word) }
-        rows.push(row(ROW_YES, text, "", source_text(right, own)))
+        rows.push(change_row(ROW_YES, text, "", source_text(right, own), taking(right, own)))
+    }
+    for word in PERSON_CHOICES {
+        for right in s.rights { if right.word == word { rows.push(change_row(ROW_YES, text_for_right(word), "", source_text(right, own), taking(right, own))) } }
+        if !has_all && own != "/people" && !has_right(s, word) { rows.push(change_row(ROW_NO, text_for_right(word), "", "", "$own $word")) }
     }
     if !has_all { rows.push(row(ROW_YES, "/bin, to read", "", "Everyone may do that")) }
     add_filter(mut rows, s)
@@ -124,8 +141,11 @@ fn program_page(facts: RightsFacts, s: Subject) -> Vec<Row> {
         row(ROW_NOTE, if s.kind == "folder" { "Folder, ${s.name}. This counts for every program below it." } else if s.kind == "missing" { "${s.name}. There's nothing with that name now." } else { "Program, ${s.name}" }, "", ""),
         row(ROW_HEADING, "May use", "", "Where that comes from"),
     ]
-    for word in PROGRAM_RIGHTS { for right in s.rights { if right.word == word { rows.push(row(ROW_YES, text_for_right(word), "", source_text(right, s.name))) } } }
-    for i: u64 in 0..6 { if !has_right(s, PROGRAM_RIGHTS[i]) && !is_included(s, PROGRAM_RIGHTS[i]) { rows.push(row(ROW_NO, PROGRAM_RIGHTS_TEXT[i], "", "")) } }
+    for i: u64 in 0..PROGRAM_RIGHTS.len() {
+        let word = PROGRAM_RIGHTS[i].clone()
+        for right in s.rights { if right.word == word { rows.push(change_row(ROW_YES, text_for_right(word), "", source_text(right, s.name), taking(right, s.name))) } }
+        if i < CHANGEABLE && !has_right(s, PROGRAM_RIGHTS[i]) && !is_included(s, PROGRAM_RIGHTS[i]) { rows.push(change_row(ROW_NO, PROGRAM_RIGHTS_TEXT[i], "", "", if s.kind == "missing" { "" } else { "${s.name} ${PROGRAM_RIGHTS[i]}" })) }
+    }
     add_filter(mut rows, s)
     for person in facts.subjects {
         if person.kind != "person" || person.name.len() == 0 { continue }
@@ -164,13 +184,13 @@ fn device_page(facts: RightsFacts, word: str, name: str) -> Vec<Row> {
     for s in facts.subjects {
         if s.kind != "person" { continue }
         for right in s.rights { if right.word == word || right.word == "everything" {
-            rows.push(row(ROW_YES, if s.name.len() == 0 { "everyone" } else { s.name.clone() }, "person", if right.word == "everything" { "May do everything" } else { source_text(right, "/people/${s.name}") }))
+            rows.push(change_row(ROW_YES, if s.name.len() == 0 { "everyone" } else { s.name.clone() }, "person", if right.word == "everything" { "May do everything" } else { source_text(right, "/people/${s.name}") }, taking(right, "/people/${s.name}")))
             break
         } }
     }
     for s in facts.subjects {
         if s.kind == "person" { continue }
-        for right in s.rights { if right.word == word { rows.push(row(ROW_YES, if s.kind == "folder" || s.name != "/bin/${short_name(s.name)}" { s.name.clone() } else { short_name(s.name) }, if s.kind == "folder" { "folder" } else { "program" }, source_text(right, s.name))); break } }
+        for right in s.rights { if right.word == word { rows.push(change_row(ROW_YES, if s.kind == "folder" || s.name != "/bin/${short_name(s.name)}" { s.name.clone() } else { short_name(s.name) }, if s.kind == "folder" { "folder" } else { "program" }, source_text(right, s.name), taking(right, s.name))); break } }
     }
     rows.push(row(ROW_GAP, "", "", ""))
     rows.push(row(ROW_NOTE, "It takes both: a program that may use it, started by a person who may.", "", ""))
@@ -192,7 +212,7 @@ fn place_page(facts: RightsFacts, place: str) -> Vec<Row> {
             let parts = folder_right(right.word)
             if parts.0 == place || parts.0 == "/" || parts.0.len() > 0 && place.starts_with("${parts.0}/") {
                 let from = if parts.0 == place { source_text(right, "/people/${s.name}") } else { "From ${parts.0}, which this is in" }
-                rows.push(row(ROW_YES, name, if parts.1 == "folder" && place != "/bin" { "to change" } else { "to read" }, from))
+                rows.push(change_row(ROW_YES, name, if parts.1 == "folder" && place != "/bin" { "to change" } else { "to read" }, from, if parts.0 == place { taking(right, "/people/${s.name}") } else { "" }))
             }
         }
     }

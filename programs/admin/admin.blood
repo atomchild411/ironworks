@@ -1,6 +1,8 @@
-/// Shows who may do what, and what running programs can use: admin. It only looks, and can't change anything.
+/// Shows who may do what, and what running programs can use, and changes it: admin.
 ///
 /// The arrow keys, those of vi, or a click select something. Right and left open and close a part of the tree. Esc or q ends it.
+/// Tab goes to the page on the right and back. There, a click, Enter or the space bar ticks a box. This program can only ask for that:
+/// the kernel asks you, in a box of its own, and then changes it. See kernel/programs/change_rights.blood.
 ///
 /// It asks the kernel again every second for what's running, and every few seconds for the rights. It draws its own
 /// pixels, with the letters that the desktop uses.
@@ -14,13 +16,16 @@ const SECOND: u64 = 1000000000
 /// The window, its colours, and the letters: where they are in memory.
 struct Sheet { pixels: u64, width: u64, height: u64, paper: u64, ink: u64, dim: u64, line: u64, accent: u64, on_accent: u64, letters: u64 }
 
-struct Admin { facts: RightsFacts, open: Vec<str>, selected: str, tree_from: u64, page_from: u64, turned: u64 }
+/// `chosen` is the change of the row that the keys are at, or nothing if they're in the tree. `spots` is what can be clicked on the
+/// page, as it was last drawn. `said` is how the last change went.
+struct Spot { y: u64, row: Row }
+struct Admin { chosen: str, spots: Vec<Spot>, said: str, facts: RightsFacts, open: Vec<str>, selected: str, tree_from: u64, page_from: u64, turned: u64 }
 
 @export("program_admin")
 pub fn admin_program(terminal: u64, _folder: u64, _words: u64, _words_size: u64) needs { System } {
     let s = Sheet { pixels: 0, width: 0, height: 0, paper: 0, ink: 0, dim: 0, line: 0, accent: 0, on_accent: 0, letters: allocate(LETTERS_SIZE, HEADER, false) }
     if s.letters == 0 || System.call(CALL_LETTERS, s.letters, LETTERS_SIZE, 0, 0) != 0 { print(errors_to(), "There isn't enough memory for the window.\n"); exit(1); return }
-    let a = Admin { facts: RightsFacts { problem: "", subjects: [], running: [] }, open: ["people", "programs", "running", "devices", "files"], selected: "people", tree_from: 0, page_from: 0, turned: 0 }
+    let a = Admin { chosen: "", spots: [], said: "", facts: RightsFacts { problem: "", subjects: [], running: [] }, open: ["people", "programs", "running", "devices", "files"], selected: "people", tree_from: 0, page_from: 0, turned: 0 }
     read_subjects(mut a.facts)
     read_running(mut a.facts)
     if a.facts.problem.len() > 0 && a.facts.subjects.len() == 0 { print(errors_to(), "${a.facts.problem}\n"); exit(1); return }
@@ -60,6 +65,7 @@ pub fn admin_program(terminal: u64, _folder: u64, _words: u64, _words_size: u64)
 }
 
 const USB_ENTER: u64 = 40 // the keys' USB numbers
+const USB_TAB: u64 = 43
 const USB_ESCAPE: u64 = 41
 const USB_PAGE_UP: u64 = 75
 const USB_PAGE_DOWN: u64 = 78
@@ -78,6 +84,8 @@ fn place_in_tree(tree: Vec<Branch>, key: str) -> u64 {
 
 fn select_row(mut a: Admin, s: Sheet, tree: Vec<Branch>, at: u64) {
     if at >= tree.len() { return }
+    a.chosen = ""
+    a.said = ""
     a.selected = tree[at].key.clone()
     a.page_from = 0
     if at < a.tree_from { a.tree_from = at }
@@ -91,7 +99,54 @@ fn open_or_close(mut a: Admin, key: str) {
     a.open = left
 }
 
-fn use_admin_key(mut a: Admin, s: Sheet, event: WindowEvent) {
+/// The rows of the page that can be changed.
+fn rows_to_change(a: Admin) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    for r in page_about(a.facts, a.selected) { if r.change.len() > 0 { rows.push(r.clone()) } }
+    rows
+}
+
+/// Keys while you're on the page. False if it's a key for the tree.
+fn use_page_key(mut a: Admin, event: WindowEvent) -> bool needs { System } {
+    let rows = rows_to_change(a)
+    let at: u64 = rows.len()
+    for i: u64 in 0..rows.len() { if rows[i].change == a.chosen { at = i } }
+    let key = event.a
+    let c = event.c
+    let is_tab = key == USB_TAB || c == 9
+    if at == rows.len() { // in the tree, or that row is gone
+        let was_here = a.chosen.len() > 0
+        a.chosen = if rows.len() > 0 && (is_tab || was_here) { rows[0].change.clone() } else { "" }
+        return is_tab || was_here
+    }
+    if is_tab || key == USB_LEFT || c == 104 { a.chosen = ""; return true }
+    if (key == USB_DOWN || c == 106) && at + 1 < rows.len() { a.chosen = rows[at + 1].change.clone() }
+    if (key == USB_UP || c == 107) && at > 0 { a.chosen = rows[at - 1].change.clone() }
+    if key == USB_ENTER || c == 13 || c == 32 { ask_to_change(mut a, rows[at].clone()) }
+    key != USB_PAGE_UP && key != USB_PAGE_DOWN
+}
+
+/// Returns once you've answered.
+fn ask_to_change(mut a: Admin, r: Row) needs { System } {
+    let both: Vec<u8> = []
+    let path_size: u64 = 0
+    for i: u64 in 0..r.change.len() { if r.change.byte(i) == 32 && path_size == 0 { path_size = i } else { both.push(r.change.byte(i)) } }
+    let gives = r.kind == ROW_NO
+    let memory = memory_with(both)
+    let problem = System.call(CALL_CHANGE_RIGHT, memory, path_size, both.len() - path_size, if gives { 1 } else { 0 })
+    let is_done = problem == 0 && System.result() == 1
+    release(memory)
+    a.said = if is_done { "It's changed. That counts for programs that start from now on." }
+        else if problem == 0 { "" }
+        else if problem == NOT_ALLOWED { "From here, that only works once people log in. The command rights can change it at the kernel's prompt." }
+        else if problem == BAD_NAME { "That can't be changed from here. Use the command rights at the kernel's prompt." }
+        else if problem == TOO_MANY { "Something else is being asked already, or there are too many windows." }
+        else { "It couldn't be saved. Maybe the disk is full, or /rights.txt can't be read." }
+    read_subjects(mut a.facts)
+}
+
+fn use_admin_key(mut a: Admin, s: Sheet, event: WindowEvent) needs { System } {
+    if use_page_key(mut a, event) { return }
     let tree = tree_of(a.facts, a.open)
     let at = place_in_tree(tree, a.selected)
     if at == tree.len() { select_row(mut a, s, tree, 0); return } // it's gone
@@ -110,8 +165,12 @@ fn use_admin_key(mut a: Admin, s: Sheet, event: WindowEvent) {
     }
 }
 
-fn use_admin_click(mut a: Admin, s: Sheet, x: u64, y: u64) {
-    if x >= tree_width(s) || y < TREE_MARGIN { return }
+fn use_admin_click(mut a: Admin, s: Sheet, x: u64, y: u64) needs { System } {
+    if x >= tree_width(s) {
+        for spot in a.spots { if y >= spot.y && y < spot.y + ROW_HEIGHT { a.chosen = spot.row.change.clone(); ask_to_change(mut a, spot.row.clone()); return } }
+        return
+    }
+    if y < TREE_MARGIN { return }
     let tree = tree_of(a.facts, a.open)
     let at = a.tree_from + (y - TREE_MARGIN) / ROW_HEIGHT
     if at >= tree.len() { return }
@@ -159,6 +218,8 @@ fn draw_admin(mut a: Admin, s: Sheet) needs { System } {
     }
 
     let page = page_about(a.facts, a.selected)
+    if a.said.len() > 0 { page.push(row(ROW_GAP, "", "", "")); page.push(row(ROW_NOTE, a.said, "", "")) }
+    a.spots = []
     if a.page_from + rows > page.len() { a.page_from = if page.len() > rows { page.len() - rows } else { 0 } }
     let left = split + PAGE_MARGIN
     let right = if s.width > PAGE_MARGIN { s.width - PAGE_MARGIN } else { 0 }
@@ -183,9 +244,12 @@ fn draw_admin(mut a: Admin, s: Sheet) needs { System } {
         if r.kind == ROW_HEADING { y += 8 }
         let colour = if r.kind == ROW_HEADING || r.kind == ROW_NO { s.dim } else { s.ink }
         let has_dot = r.kind == ROW_YES || r.kind == ROW_NO
-        if has_dot { draw_dot(s, left, y + 8, r.kind == ROW_YES, if r.kind == ROW_YES { s.accent } else { s.dim }) }
+        if r.change.len() > 0 {
+            a.spots.push(Spot { y: y, row: r.clone() })
+            draw_tick_box(s, left, y + 7, r.kind == ROW_YES, r.change == a.chosen)
+        } else if has_dot { draw_dot(s, left, y + 8, r.kind == ROW_YES, if r.kind == ROW_YES { s.accent } else { s.dim }) }
         let first_end = if has_middle { second } else if r.c.len() > 0 { third } else { right }
-        let _ = write_text(s, REGULAR, left + 20, y + 2, first_end - 10, r.a, colour)
+        let _ = write_text(s, if r.change.len() > 0 && r.change == a.chosen { BOLD } else { REGULAR }, left + 20, y + 2, first_end - 10, r.a, colour)
         let _ = write_text(s, REGULAR, second, y + 2, third - 10, r.b, s.dim)
         let _ = write_text(s, REGULAR, third, y + 2, right, r.c, colour)
         y += ROW_HEIGHT
@@ -202,6 +266,16 @@ fn draw_arrow(s: Sheet, x: u64, y: u64, is_open: bool, colour: u64) needs { Syst
     for i: u64 in 0..4 {
         if is_open { fill_part(s, x + i, y + 2 + i, 8 - i * 2, 1, colour) } else { fill_part(s, x + 2 + i, y + i, 1, 8 - i * 2, colour) }
     }
+}
+
+/// A box to tick. The one that the keys are at has a thicker edge.
+fn draw_tick_box(s: Sheet, x: u64, y: u64, is_ticked: bool, is_chosen: bool) needs { System } {
+    let edge: u64 = if is_chosen { 2 } else { 1 }
+    if is_chosen { fill_part(s, x - 3, y - 3, 18, 18, s.accent); fill_part(s, x - 2, y - 2, 16, 16, s.paper) }
+    fill_part(s, x, y, 12, 12, if is_chosen || is_ticked { s.accent } else { s.dim })
+    if !is_ticked { fill_part(s, x + edge, y + edge, 12 - 2 * edge, 12 - 2 * edge, s.paper); return }
+    for i: u64 in 0..3 { fill_part(s, x + 2 + i, y + 5 + i, 1, 2, s.on_accent) } // the tick
+    for i: u64 in 0..5 { fill_part(s, x + 5 + i, y + 6 - i, 1, 2, s.on_accent) }
 }
 
 const ROUND_DOT: [str; 10] = ["...####...", ".##....##.", ".#......#.", "#........#", "#........#", "#........#", "#........#", ".#......#.", ".##....##.", "...####..."]

@@ -24,7 +24,12 @@ const LOGIN_NAME_SIZE: u64 = 8 // who is at the screen. 0 if nobody
 const LOGIN_NAME: u64 = 16
 const LOGIN_TURN: u64 = 48
 const LOGIN_TRIES: u64 = 56 // how often someone asked about a password since one was last right
-const LOGIN_RECORD_SIZE: u64 = 64
+const RIGHTS_TURN: u64 = 64 // whoever changes /rights.txt has this one
+const CHANGE_STATE: u64 = 72 // these are in kernel/programs/change_rights.blood
+const CHANGE_WINDOW: u64 = 80
+const CHANGE_TEXT_SIZE: u64 = 88
+const CHANGE_TEXT: u64 = 96
+const LOGIN_RECORD_SIZE: u64 = 512
 
 // For LOGIN_STATE. Until we know, no window opens.
 const LOGIN_UNKNOWN: u64 = 0
@@ -37,6 +42,7 @@ const LONGEST_DELAY: u64 = 30 // seconds
 // For CALL_LOG_IN.
 const LOG_IN_AT_SCREEN: u64 = 1
 const OPEN_KERNEL_PROMPT: u64 = 2
+const ALLOW_CHANGE: u64 = 3
 
 const FROM_KERNEL_PROMPT: u64 = 1 << 32 // added to what CALL_WHO gives back
 const NOBODY_IS_HERE: u64 = 1 << 33
@@ -63,6 +69,8 @@ fn person_at_screen() -> Vec<u8> needs { Cpu, Place } {
     end_print(saved)
     name
 }
+/// One look, for drawing: it may be out of date a moment later.
+fn person_at_screen_is_nobody() -> bool needs { Cpu, Place } { get64(login_record(), LOGIN_NAME_SIZE) == 0 }
 /// The caller holds the console.
 fn has_to_log_in() -> bool needs { Cpu, Place } { login_state() != LOGIN_OFF && get64(login_record(), LOGIN_NAME_SIZE) == 0 }
 
@@ -76,8 +84,7 @@ fn offer_login() needs { Cpu, Place } {
     let is_needed = login_state() == LOGIN_ON && has_to_log_in()
     for number: u64 in 1..MOST_TERMINALS { if Cpu.load64(terminal_at(number) + T_STATE) != T_FREE { is_needed = false } }
     if is_needed {
-        open_new_window()
-        let front = front_window()
+        let front = open_new_window()
         if front != NO_WINDOW { Cpu.store64(terminal_at(front) + T_FORM, FORM_NOT_READY) }
     }
     end_print(saved)
@@ -86,6 +93,7 @@ fn offer_login() needs { Cpu, Place } {
 /// What runs in each window: logging in if that's needed, and then that person's shell. When the shell ends, the window closes.
 fn look_after_window() needs { Cpu, Place, Command, DiskCommand, EditorThread, ProgramThread } {
     let t = terminal_at(this_terminal())
+    if is_change_window(this_terminal()) { ask_about_change(); return }
     if login_state() == LOGIN_OFF { set_person_of(t, bytes_of(SUPERVISOR)); kernel_prompt(false); return }
     while !is_closing() {
         let name = person_at_screen()
@@ -237,7 +245,9 @@ fn log_in_for_program(program: u64, address: u64, size: u64, what: u64) -> Answe
     if !person.is_there { return refuse(ANSWER_BAD_NAME) }
     let record = login_record()
     if number == 0 || record.size == 0 { return refuse(ANSWER_NOT_ALLOWED) }
-    if what == OPEN_KERNEL_PROMPT {
+    if what == ALLOW_CHANGE {
+        if person.grants & MAY_ALL == 0 || Cpu.load64(program + P_STARTED_BY) != 0 || !allow_change(number) { return refuse(ANSWER_NOT_ALLOWED) }
+    } else if what == OPEN_KERNEL_PROMPT {
         // Only from the window's own shell. In one that another started, the prompt would open much later, maybe for somebody else.
         let shell = Cpu.load64(program + P_STARTED_BY)
         if person.grants & MAY_ALL == 0 || login_state() != LOGIN_ON || shell == 0 || Cpu.load64(shell + P_STARTED_BY) != 0 { return refuse(ANSWER_NOT_ALLOWED) }

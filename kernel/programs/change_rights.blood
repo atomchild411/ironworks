@@ -1,0 +1,153 @@
+/// Changing rights from a program, such as `admin`. It takes the right `rights`, and somebody has to agree.
+///
+/// The program only says what it wants. The kernel puts that in its own words, and has /bin/login ask, in a box that no
+/// other program can draw in or type into: yes or no if the supervisor is at the screen, and the supervisor's password if
+/// it's anyone else. So the program never sees the password, and can't agree for you. It waits here until there's an answer.
+///
+/// The rights that are about trust itself can't be changed this way: shell, login, rights and names:read, and anything of
+/// the supervisor's. That takes the kernel's prompt.
+///
+/// One question at a time. It's in the record of login.blood, and the console's lock covers it.
+namespace ironworks
+
+// For CHANGE_STATE.
+const NOTHING_ASKED: u64 = 0
+const CHANGE_ASKED: u64 = 1
+const CHANGE_ALLOWED: u64 = 2
+const CHANGE_REFUSED: u64 = 3
+
+const LONGEST_CHANGE: u64 = 200 // bytes of a path, and of a right
+const GRANTS_TO_CHANGE: u64 = PERSON_GRANTS | GRANT_FOLDER | GRANT_READ_FOLDER
+
+/// `address` has the path and right after it the right, such as /people/atom and network. The result is 1 if it's
+/// done, and 0 if the answer was no.
+fn change_right_for_program(program: u64, address: u64, path_size: u64, word_size: u64, gives: bool) -> Answer needs { Cpu, Place } {
+    if Cpu.load64(program + P_GRANTS) & GRANT_RIGHTS == 0 || this_terminal() == 0 || login_state() != LOGIN_ON { return refuse(ANSWER_NOT_ALLOWED) }
+    let person = person_at_screen()
+    if person.len() == 0 { return refuse(ANSWER_NOT_ALLOWED) }
+    let given = changed_path(program, address, path_size)
+    let word = changed_path(program, address + path_size, word_size)
+    if given.len() == 0 || word.len() == 0 || given[0] != 47 { return refuse(ANSWER_BAD_NAME) }
+    let path = place_called(given)
+    let text = words_for_change(path, word, gives)
+    if text.len() == 0 { return refuse(ANSWER_BAD_NAME) }
+    let needs_password = person_called(person).grants & MAY_ALL == 0
+
+    let asked = ask_for_change(text, needs_password)
+    if asked != ANSWER_FINE { return refuse(asked) }
+    let record = login_record()
+    let state = CHANGE_ASKED
+    while state == CHANGE_ASKED && !is_program_ending(Cpu.this_thread()) && !is_closing() {
+        sleep_ms(20)
+        state = get64(record, CHANGE_STATE)
+    }
+    let saved = begin_print()
+    state = get64(record, CHANGE_STATE)
+    if state == CHANGE_ASKED { close_window(get64(record, CHANGE_WINDOW)) } // whoever wanted it is gone
+    set64(record, CHANGE_STATE, NOTHING_ASKED)
+    end_print(saved)
+    if state != CHANGE_ALLOWED { return fine(0) }
+
+    let problem = if is_about_people(path) { write_person_rights(path, [word], gives) } else { write_rights(path, grant_called(word), gives) }
+    if problem.len() > 0 { refuse(ANSWER_FAILED) } else { fine(1) }
+}
+
+/// Some text from a program, or nothing if it has anything in it that could make the question look different from what it is.
+fn changed_path(program: u64, address: u64, size: u64) -> Vec<u8> needs { Cpu, Place } {
+    if size == 0 || size > LONGEST_CHANGE { return [] }
+    let memory = take_memory(size)
+    if memory.size == 0 { return [] }
+    let text: Vec<u8> = if copy_from_program(program, address, memory) { list_from(memory) } else { [] }
+    return_memory(memory)
+    for b in text { if b <= 32 || b > 126 || b == 35 { return [] } }
+    text
+}
+
+/// The question, or nothing if this can't be changed from here.
+fn words_for_change(path: Vec<u8>, word: Vec<u8>, gives: bool) -> Vec<u8> needs { Cpu, Place } {
+    let text: Vec<u8> = []
+    push_text(mut text, if gives { "Let " } else { "Stop letting " })
+    let grant = grant_called(word)
+    if is_about_people(path) {
+        let name = last_name(path)
+        if !is_same_name(path, person_place(name)) || is_same_name(name, bytes_of(SUPERVISOR)) || !person_called(name).is_there { return [] }
+        for b in name { text.push(b) }
+        let folder = folder_in_word(word)
+        if folder.len() == 0 {
+            if grant & PERSON_GRANTS == 0 { return [] }
+            push_text(mut text, words_for_grant(grant))
+        } else {
+            let none = Person { problem: "", is_there: false, grants: 0, places: [] }
+            if !add_to_person(mut none, word) { return [] }
+            push_text(mut text, if none.places[0].to_u64() == PLACE_TO_CHANGE { " read and change " } else { " read " })
+            let place = place_called(folder)
+            if place.len() == 0 { push_text(mut text, "the whole disk") }
+            for b in place { text.push(b) }
+        }
+    } else {
+        if grant & GRANTS_TO_CHANGE == 0 { return [] }
+        let looked = look_at_file(path)
+        let is_folder = path.len() == 0 || looked.is_folder
+        if gives && path.len() > 0 && looked.problem.len() > 0 { return [] }
+        push_text(mut text, if is_folder { "every program in " } else { "the program " })
+        if path.len() == 0 { text.push(47) }
+        for b in path { text.push(b) }
+        push_text(mut text, words_for_grant(grant))
+    }
+    text.push(63)
+    text
+}
+
+fn words_for_grant(grant: u64) -> str {
+    if grant == GRANT_NETWORK { " use the network" } else if grant == GRANT_WINDOW { " draw in its window" } else if grant == GRANT_TOKEN { " use the access token" }
+    else if grant == GRANT_OFF { " switch the machine off" } else if grant == GRANT_FOLDER { " read and change everything in the folder it's started in" } else { " read everything in the folder it's started in" }
+}
+
+/// Opens the box. Returns what's wrong, or ANSWER_FINE.
+fn ask_for_change(text: Vec<u8>, needs_password: bool) -> u64 needs { Cpu, Place } {
+    let record = login_record()
+    let line = bytes_of(if needs_password { "password " } else { "agree " })
+    for b in text { line.push(b) }
+    if line.len() > LOGIN_RECORD_SIZE - CHANGE_TEXT { return ANSWER_TOO_BIG }
+    let saved = begin_print()
+    let window = if get64(record, CHANGE_STATE) == NOTHING_ASKED && !is_form_in_front() { open_new_window() } else { NO_WINDOW }
+    if window != NO_WINDOW {
+        for i: u64 in 0..line.len() { set8(record, CHANGE_TEXT + i, line[i].to_u64()) }
+        set64(record, CHANGE_TEXT_SIZE, line.len())
+        set64(record, CHANGE_WINDOW, window)
+        set64(record, CHANGE_STATE, CHANGE_ASKED)
+        Cpu.store64(terminal_at(window) + T_FORM, FORM_NOT_READY)
+    }
+    end_print(saved)
+    if window == NO_WINDOW { ANSWER_TOO_MANY } else { ANSWER_FINE }
+}
+
+/// Whether this window is there to ask, and hasn't been answered.
+fn is_change_window(number: u64) -> bool needs { Cpu, Place } {
+    let record = login_record()
+    record.size > 0 && number != 0 && get64(record, CHANGE_STATE) == CHANGE_ASKED && get64(record, CHANGE_WINDOW) == number
+}
+
+/// What runs in that window.
+fn ask_about_change() needs { Cpu, Place, ProgramThread } {
+    let number = this_terminal()
+    let record = login_record()
+    set_person_of(terminal_at(number), []) // login needs no rights but its own
+    let line = line_of_text(LOGIN_PROGRAM)
+    for b in bytes_of(" change ") { line.push(b.to_u64()) }
+    for b in list_from(part_of(record, CHANGE_TEXT, get64(record, CHANGE_TEXT_SIZE))) { line.push(b.to_u64()) }
+    run_program_command(RUN_PROGRAM, line, 0)
+    let saved = begin_print()
+    if is_change_window(number) { set64(record, CHANGE_STATE, CHANGE_REFUSED) }
+    if !is_closing() { close_window(number) }
+    end_print(saved)
+}
+
+/// Login says that whoever may agree did.
+fn allow_change(number: u64) -> bool needs { Cpu, Place } {
+    let saved = begin_print()
+    let is_asked = is_change_window(number)
+    if is_asked { set64(login_record(), CHANGE_STATE, CHANGE_ALLOWED) }
+    end_print(saved)
+    is_asked
+}
