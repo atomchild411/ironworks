@@ -1,0 +1,50 @@
+/// Git for Ironworks. What it does is in tools/git. This gives it the web, the terminal and the clock.
+namespace programs
+
+extern service Keep { @c_symbol("program_git") fn git() -> std.ffi.CFn<u64> }
+
+@export("program_keep")
+pub fn keep() -> bool { provide { Keep } { Keep.git().is_null() } }
+
+layer OverLinks: gittool.Web needs { System, tls.Tls } {
+    fn ask(address: str, extra: str, body: Vec<u8>) -> Vec<u8> fails { gittool.Stop } {
+        try {
+            let companies = trusted_companies()?
+            let question = Question { method: if body.len() > 0 { "POST" } else { "GET" }, extra: extra.clone(), body: body.clone() }
+            let answer: Result<Page, LinkProblem> = try ask_for(bytes_of(address), question, companies)
+            std.sync.Shared.release<tls.TrustStore>(move companies)
+            let page = answer?
+            if page.status == 401 || page.status == 403 { fail gittool.Stop { why: "they say that isn't allowed. The address may be wrong, or it's private, or the token doesn't allow it" } }
+            if page.status == 404 { fail gittool.Stop { why: "there's nothing at that address" } }
+            if page.status != 200 { fail gittool.Stop { why: "${text_of(page.address.host)} answered with ${page.status}" } }
+            page.body
+        } catch { LinkProblem { why } => fail gittool.Stop { why: why }, gittool.Stop { why } => fail gittool.Stop { why: why } }
+    }
+    fn ask_secret(question: str) -> str fails { gittool.Stop } {
+        print(THE_TERMINAL, question)
+        let typed: Vec<u8> = []
+        while true {
+            let key = read_bytes(THE_TERMINAL, 0, 1)
+            if key.problem != 0 || key.data.len() == 0 { fail gittool.Stop { why: "nothing can be typed here" } }
+            let c = key.data[0]
+            if c == 13 || c == 10 { break }
+            if c == 127 || c == 8 { if typed.len() > 0 { typed.truncate(typed.len() - 1) } } else if typed.len() < 1000 { typed.push(c) }
+        }
+        print(THE_TERMINAL, "\n")
+        text_of(typed)
+    }
+    fn show(text: str) { print(THE_TERMINAL, text) }
+    fn seconds() -> u64 { ask_machine(ASK_TIME) / 1000000 }
+}
+
+@export("program_git")
+pub fn git_program(_terminal: u64, _folder: u64, words: u64, size: u64) {
+    provide { System, Arguments, Variables, FileTable, std.sys.SystemFs, tls.awslc.Sys, tls.awslc.Live, OverLinks } {
+        pass_words(words, size, "git")
+        let given: Vec<str> = []
+        for w in words_from(words, size) { given.push(text_of(w)) }
+        if gittool.run(given) != 0 { exit(1) }
+    }
+}
+
+pub fn main() {}

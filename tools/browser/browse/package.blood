@@ -1,0 +1,6 @@
+/// A page of the web as text, with Blood Browser's engine.
+Package {
+    name: "browse"
+    caps: [.Scheduler]
+    deps: [Dep { name: "net" }, Dep { name: "engine" }, Dep { name: "extract" }, Dep { name: "base" }, Dep { name: "dom" }]
+}

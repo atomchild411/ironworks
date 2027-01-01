@@ -1,0 +1,202 @@
+/// Packs: many objects in one file, which is how they travel. Most are kept as changes to another one.
+///
+/// A pack comes from another computer. So nothing in it is believed: every object is unpacked and its name worked out here, and
+/// every size is checked.
+namespace gittool
+
+/// An object in a pack. `kind` is 1 to 4, or 6 and 7 for changes to another object, whose number is in `base`.
+priv struct Packed { at: u64, data_at: u64, size: u64, kind: u8, base: u64, crc: u32, oid: git.Oid, is_known: bool, first_change: u64, next_change: u64 }
+priv const NOTHING: u64 = 0xffffffffffffffff
+priv const DEEPEST: u64 = 4096
+
+/// One that's being worked on, with everything that changes it still to do.
+priv struct Open { priv item: u64, priv data: Vec<u8>, priv next: u64 }
+
+priv fn broken() -> Stop { Stop { why: "what arrived is damaged" } }
+priv fn kind_of(code: u8) -> git.ObjectKind { match code { 1 => git.ObjectKind.Commit, 2 => git.ObjectKind.Tree, 4 => git.ObjectKind.Tag, _ => git.ObjectKind.Blob } }
+priv fn number32(d: [u8], at: u64) -> u32 { d[at].to_u32() << 24 | d[at + 1].to_u32() << 16 | d[at + 2].to_u32() << 8 | d[at + 3].to_u32() }
+
+priv fn unpack(pack: [u8], at: u64, size: u64, mut room: std.compress.deflate.InflateScratch, mut out: Vec<u8>) -> u64 fails { Stop } {
+    out.clear()
+    let how = std.compress.deflate.Options { max_out: size, size_hint: size }
+    let r = try { std.compress.deflate.inflate_zlib_consumed_with_scratch_into(pack[at..pack.len - 20], how, mut room, mut out)? } catch { _ => fail broken() }
+    if out.len() != size { fail broken() }
+    at + r.consumed
+}
+
+/// Checks a whole pack, and makes its index: the file that says where each object is.
+pub fn index_pack(pack: [u8]) -> Vec<u8> fails { Stop } {
+    if pack.len < 32 || number32(pack, 0) != 0x5041434b || number32(pack, 4) != 2 { fail broken() }
+    let sum = sha1_of(pack[0..pack.len - 20])
+    for i: u64 in 0..20 { if sum[i] != pack[pack.len - 20 + i] { fail broken() } }
+    let count = number32(pack, 8).to_u64()
+    if count > pack.len / 8 { fail broken() }
+
+    let items: Vec<Packed> = []
+    let by_name: std.Map<git.Oid, u64> = std.Map.new()
+    let asked: Vec<(u64, git.Oid)> = [] // changes that give their base's name
+    let room = std.compress.deflate.InflateScratch.new()
+    let data: Vec<u8> = []
+    let at: u64 = 12
+    let end = pack.len - 20
+    for n in 0..count {
+        let start = at
+        if at + 30 > pack.len { fail broken() }
+        let c = pack[at]
+        at += 1
+        let kind = c >> 4 & 7
+        let size = (c & 15).to_u64()
+        let shift: u64 = 4
+        while c >= 128 {
+            if at >= end || shift > 32 { fail broken() }
+            c = pack[at]
+            at += 1
+            size |= (c & 127).to_u64() << shift
+            shift += 7
+        }
+        if size > LARGEST_OBJECT || kind == 0 || kind == 5 { fail broken() }
+        let item = Packed { at: start, data_at: at, size: size, kind: kind, base: NOTHING, crc: 0, oid: git.Oid.zero(git.ObjectFormat.Sha1), is_known: false, first_change: NOTHING, next_change: NOTHING }
+        if kind == 6 { // how far back its base is
+            let back: u64 = 0
+            let more = true
+            let first = true
+            while more {
+                if at >= end || back > pack.len { fail broken() }
+                let b = pack[at]
+                at += 1
+                if !first { back += 1 }
+                first = false
+                back = back << 7 | (b & 127).to_u64()
+                more = b >= 128
+            }
+            if back == 0 || back > start { fail broken() }
+            item.base = find_at(items, start - back)?
+        } else if kind == 7 {
+            if at + 20 > end { fail broken() }
+            asked.push((n, match git.Oid.try_from_bytes(git.ObjectFormat.Sha1, pack[at..at + 20]) { .Some(o) => o, .None => fail broken() }))
+            at += 20
+        }
+        item.data_at = at
+        at = unpack(pack, at, size, mut room, mut data)?
+        item.crc = std.hash.crc32(pack[start..at])
+        if kind < 5 { item.oid = git.Oid.hash_object(git.ObjectFormat.Sha1, kind_of(kind), data.view_of()); item.is_known = true; by_name.insert(item.oid, n) }
+        items.push(item)
+    }
+    if at != end { fail broken() }
+
+    for i in 0..items.len() { if items[i].base != NOTHING { attach(mut items, i) } }
+    for i in 0..items.len() { if items[i].kind < 5 && items[i].first_change != NOTHING { follow(pack, mut items, i, mut room, mut by_name)? } }
+    while asked.len() > 0 { // each round can make more bases known
+        let left: Vec<(u64, git.Oid)> = []
+        let before = asked.len()
+        for (i, name) in asked {
+            match by_name.get_cloned(name) {
+                .Some(base) => { items[i].base = base; items[base].first_change = NOTHING; attach(mut items, i); follow(pack, mut items, base, mut room, mut by_name)? }
+                .None => left.push((i, name))
+            }
+        }
+        if left.len() == before { fail broken() }
+        asked = left
+    }
+    for it in items { if !it.is_known { fail broken() } }
+    index_file(items, pack)
+}
+
+priv fn find_at(items: Vec<Packed>, at: u64) -> u64 fails { Stop } {
+    let low: u64 = 0
+    let high = items.len()
+    while low < high { let middle = (low + high) / 2; if items[middle].at < at { low = middle + 1 } else { high = middle } }
+    if low == items.len() || items[low].at != at { fail broken() }
+    low
+}
+
+priv fn attach(mut items: Vec<Packed>, i: u64) { let base = items[i].base; items[i].next_change = items[base].first_change; items[base].first_change = i }
+
+/// An object's contents, by going back to one that's whole.
+priv fn contents(pack: [u8], items: Vec<Packed>, i: u64, mut room: std.compress.deflate.InflateScratch) -> Vec<u8> fails { Stop } {
+    let chain: Vec<u64> = []
+    let at = i
+    while items[at].kind > 4 { if chain.len() > DEEPEST { fail broken() }; chain.push(at); at = items[at].base }
+    let data: Vec<u8> = []
+    let _ = unpack(pack, items[at].data_at, items[at].size, mut room, mut data)?
+    while chain.len() > 0 {
+        let next = chain[chain.len() - 1]
+        chain.truncate(chain.len() - 1)
+        let change: Vec<u8> = []
+        let _ = unpack(pack, items[next].data_at, items[next].size, mut room, mut change)?
+        data = try { git.pack.apply_delta(data.view_of(), change.view_of(), LARGEST_OBJECT)? } catch { _ => fail broken() }
+    }
+    data
+}
+
+/// Works out everything that's a change to `start`, and changes to those, and so on.
+priv fn follow(pack: [u8], mut items: Vec<Packed>, start: u64, mut room: std.compress.deflate.InflateScratch, mut by_name: std.Map<git.Oid, u64>) fails { Stop } {
+    let top = start
+    while items[top].kind > 4 { top = items[top].base }
+    let kind = kind_of(items[top].kind)
+    let stack: Vec<Open> = [Open { item: start, data: contents(pack, items, start, mut room)?, next: items[start].first_change }]
+    let change: Vec<u8> = []
+    while stack.len() > 0 {
+        let last = stack.len() - 1
+        let i = stack[last].next
+        if i == NOTHING { stack.truncate(last); continue }
+        stack[last].next = items[i].next_change
+        if stack.len() > DEEPEST { fail broken() }
+        let _ = unpack(pack, items[i].data_at, items[i].size, mut room, mut change)?
+        let data = try { git.pack.apply_delta(stack[last].data.view_of(), change.view_of(), LARGEST_OBJECT)? } catch { _ => fail broken() }
+        items[i].oid = git.Oid.hash_object(git.ObjectFormat.Sha1, kind, data.view_of())
+        items[i].is_known = true
+        by_name.insert(items[i].oid, i)
+        if items[i].first_change != NOTHING { stack.push(Open { item: i, data: move data, next: items[i].first_change }) }
+    }
+}
+
+priv fn index_file(items: Vec<Packed>, pack: [u8]) -> Vec<u8> {
+    let order: Vec<u64> = []
+    for i in 0..items.len() { order.push(i) }
+    order.sort_by(|a: u64, b: u64| -> std.Ordering { items[a].oid.cmp(items[b].oid) })
+    let d: Vec<u8> = [0xff, 0x74, 0x4f, 0x63, 0, 0, 0, 2]
+    let upto: u64 = 0
+    for first: u64 in 0..256 {
+        while upto < order.len() && items[order[upto]].oid.byte(0).to_u64() <= first { upto += 1 }
+        add32(mut d, upto.to_u32())
+    }
+    for i in order { add_oid(mut d, items[i].oid) }
+    for i in order { add32(mut d, items[i].crc) }
+    for i in order { add32(mut d, items[i].at.to_u32()) }
+    d.push_bytes(pack[pack.len - 20..pack.len])
+    let sum = sha1_of(d.view_of())
+    d.push_bytes(sum[0..20])
+    d
+}
+
+/// Saves a pack that arrived. Nothing is kept if anything is wrong with it.
+priv fn keep_pack(repo: git.Repo, pack: [u8]) needs { std.sys.Fs } fails { Stop } {
+    if pack.len >= 32 && number32(pack, 8) == 0 { return }
+    let index = index_pack(pack)?
+    let name = "pack-${git.Oid.hash_object(git.ObjectFormat.Sha1, git.ObjectKind.Blob, pack[pack.len - 20..pack.len]).to_hex()}"
+    make_folder(repo.packs_dir())?
+    write_new("${repo.packs_dir()}/$name.pack", pack)?
+    replace_file("${repo.packs_dir()}/$name.idx", index)? // last: without it, the pack isn't used
+}
+
+/// Puts objects together in a pack to send, each of them whole.
+priv fn make_pack(mut store: git.object.Store, names: Vec<git.Oid>) -> Vec<u8> needs { std.sys.Fs } fails { Stop } {
+    let d = bytes_of("PACK")
+    add32(mut d, 2)
+    add32(mut d, names.len().to_u32())
+    let room = std.compress.deflate.CompressScratch.new()
+    for name in names {
+        let object = try { store.read(name)? } catch { std.sys.IoError { kind, path, .. } => fail file_problem(kind, path), e => fail git_problem(e) }
+        let code: u64 = match object.kind { git.ObjectKind.Commit => 1, git.ObjectKind.Tree => 2, git.ObjectKind.Tag => 4, _ => 3 }
+        let size = object.data.len()
+        let c = code << 4 | size & 15
+        size >>= 4
+        while size > 0 { d.push((c | 128).to_u8()); c = size & 127; size >>= 7 }
+        d.push(c.to_u8())
+        let _ = std.compress.deflate.deflate_zlib_level_with_scratch_into(object.data.view_of(), 4, mut room, mut d)
+    }
+    let sum = sha1_of(d.view_of())
+    d.push_bytes(sum[0..20])
+    d
+}

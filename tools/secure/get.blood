@@ -1,0 +1,35 @@
+/// Gets a page or a file from the web, over a secure connection: get https://example.com/thing [FILE]
+namespace programs
+
+extern service Keep { @c_symbol("program_get") fn get() -> std.ffi.CFn<u64> }
+
+@export("program_keep")
+pub fn keep() -> bool { provide { Keep } { Keep.get().is_null() } }
+
+@export("program_get")
+pub fn get_program(_terminal: u64, _folder: u64, words: u64, size: u64) {
+    provide { System, FileTable, tls.awslc.Sys, tls.awslc.Live } {
+        let given = words_from(words, size)
+        if given.len() == 0 || given.len() > 2 { print(THE_TERMINAL, "Say what to get, and a file to save it in if you like, such as: get https://example.com page.html\n"); return }
+        let start = ask_machine(ASK_CLOCK)
+        let page = try {
+            let companies = trusted_companies()?
+            let question = Question { method: "GET", extra: "", body: [] }
+            let answer: Result<Page, LinkProblem> = try ask_for(given[0].clone(), question, companies)
+            std.sync.Shared.release<tls.TrustStore>(move companies)
+            answer?
+        } catch { LinkProblem { why } => { print(THE_TERMINAL, "$why.\n"); exit(1); return } }
+        let took = (ask_machine(ASK_CLOCK) - start) / 1000000
+        if page.status != 200 { print(THE_TERMINAL, "${text_of(page.address.host)} answered with ${page.status}.\n") }
+        if given.len() == 1 { print_bytes(THE_TERMINAL, page.body); return }
+        if page.status != 200 { exit(1) }
+        let file = open_in(THE_FOLDER, given[1].clone(), MAY_WRITE | OPEN_NEW)
+        let problem = file.problem
+        if problem == 0 { problem = write_bytes(file.result, page.body, 0) }
+        if problem == 0 { problem = close_handle(file.result) } // now it's saved
+        if problem != 0 { print_problem(THE_TERMINAL, given[1].clone(), problem); exit(1) }
+        print(THE_TERMINAL, "Saved ${page.body.len()} bytes in $took ms.\n")
+    }
+}
+
+pub fn main() {}

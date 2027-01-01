@@ -1,0 +1,232 @@
+/// The repository's own files: objects, the index, settings, and the names of branches.
+///
+/// Everything here that replaces a file writes a new one and then gives it the old one's name. So if it's stopped halfway,
+/// the old one is still there.
+namespace gittool
+
+/// Why something can't be done, for the person who asked.
+pub struct Stop { pub why: str }
+
+priv const A_FILE: u32 = 0x81a4      // 100644
+priv const A_LINK: u32 = 0xa000
+priv const A_FOLDER: u32 = 0x4000
+priv const LARGEST_OBJECT: u64 = 1 << 29
+
+/// A line of the index: a file that goes in the next commit.
+pub struct Line { priv path: str, priv mode: u32, priv oid: git.Oid, priv size: u32, priv seconds: u32, priv nanoseconds: u32, priv stage: u8 }
+
+priv fn disk_problem(e: std.sys.IoError) -> Stop { Stop { why: "${e}" } }
+priv fn file_problem(kind: std.sys.IoKind, path: str) -> Stop { Stop { why: "$path: ${kind}" } }
+priv fn git_problem(e: git.Error) -> Stop {
+    match e {
+        git.Error.NotARepo => Stop { why: "there's no repository here. Go to its main folder, or make one with git init or git clone" }
+        git.Error.ObjectNotFound => Stop { why: "the repository is missing something it needs. If it was cloned with --depth, that may be why" }
+        git.Error.BadRevSpec | git.Error.RefNotFound => Stop { why: "there's no commit or branch called that" }
+        git.Error.ObjectTooLarge { .. } => Stop { why: "a file is too big" }
+        other => Stop { why: "the repository is damaged, or uses something I don't know (${other})" }
+    }
+}
+
+priv fn read_file(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Stop } { try { std.sys.Fs.read(path)? } catch { e => fail disk_problem(e) } }
+priv fn is_there(path: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.exists(path)? } catch { _ => false } }
+priv fn make_folder(path: str) needs { std.sys.Fs } fails { Stop } { try { std.sys.Fs.make_dir_all(path)? } catch { e => fail disk_problem(e) } }
+priv fn replace_file(path: str, data: Vec<u8>) needs { std.sys.Fs } fails { Stop } { try { std.sys.Fs.write(path, data)? } catch { e => fail disk_problem(e) } }
+priv fn delete_file(path: str) needs { std.sys.Fs } fails { Stop } { try { std.sys.Fs.remove(path)? } catch { e => fail disk_problem(e) } }
+
+/// Writes a file in one go, without a copy to fall back on.
+priv fn write_new(path: str, data: [u8]) needs { std.sys.Fs } fails { Stop } {
+    try {
+        let file = std.sys.Fs.open(path, std.sys.OpenHow.Truncate)?
+        try { std.sys.Fs.write_all(file, data)? } catch { e => { std.sys.Fs.close(move file) ?? (); fail e } }
+        std.sys.Fs.close(move file)?
+    } catch { e => fail disk_problem(e) }
+}
+
+priv fn bytes_of(text: str) -> Vec<u8> { let d: Vec<u8> = []; d.push_bytes(text); d }
+priv fn open_here() -> git.Repo needs { std.sys.Fs } fails { Stop } { try { git.open(".")? } catch { std.sys.IoError { kind, path, .. } => fail file_problem(kind, path), e => fail git_problem(e) } }
+priv fn open_store(repo: git.Repo) -> git.object.Store needs { std.sys.Fs } fails { Stop } {
+    let store = try { git.object.Store.open(repo)? } catch { std.sys.IoError { kind, path, .. } => fail file_problem(kind, path), e => fail git_problem(e) }
+    if store.format is git.ObjectFormat.Sha256 { fail Stop { why: "this repository uses SHA-256, which I can only read" } }
+    store
+}
+
+// ---- Objects ----
+
+/// Saves an object in a file of its own, unless it's there. Returns its name.
+priv fn save_object(repo: git.Repo, kind: git.ObjectKind, data: [u8], mut room: std.compress.deflate.CompressScratch) -> git.Oid needs { std.sys.Fs } fails { Stop } {
+    let oid = git.Oid.hash_object(git.ObjectFormat.Sha1, kind, data)
+    let name = oid.to_hex()
+    let folder = "${repo.objects_dir()}/${name[0..2]}"
+    let path = "$folder/${name[2..40]}"
+    if is_there(path) { return oid }
+    let whole = bytes_of("${kind.name()} ${data.len}")
+    whole.push(0)
+    whole.push_bytes(data)
+    let small: Vec<u8> = []
+    let _ = std.compress.deflate.deflate_zlib_level_with_scratch_into(whole.view_of(), 4, mut room, mut small)
+    make_folder(folder)?
+    replace_file(path, small)?
+    oid
+}
+
+// ---- The index ----
+
+priv fn read_index(repo: git.Repo) -> Vec<Line> needs { std.sys.Fs } fails { Stop } {
+    let index = try { git.index.read_with(repo.git_dir, git.index.Options.all_with_oids())? } catch { std.sys.IoError { kind, path, .. } => fail file_problem(kind, path), e => fail Stop { why: "the index is damaged (${e})" } }
+    let lines: Vec<Line> = []
+    for i in 0..index.len() {
+        let (entry, oid) = match (index.entry(i), index.entry_oid(i)) { (.Some(a), .Some(b)) => (a, b), _ => fail Stop { why: "the index is damaged" } }
+        lines.push(Line { path: std.text.from_utf8_lossy(entry.path(index)), mode: entry.mode, oid: oid, size: entry.size, seconds: entry.mtime_s,
+            nanoseconds: index.entry_mtime_ns(i) ?? 0, stage: entry.stage })
+    }
+    lines
+}
+
+priv fn add32(mut d: Vec<u8>, n: u32) { for i: u32 in 0..4 { d.push((n >> (24 - i * 8) & 0xff).to_u8()) } }
+priv fn add_oid(mut d: Vec<u8>, oid: git.Oid) { for i in 0..oid.raw_len() { d.push(oid.byte(i)) } }
+priv fn sha1_of(data: [u8]) -> [u8; 20] { let h = std.crypto.Sha1.new(); h.update(data); h.finish() }
+
+priv fn write_index(repo: git.Repo, mut lines: Vec<Line>) needs { std.sys.Fs } fails { Stop } {
+    lines.sort_by(|a: Line, b: Line| -> std.Ordering { a.path.cmp(b.path) })
+    let d = bytes_of("DIRC")
+    add32(mut d, 2)
+    add32(mut d, lines.len().to_u32())
+    for l in lines {
+        add32(mut d, 0) // when it was made, and where it is on the disk. 0 is for when that isn't known
+        add32(mut d, 0)
+        add32(mut d, l.seconds)
+        add32(mut d, l.nanoseconds)
+        add32(mut d, 0)
+        add32(mut d, 0)
+        add32(mut d, l.mode)
+        add32(mut d, 0)
+        add32(mut d, 0)
+        add32(mut d, l.size)
+        add_oid(mut d, l.oid)
+        let length = if l.path.len() < 0xfff { l.path.len() } else { 0xfff }
+        d.push((length >> 8 | l.stage.to_u64() << 4).to_u8())
+        d.push((length & 0xff).to_u8())
+        d.push_bytes(l.path)
+        for _ in 0..8 - (62 + l.path.len()) % 8 { d.push(0) }
+    }
+    let sum = sha1_of(d.view_of())
+    d.push_bytes(sum[0..20])
+    replace_file(repo.index_path(), d)?
+}
+
+/// A line for a file that's in the folder now.
+priv fn line_for(repo: git.Repo, path: str, mode: u32, oid: git.Oid) -> Line needs { std.sys.Fs } fails { Stop } {
+    let facts = try { std.sys.Fs.stat("${repo.root}/$path")? } catch { e => fail disk_problem(e) }
+    let time = if facts.modified.ns > 0 { facts.modified.ns.to_u64() } else { 0 }
+    Line { path: path.clone(), mode: mode, oid: oid, size: (facts.len & 0xffffffff).to_u32(), seconds: (time / 1000000000 & 0xffffffff).to_u32(), nanoseconds: (time % 1000000000).to_u32(), stage: 0 }
+}
+
+/// Saves the index as folders, and returns the name of the main one. Lines `from` to `to` are in the folder whose path is the
+/// first `skip` letters. They're in order, and that's Git's order for folders too.
+priv fn save_folders(repo: git.Repo, lines: Vec<Line>, from: u64, to: u64, skip: u64, mut room: std.compress.deflate.CompressScratch) -> git.Oid needs { std.sys.Fs } fails { Stop } {
+    let d: Vec<u8> = []
+    let at = from
+    while at < to {
+        let path = lines[at].path
+        let end = skip
+        while end < path.len() && path.byte(end) != 47 { end += 1 }
+        let name = path[skip..end].clone()
+        if end == path.len() {
+            d.push_bytes("${git.diff.format_octal_mode(lines[at].mode)} $name")
+            d.push(0)
+            add_oid(mut d, lines[at].oid)
+            at += 1
+            continue
+        }
+        let first = at
+        let start = path[0..end + 1].clone()
+        while at < to && lines[at].path.starts_with(start) { at += 1 }
+        let inner = save_folders(repo, lines, first, at, end + 1, mut room)?
+        d.push_bytes("40000 $name")
+        d.push(0)
+        add_oid(mut d, inner)
+    }
+    save_object(repo, git.ObjectKind.Tree, d.view_of(), mut room)?
+}
+
+// ---- Settings and names ----
+
+priv fn is_space(c: u8) -> bool { c == 32 || c == 9 || c == 13 }
+priv fn trimmed(text: str) -> str {
+    let from: u64 = 0
+    let to = text.len()
+    while from < to && is_space(text.byte(from)) { from += 1 }
+    while to > from && is_space(text.byte(to - 1)) { to -= 1 }
+    text[from..to].clone()
+}
+priv fn lines_of(text: str) -> Vec<str> {
+    let list: Vec<str> = []
+    let from: u64 = 0
+    for i in 0..text.len() + 1 { if i == text.len() || text.byte(i) == 10 { if i > from || i < text.len() { list.push(text[from..i].clone()) }; from = i + 1 } }
+    list
+}
+priv fn small(text: str) -> str { let s = ""; for c in std.bytes.of_str(text) { let one = [if c >= 65 && c <= 90 { c + 32 } else { c }]; s.push(std.text.from_utf8_lossy(one[0..1])) }; s }
+
+/// A setting such as `remote "origin"` and `url`. None if it isn't there.
+priv fn setting(repo: git.Repo, section: str, name: str) -> Option<str> needs { std.sys.Fs } fails { Stop } {
+    let in_section = false
+    let found: Option<str> = .None
+    for line in lines_of(std.text.from_utf8_lossy(read_file("${repo.common_dir}/config")?.view_of())) {
+        let l = trimmed(line)
+        if l.len() == 0 { continue }
+        if l.byte(0) == 91 { in_section = l == "[$section]"; continue }
+        if !in_section { continue }
+        for i in 0..l.len() {
+            if l.byte(i) != 61 { continue }
+            if small(trimmed(l[0..i])) == name {
+                let value = trimmed(l[i + 1..l.len()])
+                found = .Some(if value.len() > 1 && value.byte(0) == 34 && value.byte(value.len() - 1) == 34 { value[1..value.len() - 1].clone() } else { value })
+            }
+            break
+        }
+    }
+    found
+}
+
+priv fn change_setting(repo: git.Repo, section: str, name: str, value: str) needs { std.sys.Fs } fails { Stop } {
+    for c in std.bytes.of_str(value) { if c < 32 || c == 34 || c == 92 { fail Stop { why: "that value has a letter in it that I can't save" } } }
+    let path = "${repo.common_dir}/config"
+    let out = ""
+    let in_section = false
+    let done = false
+    for line in lines_of(std.text.from_utf8_lossy(read_file(path)?.view_of())) {
+        let l = trimmed(line)
+        if l.len() > 0 && l.byte(0) == 91 {
+            if in_section && !done { out.push("\t$name = \"$value\"\n"); done = true }
+            in_section = l == "[$section]"
+        } else if in_section && small(l).starts_with(name) && (trimmed(l[name.len()..l.len()])).starts_with("=") {
+            if !done { out.push("\t$name = \"$value\"\n"); done = true }
+            continue
+        }
+        out.push("$line\n")
+    }
+    if !done { if !in_section { out.push("[$section]\n") }; out.push("\t$name = \"$value\"\n") }
+    replace_file(path, bytes_of(out))?
+}
+
+priv fn current_branch(repo: git.Repo) -> str needs { std.sys.Fs } fails { Stop } {
+    let head = trimmed(lines_of(std.text.from_utf8_lossy(read_file("${repo.git_dir}/HEAD")?.view_of()))[0])
+    if !head.starts_with("ref: refs/heads/") { fail Stop { why: "no branch is checked out here, so there's nothing to add a commit to" } }
+    let name = head[16..head.len()].clone()
+    if !git.refs.is_safe_ref_name("refs/heads/$name") { fail Stop { why: "the repository's HEAD is damaged" } }
+    name
+}
+
+/// The commit a full name such as refs/heads/main leads to, if there is one.
+priv fn commit_of(repo: git.Repo, name: str) -> Option<git.Oid> needs { std.sys.Fs } fails { Stop } {
+    try { .Some(git.refs.resolve_ref(repo, name)?) } catch { git.Error.RefNotFound => .None, std.sys.IoError { kind: std.sys.IoKind.NotFound, .. } => .None, std.sys.IoError { kind, path, .. } => fail file_problem(kind, path), e => fail git_problem(e) }
+}
+
+priv fn set_commit(repo: git.Repo, name: str, oid: git.Oid) needs { std.sys.Fs } fails { Stop } {
+    if !git.refs.is_safe_ref_name(name) { fail Stop { why: "that isn't a name a branch can have" } }
+    let path = "${repo.common_dir}/$name"
+    let slash = path.len()
+    while slash > 0 && path.byte(slash - 1) != 47 { slash -= 1 }
+    make_folder(path[0..slash - 1].clone())?
+    replace_file(path, bytes_of("${oid.to_hex()}\n"))?
+}

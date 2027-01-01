@@ -1,0 +1,84 @@
+/// Shows a page as text. The engine is Blood Browser's: it reads the page and its styles, and works out what would be seen.
+///
+/// The engine can't reach the network or a file. It asks a thread of ours, here, which only ever gets pages and style sheets.
+/// Scripts are off. So a page can't do anything but be read.
+namespace browse
+
+/// An answer from the web.
+pub struct Answer { pub status: u16, pub head: Vec<net.Header>, pub body: Vec<u8>, pub address: str }
+pub struct Stop { pub why: str }
+
+/// How we reach the web. Whoever starts the browser provides it.
+pub shareable service Web {
+    fn get(address: str, accept: str) -> Answer fails { Stop }
+    fn now_ms() -> f64
+    fn seed() -> [u8; 32]
+}
+
+/// Answers what the engine asks, until it's done.
+priv fn serve(asked: std.sync.Channel<net.Cmd>, answers: std.sync.Sink<net.Event>) needs { Web } {
+    let secure = false // whether the page itself came over a secure connection
+    while true {
+        match move (try asked.recv()) {
+            .Err(_) => return
+            .Ok(net.Cmd.Quit) => return
+            .Ok(net.Cmd.Start { id, req }) => {
+                if !(req.dest is .Document || req.dest is .Style) || req.method != "GET" { let _ = answers.send(.Failed { id, kind: .Blocked, message: "only pages and style sheets are fetched" }); continue }
+                if req.dest is .Document { secure = req.url.starts_with("https://") } else if secure && !req.url.starts_with("https://") {
+                    let _ = answers.send(.Failed { id, kind: .Blocked, message: "a secure page asked for something over an insecure connection" })
+                    continue
+                }
+                try {
+                    let got = Web.get(req.url, if req.dest is .Style { "text/css,*/*;q=0.1" } else { "text/html,application/xhtml+xml,*/*;q=0.8" })?
+                    let _ = answers.send(.Head { id, head: net.Head { status: got.status, status_text: "", url: got.address.clone(), redirected: got.address != req.url, headers: got.head.clone(), protocol: "http/1.1" } })
+                    let _ = answers.send(.Done { id, bytes: got.body.clone() })
+                } catch { Stop { why } => { let _ = answers.send(.Failed { id, kind: .Connect, message: why }) } }
+            }
+            .Ok(net.Cmd.ReadFile { id, .. }) => { let _ = answers.send(.Failed { id, kind: .Blocked, message: "no files" }) }
+            .Ok(net.Cmd.ReadUpload { id, .. }) => { let _ = answers.send(.Failed { id, kind: .Blocked, message: "no files" }) }
+            .Ok(net.Cmd.LoadCache { id, .. }) => { let _ = answers.send(.Done { id, bytes: [] }) }
+            .Ok(net.Cmd.ListFonts(id)) => { let _ = answers.send(.Fonts { id, files: [] }) }
+            .Ok(net.Cmd.Cookie { id, .. }) => { let _ = answers.send(.Cookies { id, text: "" }) }
+            .Ok(net.Cmd.WsOpen { id, .. }) => { let _ = answers.send(.Failed { id, kind: .Blocked, message: "no sockets" }) }
+            .Ok(_) => ()
+        }
+    }
+}
+
+/// The page at an address, as text with Markdown's marks.
+pub fn page_text(address: str, links: bool) -> str needs { Web, std.tasks.Tasks } fails { Stop } {
+    let asked: std.sync.Channel<net.Cmd> = std.sync.Channel.unbounded()
+    let answers: std.sync.Channel<net.Event> = std.sync.Channel.unbounded()
+    let answer = answers.sink()
+    let ask = asked.sink()
+    let text: Result<str, Stop> = scope {
+        let server = fork { serve(asked, answer) }
+        let io = net.Handle.make(move ask, move answers, net.Boot.disabled(Web.now_ms(), Web.seed()))
+        let text: Result<str, Stop> = read_page(move io, address, links)
+        std.sync.Channel.close(asked)
+        std.tasks.Task.join_ok(move server)
+        text
+    }
+    answer.release()
+    asked.release()
+    text?
+}
+
+priv fn read_page(move io: net.Handle, address: str, links: bool) -> Result<str, Stop> {
+    let page = web.Page.open(move io, web.PageOptions { reader: true, visuals: false })
+    page.host.deadline = web.deadline_in(60000)
+    let out: Result<str, Stop> = try show_page(mut page, address, links)
+    web.Page.close(move page)
+    move out
+}
+
+priv fn show_page(mut page: web.Page, address: str, links: bool) -> str fails { Stop } {
+    try {
+        let _ = page.goto_timed(address, 60000)?
+        page.wait(.Load, 60000)?
+    } catch { web.LoadError { message, .. } => fail Stop { why: message.clone() } }
+    let root = page.host.doc.root
+    if page.host.view.shape is .Text { return page.host.doc.text_content(root) }
+    page.host.ensure_style()
+    extract.markdown_at(page.host.doc, .Some(page.host.view.styles), extract.Options { base_url: page.loaded().url.clone(), links: links, images: links }, root)
+}

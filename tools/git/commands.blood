@@ -1,0 +1,313 @@
+/// What you can type after `git`. Each works like the real one's, as far as it goes.
+namespace gittool
+
+const HOW: str = "git init                     make a repository here
+git clone ADDRESS [FOLDER]   copy one from the web. Add --depth 1 for only the latest commit
+git status                   what has changed
+git diff                     the changes, line by line
+git add FILE...              put files in the next commit. A folder, or . for everything, works too
+git commit -m \"MESSAGE\"      save a commit
+git log [COUNT]              the latest commits
+git pull                     get new commits from where it was cloned
+git push                     send your commits there
+git config NAME [VALUE]      see or change a setting, such as user.name and user.email"
+
+/// Runs what was typed after `git`. Returns 0 if it worked.
+pub fn run(words: Vec<str>) -> u8 needs { std.sys.Fs, Web } {
+    try { run_command(words)?; 0 } catch { Stop { why } => { say("$why."); 1 } }
+}
+
+priv fn run_command(words: Vec<str>) needs { std.sys.Fs, Web } fails { Stop } {
+    let command = if words.len() == 0 { "help" } else { words[0].clone() }
+    let rest: Vec<str> = []
+    for i in 1..words.len() { rest.push(words[i].clone()) }
+    if command == "init" { make_repository(".", "main")?; say("Made an empty repository.") }
+    else if command == "clone" { clone_command(rest)? }
+    else if command == "status" { show_status()? }
+    else if command == "diff" { show_changes()? }
+    else if command == "add" { add_files(rest)? }
+    else if command == "commit" { commit_command(rest)? }
+    else if command == "log" { show_commits(rest)? }
+    else if command == "pull" { pull_command()? }
+    else if command == "push" { push_command()? }
+    else if command == "config" { config_command(rest)? }
+    else { say(HOW) }
+}
+
+priv fn make_repository(folder: str, branch: str) needs { std.sys.Fs } fails { Stop } {
+    let own = "$folder/.git"
+    if is_there("$own/HEAD") { fail Stop { why: "there's a repository here already" } }
+    for part in ["objects/pack", "objects/info", "refs/heads", "refs/tags", "info"] { make_folder("$own/$part")? }
+    // Ironworks' disks don't know which files are programs, and have no links.
+    replace_file("$own/config", bytes_of("[core]\n\trepositoryformatversion = 0\n\tfilemode = false\n\tsymlinks = false\n\tbare = false\n"))?
+    replace_file("$own/HEAD", bytes_of("ref: refs/heads/$branch\n"))? // last: this is what makes it a repository
+}
+
+// ---- What changed ----
+
+priv fn list_status(repo: git.Repo) -> Vec<git.status.Entry> needs { std.sys.Fs } fails { Stop } {
+    let list = try { git.status.status(repo, git.status.Options { recurse_untracked_dirs: false })? } catch { std.sys.IoError { kind, path, .. } => fail file_problem(kind, path), e => fail git_problem(e) }
+    let links: std.Map<str, git.Oid> = std.Map.new() // these are kept as plain files here, which would look like a change
+    for l in read_index(repo)? { if l.mode & 0xf000 == A_LINK { links.insert(l.path.clone(), l.oid) } }
+    let kept: Vec<git.status.Entry> = []
+    for e in list {
+        if e.worktree is git.status.WorktreeState.TypeChanged && links.get_cloned_str(e.path) is .Some(oid) {
+            if git.Oid.hash_object(git.ObjectFormat.Sha1, git.ObjectKind.Blob, read_file("${repo.root}/${e.path}")?.view_of()) == oid {
+                if e.index is git.status.IndexState.Unchanged { continue }
+                kept.push(git.status.Entry { path: e.path.clone(), index: e.index, worktree: git.status.WorktreeState.Unchanged, conflict: e.conflict })
+                continue
+            }
+        }
+        kept.push(git.status.Entry { path: e.path.clone(), index: e.index, worktree: e.worktree, conflict: e.conflict })
+    }
+    kept
+}
+
+priv fn state_word(code: str) -> str { if code == "A" { "new file:  " } else if code == "M" { "changed:   " } else if code == "D" { "deleted:   " } else if code == "T" { "new kind:  " } else { "conflict:  " } }
+
+priv fn show_status() needs { std.sys.Fs, Web } fails { Stop } {
+    let repo = open_here()?
+    say("On branch ${current_branch(repo)?}")
+    let list = list_status(repo)?
+    let ready = ""
+    let not_ready = ""
+    let unknown = ""
+    for e in list {
+        let xy = e.xy()
+        if xy == "??" { unknown.push("  ${e.path}\n"); continue }
+        if !(e.conflict is git.status.ConflictState.None) { not_ready.push("  conflict:  ${e.path}\n"); continue }
+        if xy.byte(0) != 32 { ready.push("  ${state_word(xy[0..1].clone())}${e.path}\n") }
+        if xy.byte(1) != 32 { not_ready.push("  ${state_word(xy[1..2].clone())}${e.path}\n") }
+    }
+    if ready.len() > 0 { say("In the next commit:\n$ready") }
+    if not_ready.len() > 0 { say("Changed, but not in the next commit. Use git add to put them in:\n$not_ready") }
+    if unknown.len() > 0 { say("Not in the repository:\n$unknown") }
+    if list.len() == 0 { say("Nothing has changed since the last commit.") }
+}
+
+priv fn show_changes() needs { std.sys.Fs, Web } fails { Stop } {
+    let repo = open_here()?
+    let store = open_store(repo)?
+    let old: std.Map<str, (git.Oid, u32)> = std.Map.new()
+    for l in read_index(repo)? { old.insert(l.path.clone(), (l.oid, l.mode)) }
+    for e in list_status(repo)? {
+        let y = e.xy()[1..2].clone()
+        if y != "M" && y != "D" && y != "T" { continue }
+        let (oid, mode) = match old.get_cloned_str(e.path) { .Some(o) => o, .None => continue }
+        let before = try { store.read_blob(oid)? } catch { std.sys.IoError { kind, path, .. } => fail file_problem(kind, path), x => fail git_problem(x) }
+        let after: Vec<u8> = if y == "D" { [] } else { read_file("${repo.root}/${e.path}")? }
+        let new_oid: Option<git.Oid> = if y == "D" { .None } else { .Some(git.Oid.hash_object(git.ObjectFormat.Sha1, git.ObjectKind.Blob, after.view_of())) }
+        say(trimmed_end(std.text.from_utf8_lossy(git.diff.format_file_patch(e.path, mode, if y == "D" { 0 } else { mode }, .Some(oid), new_oid, before.view_of(), after.view_of(), 3).view_of())))
+    }
+}
+priv fn trimmed_end(text: str) -> str { let n = text.len(); if n > 0 && text.byte(n - 1) == 10 { text[0..n - 1].clone() } else { text.clone() } }
+
+// ---- Commits ----
+
+/// A number that's at least 1.
+priv fn number_from(text: str, why: str) -> u64 fails { Stop } { let n = try { std.text.parse_u64(text)? } catch { _ => 0 }; if n == 0 { fail Stop { why: why.clone() } }; n }
+
+priv fn cleaned(path: str) -> str {
+    let p = path.clone()
+    while p.starts_with("./") { p = p[2..p.len()].clone() }
+    while p.len() > 1 && p.byte(p.len() - 1) == 47 { p = p[0..p.len() - 1].clone() }
+    if p == "." || p == "" { "" } else { p }
+}
+
+priv fn add_files(asked: Vec<str>) needs { std.sys.Fs } fails { Stop } {
+    if asked.len() == 0 { fail Stop { why: "say which files, or . for everything" } }
+    let repo = open_here()?
+    let _ = open_store(repo)?
+    let changed = try { git.status.status(repo, git.status.Options {})? } catch { std.sys.IoError { kind, path, .. } => fail file_problem(kind, path), e => fail git_problem(e) }
+    let lines = read_index(repo)?
+    let room = std.compress.deflate.CompressScratch.new()
+    for word in asked {
+        let inner = cleaned(word)
+        let want = if repo.prefix == "" || inner == "" { "${repo.prefix}$inner" } else { "${repo.prefix}/$inner" } // it's from where you are
+        let count: u64 = 0
+        let is_known = want == ""
+        for e in changed {
+            let inside = want == "" || e.path == want || e.path.starts_with("$want/")
+            if !inside { continue }
+            is_known = true
+            let y = e.xy()[1..2].clone()
+            if y == " " && e.conflict is git.status.ConflictState.None { continue }
+            count += 1
+            let mode = A_FILE
+            let kept: Vec<Line> = []
+            for l in lines { if l.path == e.path { mode = l.mode } else { kept.push(l.clone()) } }
+            lines = kept
+            if !is_there("${repo.root}/${e.path}") { continue } // it's gone, so it's taken out
+            let oid = save_object(repo, git.ObjectKind.Blob, read_file("${repo.root}/${e.path}")?.view_of(), mut room)?
+            lines.push(line_for(repo, e.path, mode, oid)?)
+        }
+        if !is_known {
+            for l in lines { if l.path == want || l.path.starts_with("$want/") { is_known = true; break } } // it hasn't changed
+            if !is_known { fail Stop { why: "there's no file called $word, or it's one that .gitignore leaves out" } }
+        }
+    }
+    write_index(repo, mut lines)?
+}
+
+priv fn signature(repo: git.Repo) -> str needs { std.sys.Fs, Web } fails { Stop } {
+    match (setting(repo, "user", "name")?, setting(repo, "user", "email")?) {
+        (.Some(name), .Some(email)) => "$name <$email> ${now_in_seconds()} +0000"
+        _ => fail Stop { why: "commits need a name and an email address. Set them with git config user.name and git config user.email. Everyone who can see the repository can see them" }
+    }
+}
+
+priv fn commit_command(words: Vec<str>) needs { std.sys.Fs, Web } fails { Stop } {
+    if words.len() < 2 || words[0] != "-m" { fail Stop { why: "say what this commit does, such as: git commit -m \"Fix the clock\"" } }
+    let message = ""
+    for i in 1..words.len() { if i > 1 { message.push(" ") }; message.push(words[i]) }
+    let n = message.len()
+    if n > 1 && message.byte(0) == 34 && message.byte(n - 1) == 34 { message = message[1..n - 1].clone() } // the prompt leaves quotes in
+    if trimmed(message).len() == 0 { fail Stop { why: "say what this commit does, after -m" } }
+    let repo = open_here()?
+    let store = open_store(repo)?
+    let branch = current_branch(repo)?
+    let who = signature(repo)?
+    let lines = read_index(repo)?
+    for l in lines { if l.stage != 0 { fail Stop { why: "${l.path} has a conflict. Fix it, and use git add on it" } } }
+    let room = std.compress.deflate.CompressScratch.new()
+    let tree = save_folders(repo, lines, 0, lines.len(), 0, mut room)?
+    let parent = commit_of(repo, "refs/heads/$branch")?
+    let text = "tree ${tree.to_hex()}\n"
+    match parent {
+        .Some(p) => {
+            let before = try { store.read_commit(p)? } catch { std.sys.IoError { kind, path, .. } => fail file_problem(kind, path), e => fail git_problem(e) }
+            if before.tree == tree { fail Stop { why: "nothing is different from the last commit. Use git add first" } }
+            text.push("parent ${p.to_hex()}\n")
+        }
+        .None => if lines.len() == 0 { fail Stop { why: "there's nothing to save yet. Use git add first" } }
+    }
+    text.push("author $who\ncommitter $who\n\n$message\n")
+    let data = bytes_of(text)
+    let oid = save_object(repo, git.ObjectKind.Commit, data.view_of(), mut room)?
+    set_commit(repo, "refs/heads/$branch", oid)?
+    say("Saved commit ${oid.short_hex(7)} on $branch: $message")
+}
+
+priv fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+priv fn date_text(seconds: i64, minutes: i32) -> str {
+    let local = seconds + minutes.to_i64() * 60
+    if local < 0 { return "before 1970" }
+    let days = local / 86400 + 719468 // counted from 1 March of the year 0, so that leap days come last
+    let left = local % 86400
+    let era = days / 146097
+    let day = days % 146097
+    let year = (day - day / 1460 + day / 36524 - day / 146096) / 365
+    let in_year = day - (365 * year + year / 4 - year / 100)
+    let m = (5 * in_year + 2) / 153
+    let month = if m < 10 { m + 3 } else { m - 9 }
+    let y = year + era * 400 + if month <= 2 { 1 } else { 0 }
+    "$y-${two(month)}-${two(in_year - (153 * m + 2) / 5 + 1)} ${two(left / 3600)}:${two(left / 60 % 60)}"
+}
+
+priv fn show_commits(words: Vec<str>) needs { std.sys.Fs, Web } fails { Stop } {
+    let most: u64 = 10
+    if words.len() > 0 { most = number_from(words[words.len() - 1].clone(), "say how many commits to show, such as: git log 20")? }
+    let repo = open_here()?
+    let store = open_store(repo)?
+    let list = try {
+        let walk = git.rev.Walk.new(git.rev.WalkOptions { max_count: most })
+        walk.push(match git.refs.resolve_head(repo)? { .Some(h) => h, .None => { say("There are no commits yet."); return } })
+        walk.walk(mut store)?
+    } catch { std.sys.IoError { kind, path, .. } => fail file_problem(kind, path), e => fail git_problem(e) }
+    for c in list {
+        say("${c.oid.short_hex(7)}  ${date_text(c.commit.author.timestamp, c.commit.author.tz_offset_min)}  ${c.commit.author.name}")
+        for line in lines_of(trimmed_end(c.commit.message)) { say("    $line") }
+        say("")
+    }
+}
+
+priv fn config_command(words: Vec<str>) needs { std.sys.Fs, Web } fails { Stop } {
+    let dot: u64 = 0
+    if words.len() > 0 { dot = words[0].len(); while dot > 0 && words[0].byte(dot - 1) != 46 { dot -= 1 } }
+    if words.len() == 0 || dot < 2 || dot == words[0].len() { fail Stop { why: "say which setting, such as: git config user.name \"Ada\"" } }
+    let repo = open_here()?
+    let section = words[0][0..dot - 1].clone()
+    if section.starts_with("remote.") { section = "remote \"${section[7..section.len()]}\"" }
+    let name = small(words[0][dot..words[0].len()].clone())
+    if words.len() == 1 { say(setting(repo, section, name)? ?? "It isn't set."); return }
+    let value = ""
+    for i in 1..words.len() { if i > 1 { value.push(" ") }; value.push(words[i]) }
+    let n = value.len()
+    if n > 1 && value.byte(0) == 34 && value.byte(n - 1) == 34 { value = value[1..n - 1].clone() }
+    change_setting(repo, section, name, value)?
+}
+
+// ---- Putting a commit's files in the folder ----
+
+/// Names that could reach outside the folder, or change the repository itself. A repository from elsewhere can hold any name.
+priv fn is_safe(path: str) -> bool {
+    let from: u64 = 0
+    for i in 0..path.len() + 1 {
+        if i < path.len() && path.byte(i) != 47 { let c = path.byte(i); if c < 32 || c == 92 || c == 58 { return false }; continue }
+        let part = small(path[from..i].clone())
+        let bare = part.len()
+        while bare > 0 && (part.byte(bare - 1) == 46 || part.byte(bare - 1) == 32) { bare -= 1 } // FAT drops these
+        if bare == 0 || part[0..bare] == ".git" || part.starts_with("git~") { return false }
+        from = i + 1
+    }
+    true
+}
+
+priv fn write_files(repo: git.Repo, mut store: git.object.Store, changes: Vec<git.diff.FileDiff>, mut lines: Vec<Line>) needs { std.sys.Fs, Web } fails { Stop } {
+    let kept: std.Map<str, Line> = std.Map.new()
+    for l in lines { kept.insert(l.path.clone(), l.clone()) }
+    let same: std.Map<str, str> = std.Map.new()
+    for c in changes {
+        if !is_safe(c.path) { fail Stop { why: "it has a file with a name that isn't safe: ${c.path}" } }
+        if c.new_mode == 0 { continue }
+        let key = small(c.path)
+        if same.contains_str(key) { say("${c.path} and another file only differ in capital letters, so only one of them is here.") }
+        same.insert(key, c.path.clone())
+    }
+    for c in changes {
+        let path = "${repo.root}/${c.path}"
+        if c.new_mode == 0 { if is_there(path) { delete_file(path)? }; let _ = kept.remove(c.path); continue }
+    }
+    let last_folder = ""
+    let done: u64 = 0
+    for c in changes {
+        let oid = match c.new_oid { .Some(o) => o, .None => continue }
+        let path = "${repo.root}/${c.path}"
+        if c.new_mode & 0xf000 == 0xe000 { // another repository inside this one
+            make_folder(path)?
+            kept.insert(c.path.clone(), Line { path: c.path.clone(), mode: c.new_mode, oid: oid, size: 0, seconds: 0, nanoseconds: 0, stage: 0 })
+            continue
+        }
+        let slash = path.len()
+        while slash > 0 && path.byte(slash - 1) != 47 { slash -= 1 }
+        let folder = path[0..slash - 1].clone()
+        if folder != last_folder { make_folder(folder)?; last_folder = folder }
+        let data = try { store.read_blob(oid)? } catch { std.sys.IoError { kind, path, .. } => fail file_problem(kind, path), e => fail git_problem(e) }
+        write_new(path, data.view_of())?
+        kept.insert(c.path.clone(), line_for(repo, c.path, c.new_mode, oid)?)
+        done += 1
+        if done % 1000 == 0 { say("  $done files so far") }
+    }
+    let out: Vec<Line> = []
+    kept.for_each({ _, l => out.push(l.clone()) })
+    lines = out
+}
+
+/// Changes the folder from one commit's files to another's.
+priv fn move_to(repo: git.Repo, from: Option<git.Oid>, to: git.Oid) -> u64 needs { std.sys.Fs, Web } fails { Stop } {
+    let store = open_store(repo)?
+    let changes = try {
+        let old: Option<git.Oid> = match from { .Some(f) => .Some(store.peel_to_tree(f)?), .None => .None }
+        let new = store.peel_to_tree(to)?
+        git.diff.diff_trees(mut store, old, .Some(new), git.diff.TreeDiffOptions {})?
+    } catch { std.sys.IoError { kind, path, .. } => fail file_problem(kind, path), e => fail git_problem(e) }
+    if from is .Some(_) { // files that nobody has saved mustn't be lost
+        let going: std.Map<str, bool> = std.Map.new() // a file may come back with the same name in other capitals
+        for c in changes { if c.new_mode == 0 { going.insert(small(c.path), true) } }
+        for c in changes { if c.old_mode == 0 && !going.contains_str(small(c.path)) && is_there("${repo.root}/${c.path}") { fail Stop { why: "${c.path} is new there too, and yours isn't saved anywhere. Move it first" } } }
+    }
+    let lines = read_index(repo)?
+    write_files(repo, mut store, changes, mut lines)?
+    write_index(repo, mut lines)?
+    changes.len()
+}

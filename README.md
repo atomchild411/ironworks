@@ -106,6 +106,9 @@ the commands, `demo` for a tour, and `off` or Ctrl-C to quit. Backspace works, C
 | `toolchain/` | Blood 0.0.28 for Apple Silicon Macs (official release), and our own compiler in `toolchain/own` |
 | `tools/builder/` | The assembler and linker that make the kernel, the programs and the UEFI file, in Blood |
 | `tools/on-ironworks/` | Makes Blood's compiler, and that assembler and linker, run on Ironworks, so it can build itself. `docs/userland.md` says how |
+| `tools/secure/` | Programs that use secure connections: `get` and `git`. `build.sh` makes them, and says what it needs |
+| `tools/browser/` | The program `browse`, which shows web pages as text. The engine is Blood Browser's, and isn't in here. `build.sh` says how to get it |
+| `tools/git/` | Our Git. It works on the Mac too, which is how it's checked against the real one |
 
 Needs Homebrew's `qemu`, or Parallels, and two things that aren't in this repository:
 
@@ -258,7 +261,33 @@ Parallels you can ping it from the Mac.
 `lookup example.com` finds the address that belongs to a name, and `fetch example.com` gets a web page.
 It shows the start of the page as plain text, then its size and CRC-32, which you can compare with the
 `crc32` command on a Mac. Any key stops it. Ironworks can start TCP connections but not accept them, and
-has no encryption, so no https. There's no IPv6 yet either.
+there's no IPv6 yet. `fetch` is part of the kernel and has no encryption. For https there's a program:
+
+    get https://example.com              # shows the page
+    get https://example.com page.html    # saves it
+
+It refuses to talk to a computer that can't prove who it is.
+
+To read a page rather than see its code:
+
+    browse news.ycombinator.com            # shows its text
+    browse en.wikipedia.org/wiki/Iron iron.txt
+    browse links example.com               # also says where the links go
+
+It reads the page's styles too, so what a page hides stays hidden. It doesn't run scripts, so pages that are made by scripts come out
+empty, and it doesn't show pictures.
+
+### Git
+
+    git clone https://github.com/atomchild411/ironworks
+    cd ironworks
+    git status
+
+Then `git add`, `git commit -m "What I did"`, `git log`, `git diff`, `git pull` and `git push`. Type `git` for the list. Commits need
+your name and email address first: `git config user.name "Ada"` and `git config user.email ada@example.com`. They become part of every
+commit, so anyone who can see the repository can see them. `push` asks for an access token, which you make on GitHub's website.
+
+`get`, `git` and `browse` aren't made by `./run.sh`. `tools/secure/build.sh` makes the first two, and `tools/browser/build.sh` the last. Put them in `/bin`, with `library/certificates.pem`.
 
 `fetch.blood` is the example to copy: `connect`, `send_data`, `wait_for_data`, then `hang_up`.
 
@@ -373,7 +402,7 @@ programs, which use handles instead. `docs/userland.md` has the plan for what co
 - Wait for every thread you start, once. Until then its memory can't be used again.
 - The functions marked `signal_safe` have no crash recovery: a failed check in one stops the machine with a CPU fault.
 - A thread that crashes loses about 2 MB of memory until Ironworks restarts, because Blood's runtime doesn't give it back.
-- Ironworks has no source of real randomness, so someone on the same network could forge answers to it.
+- Name lookups and the time server's answers aren't protected, so someone on the same network could forge them. A secure connection would notice.
 - The network is checked 100 times a second, so answers can take up to 10 ms longer than they should.
 - Only one program can draw in 3D at a time.
 - Every thread gets an equal turn, so a program that starts hundreds of busy ones makes other windows very slow until you

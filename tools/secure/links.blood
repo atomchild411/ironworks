@@ -1,0 +1,312 @@
+/// Connections to other computers, secure or not, and asking for pages over them.
+///
+/// AWS-LC does the cryptography, and checks that the other computer is the one we asked for. It's given what arrived, and says
+/// what to send. Everything else is here: it never touches the network.
+///
+/// What arrives comes from outside, so every size is checked, and there's a most for everything we keep.
+namespace programs
+
+const LONGEST_HEAD: u64 = 65536
+const LARGEST_BODY: u64 = 1 << 30
+const MOST_MOVES: u64 = 5
+const CERTIFICATES: str = "library/certificates.pem"
+
+/// Why something on the network didn't work, for the person who asked.
+pub struct LinkProblem { why: str }
+
+struct Link { handle: u64, conn: Option<tls.Conn>, rx: Vec<u8>, tx: Vec<u8>, plain: Vec<u8>, is_over: bool }
+
+fn text_of(data: Vec<u8>) -> str { std.text.from_utf8_lossy(data.view_of()) }
+
+fn bytes_of(text: str) -> Vec<u8> {
+    let data: Vec<u8> = []
+    for i: u64 in 0..text.len() { data.push(text.byte(i)) }
+    data
+}
+
+/// The companies we trust to say who a computer belongs to. It's Mozilla's list, in /bin/library.
+fn trusted_companies() -> std.sync.Shared<tls.TrustStore> needs { System } fails { LinkProblem } {
+    let file = open_in(THE_PROGRAMS, bytes_of(CERTIFICATES), MAY_READ)
+    if file.problem != 0 { fail LinkProblem { why: "/bin/$CERTIFICATES is missing, so there's no way to tell who is at the other end" } }
+    let data: Vec<u8> = []
+    while true {
+        let part = read_bytes(file.result, data.len(), LONGEST_COPY)
+        if part.data.len() == 0 || data.len() > 8000000 { break }
+        data.push_bytes(part.data.view_of())
+    }
+    let _ = close_handle(file.result)
+    let store = try { tls.TrustStore.from_pem(data.view_of())? } catch { _ => fail LinkProblem { why: "/bin/$CERTIFICATES is damaged" } }
+    std.sync.Shared.new<tls.TrustStore>(move store)
+}
+
+fn whole_number(text: Vec<u8>) -> Option<u64> {
+    if text.len() == 0 || text.len() > 12 { return .None }
+    let n: u64 = 0
+    for c in text { if c < 48 || c > 57 { return .None }; n = n * 10 + c.to_u64() - 48 }
+    .Some(n)
+}
+
+/// The name the other computer has to prove. It can be an internet address.
+fn name_to_prove(host: Vec<u8>) -> tls.ServerName {
+    let address: u64 = 0
+    let parts: u64 = 0
+    let part: Vec<u8> = []
+    for i: u64 in 0..host.len() + 1 {
+        if i < host.len() && host[i] != 46 { part.push(host[i]); continue }
+        match whole_number(part.clone()) {
+            Option.Some(n) if n < 256 && parts < 4 => { address = address << 8 | n; parts += 1 }
+            _ => return tls.ServerName.Dns { name: text_of(host) }
+        }
+        part = []
+    }
+    if parts == 4 { tls.ServerName.Ip4 { addr: address.to_u32() } } else { tls.ServerName.Dns { name: text_of(host) } }
+}
+
+/// Why a secure connection was refused.
+fn refusal(host: str, error: tls.Error) -> str {
+    match error {
+        tls.Error.Cert { fault, .. } => match fault {
+            tls.CertError.Expired => "$host's certificate has run out, so this may not be $host. Nothing was sent"
+            tls.CertError.NotYetValid => "$host's certificate isn't valid yet. Is the date right? Type date to check. Nothing was sent"
+            tls.CertError.UnknownIssuer => "nobody we trust says that this is $host. Nothing was sent"
+            tls.CertError.NameMismatch => "this computer's certificate is for another name, so it isn't $host. Nothing was sent"
+            other => "$host's certificate isn't acceptable (${other}). Nothing was sent"
+        }
+        tls.Error.Alert { code, .. } => "$host refused the secure connection (alert $code). It may not know TLS 1.3"
+        tls.Error.Truncated { .. } => "the secure connection was cut off"
+        other => "the secure connection with $host went wrong (${other})"
+    }
+}
+
+fn send_waiting(mut l: Link) needs { System } fails { LinkProblem } {
+    if l.tx.len() == 0 { return }
+    let problem = write_bytes(l.handle, l.tx, 0)
+    l.tx.clear()
+    if problem != 0 { fail LinkProblem { why: network_problem_text(problem) } }
+}
+
+/// Takes in what has arrived, waiting for some. False if the other side has sent everything.
+fn take_in(mut l: Link) -> bool needs { System } fails { LinkProblem } {
+    let part = read_bytes(l.handle, 0, LONGEST_COPY)
+    if part.problem != 0 { fail LinkProblem { why: network_problem_text(part.problem) } }
+    if l.conn is .Some(_) { l.rx.push_bytes(part.data.view_of()) } else { l.plain.push_bytes(part.data.view_of()) }
+    part.data.len() != 0
+}
+
+/// Connects, and if it should be secure, doesn't return before the other side has proved who it is.
+fn open_link(host: Vec<u8>, port: u64, is_secure: bool, companies: std.sync.Shared<tls.TrustStore>) -> Link needs { System, tls.Tls } fails { LinkProblem } {
+    let connected = connect_to(host, port)
+    if connected.problem != 0 { fail LinkProblem { why: network_problem_text(connected.problem) } }
+    let l = Link { handle: connected.result, conn: .None, rx: [], tx: [], plain: [], is_over: false }
+    try { if is_secure { make_secure(mut l, host, companies)? } } catch { LinkProblem { why } => { close_link(move l); fail LinkProblem { why: why } } }
+    l
+}
+
+fn make_secure(mut l: Link, host: Vec<u8>, roots: std.sync.Shared<tls.TrustStore>) needs { System, tls.Tls } fails { LinkProblem } {
+    let name = text_of(host)
+    let now = std.time.Timestamp { ns: ask_machine(ASK_TIME).to_i64() * 1000 }
+    let seed = [0u8; 32] // AWS-LC doesn't use it. It asks the kernel for random numbers itself
+    let conn = try { tls.Tls.open_client(name_to_prove(host), roots, ["http/1.1"], [], seed, now)? } catch { error => fail LinkProblem { why: refusal(name, error) } }
+    match std.mem.replace<Option<tls.Conn>>(mut l.conn, .Some(move conn)) { .Some(old) => tls.Tls.close(move old), .None => () }
+    while true {
+        let error: Option<tls.Error> = .None
+        let done = false
+        match l.conn {
+            .Some(c) => try { done = !(tls.Tls.step(c, mut l.rx, mut l.tx)? is .NeedMore) } catch { e => error = .Some(e) }
+            .None => ()
+        }
+        if error is .Some(e) {
+            try { send_waiting(mut l)? } catch { _ => () } // tells them why, if they're still there
+            fail LinkProblem { why: refusal(name, e) }
+        }
+        send_waiting(mut l)?
+        if done { return }
+        if !take_in(mut l)? { fail LinkProblem { why: "$name hung up before the connection was secure" } }
+    }
+}
+
+fn send_over(mut l: Link, data: Vec<u8>) needs { System, tls.Tls } fails { LinkProblem } {
+    match l.conn {
+        .Some(c) => try { tls.Tls.seal_pair(c, data.view_of(), [], mut l.tx)? } catch { e => fail LinkProblem { why: refusal("the other side", e) } }
+        .None => l.tx.push_bytes(data.view_of())
+    }
+    send_waiting(mut l)?
+}
+
+/// Adds what arrives next to `l.plain`. False when there won't be more. Then `is_over` says whether the other side meant to stop:
+/// without that, someone in between may have cut it short.
+fn receive(mut l: Link) -> bool needs { System, tls.Tls } fails { LinkProblem } {
+    let before = l.plain.len()
+    while true {
+        let error: Option<tls.Error> = .None
+        let opened: tls.Opened = tls.Opened.NeedMore
+        match l.conn {
+            .Some(c) => try { opened = tls.Tls.open_record(c, mut l.rx, mut l.plain, mut l.tx)? } catch { e => error = .Some(e) }
+            .None => { let more = take_in(mut l)?; if !more { l.is_over = true }; return more }
+        }
+        if error is .Some(e) { fail LinkProblem { why: refusal("the other side", e) } }
+        send_waiting(mut l)?
+        match opened {
+            .NeedMore => { if l.plain.len() > before { return true }; if !take_in(mut l)? { return false } }
+            .Data | .Handled => () // there may be more that's complete
+            _ => { l.is_over = true; return l.plain.len() > before }
+        }
+    }
+    false
+}
+
+fn close_link(move l: Link) needs { System, tls.Tls } {
+    let Link { handle, conn, tx, .. } = move l
+    match move conn {
+        .Some(c) => { let _ = tls.Tls.close_notify(move c, mut tx); if tx.len() > 0 { let _ = write_bytes(handle, tx, 0) } }
+        .None => ()
+    }
+    let _ = close_handle(handle)
+}
+
+// ---- Pages ----
+
+struct Address { is_secure: bool, host: Vec<u8>, port: u64, path: Vec<u8> }
+
+fn begins(data: Vec<u8>, at: u64, text: str) -> bool {
+    if at + text.len() > data.len() { return false }
+    for i: u64 in 0..text.len() { if small_letter(data[at + i]) != text.byte(i) { return false } }
+    true
+}
+fn small_letter(c: u8) -> u8 { if c >= 65 && c <= 90 { c + 32 } else { c } }
+
+/// Takes an address such as https://example.com/page apart. Without the start, it's secure.
+fn read_address(text: Vec<u8>) -> Address fails { LinkProblem } {
+    let wrong = "that isn't an address I can use. They look like https://example.com/page"
+    let secure = true
+    let at: u64 = 0
+    if begins(text, 0, "https://") { at = 8 } else if begins(text, 0, "http://") { at = 7; secure = false }
+    let host: Vec<u8> = []
+    while at < text.len() && text[at] != 47 && text[at] != 58 && text[at] != 63 && text[at] != 35 { host.push(small_letter(text[at])); at += 1 }
+    let port: u64 = if secure { 443 } else { 80 }
+    if at < text.len() && text[at] == 58 {
+        at += 1
+        let digits: Vec<u8> = []
+        while at < text.len() && text[at] != 47 { digits.push(text[at]); at += 1 }
+        port = whole_number(digits) ?? 0
+    }
+    let path: Vec<u8> = []
+    if at >= text.len() || text[at] != 47 { path.push(47) }
+    while at < text.len() && text[at] != 35 { path.push(text[at]); at += 1 }
+    for c in host { if !(c >= 97 && c <= 122 || c >= 48 && c <= 57 || c == 45 || c == 46) { fail LinkProblem { why: wrong } } }
+    for c in path { if c <= 32 || c >= 127 { fail LinkProblem { why: wrong } } }
+    if host.len() == 0 || host.len() > 253 || port == 0 || port > 65535 { fail LinkProblem { why: wrong } }
+    Address { is_secure: secure, host: host, port: port, path: path }
+}
+
+fn full_address(a: Address) -> str {
+    let normal: u64 = if a.is_secure { 443 } else { 80 }
+    "${if a.is_secure { "https" } else { "http" }}://${text_of(a.host)}${if a.port == normal { "" } else { ":${a.port}" }}${text_of(a.path)}"
+}
+
+/// What to ask for. `extra` is more lines for the top, each ending in \r\n.
+struct Question { method: str, extra: str, body: Vec<u8>, accept: str = "*/*" }
+struct Page { status: u64, head: Vec<u8>, body: Vec<u8>, address: Address }
+
+/// The value of a line at the top of a page, such as "content-length".
+fn head_value(head: Vec<u8>, name: str) -> Option<Vec<u8>> {
+    let at: u64 = 0
+    while at < head.len() {
+        let end = at
+        while end < head.len() && head[end] != 10 { end += 1 }
+        if begins(head, at, name) && at + name.len() < end && head[at + name.len()] == 58 {
+            let from = at + name.len() + 1
+            let to = end
+            while from < to && head[from] <= 32 { from += 1 }
+            while to > from && head[to - 1] <= 32 { to -= 1 }
+            return .Some(std.slice.to_vec(head[from..to]))
+        }
+        at = end + 1
+    }
+    .None
+}
+
+/// Asks for a page, and for where it has moved to if the answer says so. It never goes from a secure one to one that isn't.
+/// `extra` can have a password in it, so it only goes to the computer that we were told to ask.
+fn ask_for(first: Vec<u8>, asked: Question, companies: std.sync.Shared<tls.TrustStore>) -> Page needs { System, tls.Tls } fails { LinkProblem } {
+    let address = read_address(first)?
+    let question = asked.clone()
+    for _ in 0..MOST_MOVES + 1 {
+        let l = open_link(address.host, address.port, address.is_secure, companies)?
+        let page = try { ask_once(mut l, address, question)? } catch { LinkProblem { why } => { close_link(move l); fail LinkProblem { why: why } } }
+        close_link(move l)
+        let moved = page.status == 301 || page.status == 302 || page.status == 303 || page.status == 307 || page.status == 308
+        if !moved || question.method != "GET" { return page }
+        let to = head_value(page.head, "location") ?? []
+        if to.len() == 0 { return page }
+        if to[0] == 47 && !begins(to, 0, "//") { let here = address; here.path = to; address = here; continue }
+        let next = read_address(to)?
+        if address.is_secure && !next.is_secure { fail LinkProblem { why: "it wants to send us to an address that isn't secure" } }
+        if next.host != address.host || next.port != address.port { question.extra = "" }
+        address = next
+    }
+    fail LinkProblem { why: "it keeps sending us somewhere else" }
+}
+
+fn ask_once(mut l: Link, address: Address, question: Question) -> Page needs { System, tls.Tls } fails { LinkProblem } {
+    let normal: u64 = if address.is_secure { 443 } else { 80 }
+    let port = if address.port == normal { "" } else { ":${address.port}" }
+    let size = if question.body.len() > 0 || question.method == "POST" { "Content-Length: ${question.body.len()}\r\n" } else { "" }
+    let data = bytes_of("${question.method} ${text_of(address.path)} HTTP/1.1\r\nHost: ${text_of(address.host)}$port\r\nUser-Agent: Ironworks\r\nAccept: ${question.accept}\r\nConnection: close\r\n$size${question.extra}\r\n")
+    data.push_bytes(question.body.view_of())
+    send_over(mut l, data)?
+
+    let cut = "the answer was cut off"
+    let end: u64 = 0
+    let status: u64 = 0
+    while true { // a 1xx answer only says that the real one is coming
+        end = 0
+        let looked: u64 = 3
+        while true {
+            while looked < l.plain.len() && !(l.plain[looked] == 10 && l.plain[looked - 1] == 13 && l.plain[looked - 2] == 10 && l.plain[looked - 3] == 13) { looked += 1 }
+            if looked < l.plain.len() { end = looked + 1; break }
+            if l.plain.len() > LONGEST_HEAD { fail LinkProblem { why: "the answer starts with far too much" } }
+            if !receive(mut l)? { fail LinkProblem { why: cut } }
+        }
+        if !begins(l.plain, 0, "http/1.") || end < 12 { fail LinkProblem { why: "that isn't a web server" } }
+        status = whole_number(std.slice.to_vec(l.plain[9..12])) ?? 0
+        if status >= 200 { break }
+        l.plain = std.slice.to_vec(l.plain[end..l.plain.len()])
+    }
+    let head = std.slice.to_vec(l.plain[0..end])
+    let page = Page { status: status, head: head, body: [], address: address.clone() }
+    if question.method == "HEAD" || status == 204 || status == 304 { return page }
+
+    if begins(head_value(page.head, "transfer-encoding") ?? [], 0, "chunked") {
+        let at = end
+        while true { // each piece has its size before it, and the last one's is 0
+            let piece: u64 = 0
+            let digits: u64 = 0
+            let in_number = true
+            while true {
+                if at == l.plain.len() { if !receive(mut l)? { fail LinkProblem { why: cut } } }
+                let c = small_letter(l.plain[at])
+                at += 1
+                if c == 10 { break }
+                let n: u64 = if c >= 48 && c <= 57 { c.to_u64() - 48 } else if c >= 97 && c <= 102 { c.to_u64() - 87 } else { 99 }
+                if n == 99 { in_number = false }
+                if in_number { piece = piece * 16 + n; digits += 1; if digits > 8 { fail LinkProblem { why: "the answer is broken" } } }
+            }
+            if digits == 0 { fail LinkProblem { why: "the answer is broken" } }
+            if piece == 0 { return page }
+            if page.body.len() + piece > LARGEST_BODY { fail LinkProblem { why: "the answer is too big" } }
+            while l.plain.len() < at + piece + 2 { if !receive(mut l)? { fail LinkProblem { why: cut } } }
+            page.body.push_bytes(l.plain[at..at + piece])
+            at += piece + 2
+            if at > 1000000 { l.plain = std.slice.to_vec(l.plain[at..l.plain.len()]); at = 0 } // what's been read can go
+        }
+    }
+    let told = head_value(page.head, "content-length")
+    let wanted = match told { .Some(t) => match whole_number(t) { .Some(n) => n, .None => fail LinkProblem { why: "the answer is broken" } }, .None => LARGEST_BODY }
+    if told is .Some(_) && wanted > LARGEST_BODY { fail LinkProblem { why: "the answer is too big" } }
+    while l.plain.len() - end < wanted && receive(mut l)? { }
+    let got = l.plain.len() - end
+    if told is .Some(_) && got < wanted || told is .None && !l.is_over { fail LinkProblem { why: cut } }
+    page.body = std.slice.to_vec(l.plain[end..end + if got < wanted { got } else { wanted }])
+    page
+}

@@ -66,9 +66,9 @@ They follow [users-and-rights.md](users-and-rights.md): a program can only use w
 The number goes in `x8` and the rest from `x0` on. The answer comes back in two parts: `x0` says what went wrong,
 or 0, and `x1` has the result. So a result can never be mistaken for a problem.
 
-There are 25 so far: end, write, read, open, close, share, ask, list, make a folder, delete, get memory,
+There are 29 so far: end, write, read, open, close, share, ask, list, make a folder, delete, get memory,
 return memory, clear memory but keep the addresses, start a thread, end a thread, wait for a number to change, wake whoever waits, ask about the machine, start a program, wait for a program, stop a program,
-move a file or folder, set a file's size, look at a file without opening it, and list many files at once:
+move a file or folder, set a file's size, look at a file without opening it, list many files at once, get random numbers, connect to another computer, wait for a connection, and look up an address:
 `kernel/programs/calls.blood` has their numbers. Numbers are never reused, and a call never changes what it means. If one turns out wrong, it
 gets a replacement with a new number.
 
@@ -271,7 +271,6 @@ sees as `/here`, and `/bin`. What's simpler than on Unix:
 - A file is saved when it's closed, not before, even if the program asks.
 - There are no links, and a locked file isn't locked for other programs.
 - It does one thing at once for each GB of memory, up to the number of cores. By itself the compiler would want 2 GB for each.
-- Random numbers come from the clock, so this mustn't be used for anything secret.
 - 54 functions, such as the ones for the network, only print their name and fail.
 - Only release builds work, because that's all the library is made for.
 - `/` can be opened, but not listed. It only leads to the folders above.
@@ -313,19 +312,60 @@ What could still be gained:
 `BLOOD_NATIVE_ARM64=half0` and `half1` are for testing. Each gives half the functions to LLVM, so the two
 kinds of code call each other all the time.
 
+## The network, for programs
+
+A program gets a handle for the network, next to its terminal and its folder. Writing with it means connecting, and reading means
+looking up addresses, so a program can be given one, both or neither. A connection is a handle too: you read, write and close it like a
+file. What arrives waits in the kernel, up to 64 KB, and the other side is told to hold on when that's full.
+
+There can be 24 connections at a time on the whole machine. A program can't wait for others to connect to it yet.
+
+Random numbers come from the kernel. Parallels has no device for them, so they come from tiny differences in how long things take,
+mixed with SHA-256. `kernel/hardware/random.blood` says how, and how much they were measured to be worth. If they look too regular, there
+are none, and secure connections say they can't start.
+
 ## Secure connections (TLS)
 
-Decided: AWS-LC, which is what Blood's README recommends for real use, through its `tls.awslc` and `crypto.awslc`
-packages. Blood's own TLS isn't finished or audited. It runs as a program, not in the kernel. It bends the rule about outside tools,
-which is fine for now: we need something, and security code isn't the place to start from nothing. AWS-LC does its work in
-memory, so the network stays our job. It needs these from us first:
+AWS-LC does the cryptography, which is what Blood's README recommends for real use, through its `tls.awslc` package. Blood's own
+TLS isn't finished or audited. It runs in the program that uses it, never in the kernel. It bends the rule about outside tools,
+which is fine for now: we need something, and security code isn't the place to start from nothing.
 
-1. **Network calls for programs.** Only the kernel can use the network now.
-2. **Real random numbers.** Ours come from the clock, so someone could guess the keys.
-3. **A list of trusted certificate authorities**, and the right date, which we have.
-4. **The C functions it calls.** It's written in C and comes as a ready-made library. The Linux ARM one is the closest to
-   our programs, and nobody has tried linking it. Blood's own small C file that goes with it has to be compiled on the
-   Mac, because Ironworks has no C compiler.
+It comes ready-made for Linux, and our linker reads that. `tools/secure/c_functions.c` has the C functions it expects. Those and
+Blood's own small C file are compiled on the Mac with clang, because Ironworks has no C compiler. So programs that use
+secure connections can't be built on Ironworks yet.
+
+`tools/secure/links.blood` has the connections and asks for pages. It only speaks TLS 1.3. It refuses a certificate that has run
+out, isn't valid yet, is for another name, or comes from a company that isn't on Mozilla's list, which is in
+`/bin/library/certificates.pem`. An answer that was cut off is refused too, and so is going from a secure address to an
+insecure one.
+
+Not done: a time limit for a server that stays silent (Ctrl-C works), TLS 1.2, and using the CPU's own instructions for
+encryption. Without those it reached about 16 MB a second in Parallels.
+
+## The browser
+
+`browse` uses the engine of [Blood Browser](https://github.com/context-dot-dev/blood-browser), which is written in Blood and can't reach the
+network or a file by itself. It sends a message for everything it wants, and `tools/browser/browse/browse.blood` answers: pages and style
+sheets, and nothing else. So a page can't read your files or make the browser visit other places behind your back.
+
+Its makers use Blood 0.0.21. `tools/browser/engine.patch` has the small changes for ours. Our own generator and linker make all of it, 360,000
+lines and a 42 MB program. That takes too much memory to do on Ironworks for now.
+
+The engine can also run scripts and draw pages. Drawing one in a window is the next step: it needs fonts, and a call to show a picture.
+
+## Git
+
+`tools/git` is a Git of our own. Blood's `git` package does the reading, and this adds the rest: new commits, downloading, sending,
+and putting files in the folder. It knows `init`, `clone`, `status`, `diff`, `add`, `commit`, `log`, `pull`, `push` and `config`.
+
+What comes from another computer isn't trusted. Every object in a download is unpacked and its name worked out again before any of
+it is used. Names that could reach outside the folder or into `.git` are refused, also the ways around that which FAT allows.
+
+`push` asks for an access token each time, doesn't show it, doesn't save it, and only sends it over a secure connection.
+
+Not done: switching branches, and combining your commits with someone else's when you both have new ones. `pull` says so and changes
+nothing. FAT has no links and doesn't know which files are programs. Links become small files with the address in them. Both are
+kept as they were when you commit.
 
 ## Known gaps
 

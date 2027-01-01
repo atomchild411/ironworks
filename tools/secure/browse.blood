@@ -1,0 +1,70 @@
+/// Shows a page of the web as text, or saves it: browse example.com [FILE]
+/// The page is read by Blood Browser's engine. This gives it the web, over links.blood.
+namespace programs
+
+extern service Keep { @c_symbol("program_browse") fn browse() -> std.ffi.CFn<u64> }
+
+@export("program_keep")
+pub fn keep() -> bool { provide { Keep } { Keep.browse().is_null() } }
+
+layer OverLinks: browse.Web needs { System, tls.Tls } {
+    fn get(address: str, accept: str) -> browse.Answer fails { browse.Stop } {
+        try {
+            let companies = trusted_companies()?
+            let question = Question { method: "GET", extra: "Accept-Language: en\r\n", body: [], accept: accept.clone() }
+            let answer: Result<Page, LinkProblem> = try ask_for(bytes_of(address), question, companies)
+            std.sync.Shared.release<tls.TrustStore>(move companies)
+            let page = answer?
+            let head: Vec<net.Header> = []
+            for line in text_of(page.head).split("\r\n") {
+                let colon = line.find(":") ?? 0
+                if colon > 0 { head.push(net.Header { name: net.lower(line[0..colon].clone()), value: line[colon + 1..line.len()].trim().clone() }) }
+            }
+            browse.Answer { status: page.status.to_u16(), head: head, body: page.body, address: full_address(page.address) }
+        } catch { LinkProblem { why } => fail browse.Stop { why: why } }
+    }
+    fn now_ms() -> f64 { (ask_machine(ASK_TIME) / 1000).to_f64() }
+    fn seed() -> [u8; 32] {
+        let seed = [0u8; 32]
+        if random_bytes(32) is .Some(r) { for i: u64 in 0..32 { seed[i] = r[i] } }
+        seed
+    }
+}
+
+@export("program_browse")
+pub fn browse_program(_terminal: u64, _folder: u64, words: u64, size: u64) {
+    provide { System, Arguments, Variables, FileTable, std.tasks.PoolTasks, tls.awslc.Sys, tls.awslc.Live, OverLinks } {
+        pass_words(words, size, "browse")
+        let given = words_from(words, size)
+        let links = given.len() > 0 && text_of(given[0]) == "links"
+        let first: u64 = if links { 1 } else { 0 }
+        if given.len() <= first || given.len() > first + 2 {
+            print(THE_TERMINAL, "Say which page, and a file to save its text in if you like, such as: browse example.com page.txt\nTo see where its links go: browse links example.com\n")
+            return
+        }
+        let address = text_of(given[first])
+        if !address.starts_with("https://") && !address.starts_with("http://") { address = "https://$address" }
+        let text = try { browse.page_text(address, links)? } catch { browse.Stop { why } => { print(THE_TERMINAL, "$why.\n"); exit(1); return } }
+        if text.trim().is_empty() { print(THE_TERMINAL, "There's no text on that page. It may need scripts, which this doesn't run.\n"); return }
+        // The page comes from someone else, so what could control the terminal is left out.
+        let shown: Vec<u8> = []
+        let all = bytes_of(text)
+        let i: u64 = 0
+        while i < all.len() {
+            let c = all[i]
+            i += 1
+            if c == 0xC2 && i < all.len() && all[i] < 0xA0 { i += 1; continue } // the second set of control characters, as UTF-8
+            if c >= 32 && c != 127 || c == 10 || c == 9 { shown.push(c) }
+        }
+        shown.push(10)
+        if given.len() == first + 1 { print_bytes(THE_TERMINAL, shown); return }
+        let name = given[first + 1].clone()
+        let file = open_in(THE_FOLDER, name, MAY_WRITE | OPEN_NEW)
+        let problem = file.problem
+        if problem == 0 { problem = write_bytes(file.result, shown, 0) }
+        if problem == 0 { problem = close_handle(file.result) } // now it's saved
+        if problem != 0 { print_problem(THE_TERMINAL, name, problem); exit(1) }
+    }
+}
+
+pub fn main() {}

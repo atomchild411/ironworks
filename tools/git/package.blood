@@ -1,0 +1,9 @@
+/// A Git tool: making, changing and sharing repositories. Blood's own `git` package does the reading.
+Package {
+    name: "gittool"
+    caps: [.Env, .Fs]
+    deps: [
+        Dep { name: "git", caps: [.Env, .Fs], allow_ffi: true }
+        Dep { name: "diff", caps: [], allow_ffi: true }
+    ]
+}
