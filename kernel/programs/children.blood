@@ -1,0 +1,155 @@
+/// Programs that other programs start.
+///
+/// A program gives the one it starts some of its own handles, with the same rights or fewer. That's all the new one
+/// gets, so together they can do no more than the first one could alone.
+///
+/// It gets a handle for the program it started. When the last of those is closed, or it ends itself, the program it
+/// started is stopped. So nothing is ever left running that nobody knows about. Ctrl-C stops them all, because they
+/// belong to the same terminal.
+///
+/// The new program's record stays until then, to say why it ended. Everything else goes as soon as it's over.
+namespace bloodos
+
+// What a program sends along when it starts another: how many handles it gives, each with what the new one may do, and
+// then its words, with a 0 after each. The new program finds the handles under the numbers 1, 2 and so on, in the
+// same order.
+const GIFTS_HEADER: u64 = 8
+const GIFT_SIZE: u64 = 16 // the handle, then what it allows
+
+const MOST_CHILDREN: u64 = 240 // on the whole machine, so that you can always start one from a terminal
+const MEMORY_FOR_CHILD: u64 = 0x80000 // what the kernel needs for one, about
+
+/// Starts the program in this file. Needs the first program's files turn.
+fn start_child(program: u64, file: Memory, address: u64, size: u64) -> Answer needs { Cpu, Place, VisitThread } {
+    if size > LONGEST_COPY { return refuse(ANSWER_TOO_BIG) }
+    if size < GIFTS_HEADER { return refuse(ANSWER_BAD_MEMORY) }
+    if handle_count(program) >= MOST_HANDLES { return refuse(ANSWER_TOO_MANY) }
+    if is_family_ending(program) { return refuse(ANSWER_FAILED) }
+    if !has_memory_for(MEMORY_FOR_CHILD) { return refuse(ANSWER_TOO_BIG) }
+    if !has_room_for_thread() { return refuse(ANSWER_TOO_MANY) }
+
+    let gifts = take_memory(size) // a copy, so that another thread can't change it while we look
+    if gifts.size == 0 { return refuse(ANSWER_TOO_BIG) }
+    if !copy_from_program(program, address, gifts) { return_memory(gifts); return refuse(ANSWER_BAD_MEMORY) }
+    let child = make_program(MOST_CHILDREN)
+    if child == 0 { return_memory(gifts); return refuse(ANSWER_TOO_MANY) }
+    Cpu.store64(child + P_STARTED_BY, program)
+    Cpu.store64(child + P_OWNER, OWNER_PROGRAMS + (Cpu.load64(child + P_TABLES) >> TABLES_NUMBER))
+
+    let problem = fill_child(program, child, file, gifts)
+    return_memory(gifts)
+    if problem == ANSWER_FINE {
+        let thread = start_thread(VisitThread.child(), child)
+        Cpu.store64(child + P_THREAD, thread)
+        if thread == 0 { problem = ANSWER_FAILED }
+    }
+    if problem != ANSWER_FINE { free_program(child); release(child); return refuse(problem) }
+    fine(hand_to(program, A_PROGRAM, [], Memory { start: child, size: 0 }, false, MAY_READ | MAY_WRITE))
+}
+
+/// Whether this program, or the one that started it, or the one before that, has to stop. Then it can't start any more,
+/// or a family could grow as fast as we stop it.
+fn is_family_ending(program: u64) -> bool needs { Cpu } {
+    let p = program
+    while p != 0 {
+        if Cpu.load64(p + P_ENDING) == 1 { return true }
+        p = Cpu.load64(p + P_STARTED_BY) // that one's record stays for as long as this program is here
+    }
+    false
+}
+
+/// Gives a new program its code, its handles and its words. Returns an answer's problem.
+fn fill_child(program: u64, child: u64, file: Memory, gifts: Memory) -> u64 needs { Cpu, Place } {
+    let count = get64(gifts, 0)
+    if count > MOST_HANDLES || GIFTS_HEADER + count * GIFT_SIZE > gifts.size { return ANSWER_BAD_MEMORY }
+    for i: u64 in 0..count {
+        let gift = part_of(gifts, GIFTS_HEADER + i * GIFT_SIZE, GIFT_SIZE)
+        let problem = give_to_child(program, child, get64(gift, 0), get64(gift, 8))
+        if problem != ANSWER_FINE { return problem }
+    }
+
+    let start: u64 = 0
+    let wrong = load_program(child, file, mut start)
+    if wrong == NO_ROOM_FOR_PROGRAM { return ANSWER_TOO_BIG }
+    if wrong.len() > 0 { return ANSWER_NOT_A_PROGRAM }
+    let from = GIFTS_HEADER + count * GIFT_SIZE
+    let words = list_from(part_of(gifts, from, gifts.size - from))
+    if prepare_program(child, start, words) { ANSWER_FINE } else { ANSWER_TOO_BIG }
+}
+
+/// Gives a new program the same thing that one of the first one's handles stands for.
+fn give_to_child(program: u64, child: u64, number: u64, allows: u64) -> u64 needs { Cpu, Place } {
+    let at = find_handle(program, number)
+    if at == NO_HANDLE { return ANSWER_NOT_YOURS }
+    if allows & get64(handle_at(program, at), HANDLE_ALLOWS) != allows { return ANSWER_NOT_ALLOWED } // the same or less, never more
+    let thing = thing_at(program, get64(handle_at(program, at), HANDLE_THING))
+    let kind = get64(thing, THING_KIND)
+    if kind == A_PROGRAM { return ANSWER_WRONG_KIND } // it can only have one parent
+    let path = path_of_thing(thing)
+    let data = no_memory()
+    if kind == A_FILE {
+        let open = find_open_file(child, path)
+        if open != NO_HANDLE { let _ = add_handle(child, open, allows); return ANSWER_FINE }
+        // It gets a copy of what the first one sees now, even if that isn't on the disk yet.
+        let size = data_of(thing).size
+        if size > 0 {
+            if !has_memory_for(size) { return ANSWER_TOO_BIG }
+            data = take_memory(size)
+            if data.size == 0 { return ANSWER_TOO_BIG }
+            copy_into(data, 0, data_of(thing))
+        }
+    }
+    if hand_to(child, kind, path, data, false, allows) == 0 { ANSWER_TOO_BIG } else { ANSWER_FINE }
+}
+
+@export("blood_run_child")
+pub fn blood_run_child(child: u64) needs { Cpu, Place, VisitThread } {
+    use_program(child)
+    run_first_visit(child)
+    end_program_memory()
+}
+
+/// The last thing that a child's own thread does with its record.
+fn say_child_is_over(child: u64) needs { Cpu, Place } {
+    Cpu.store64(child + P_IS_OVER, 1)
+    let _ = wake_in_program(Cpu.load64(child + P_STARTED_BY), child + P_IS_OVER, MOST_VISITS)
+}
+
+/// Stops a child if it's still going, waits until it's gone, and forgets it.
+fn end_child(child: u64) needs { Cpu, Place } {
+    end_program(child, WAS_STOPPED, 0)
+    wait_for_thread(Cpu.load64(child + P_THREAD))
+    release(child)
+}
+
+/// Waits until a child is over. The result is why it ended.
+fn wait_for_child(program: u64, number: u64, nanoseconds: u64) -> Answer needs { Cpu, Place } {
+    take_program_turn(program, P_FILES_TURN)
+    let at = find_handle(program, number)
+    let allows = if at == NO_HANDLE { 0 } else { get64(handle_at(program, at), HANDLE_ALLOWS) }
+    let place = if at == NO_HANDLE { 0 } else { get64(handle_at(program, at), HANDLE_THING) }
+    let thing = thing_at(program, place)
+    let problem = if at == NO_HANDLE { ANSWER_NOT_YOURS } else if get64(thing, THING_KIND) != A_PROGRAM { ANSWER_WRONG_KIND } else if allows & MAY_READ == 0 { ANSWER_NOT_ALLOWED } else { ANSWER_FINE }
+    // Keep it while we wait, even if another thread closes the handle. But let the others have their files.
+    if problem == ANSWER_FINE { set64(thing, THING_USES, get64(thing, THING_USES) + 1) }
+    end_program_turn(program, P_FILES_TURN)
+    if problem != ANSWER_FINE { return refuse(problem) }
+
+    let child = get64(thing, THING_DATA)
+    let thread = Cpu.this_thread()
+    let until = clock_after(nanoseconds)
+    let is_over = false
+    while true {
+        note_wait(thread, child + P_IS_OVER) // say that we're waiting before looking, as in wait_in_program
+        is_over = Cpu.load64(child + P_IS_OVER) == 1
+        if is_over || is_program_ending(thread) || Cpu.clock() >= until { break }
+        Cpu.request(REQUEST_WAIT_FOR_WAKE, until)
+    }
+    note_wait(thread, 0)
+    let reason = Cpu.load64(child + P_PROBLEM)
+
+    take_program_turn(program, P_FILES_TURN)
+    let _ = drop_use(program, place)
+    end_program_turn(program, P_FILES_TURN)
+    if is_over { fine(reason) } else { refuse(ANSWER_TIME_UP) }
+}

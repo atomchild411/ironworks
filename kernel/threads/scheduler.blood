@@ -92,6 +92,20 @@ fn take_unused_thread() -> u64 needs { Cpu, Place } {
     found
 }
 
+/// How many threads there are that haven't finished.
+fn busy_threads() -> u64 needs { Cpu, Place } {
+    let first = Place.first_thread().raw()
+    let count: u64 = 1
+    let saved = Cpu.lock(Place.scheduler_lock().raw())
+    let thread = Cpu.load64(first + THREAD_NEXT)
+    while thread != first {
+        if Cpu.load64(thread + THREAD_STATE) != UNUSED { count += 1 }
+        thread = Cpu.load64(thread + THREAD_NEXT)
+    }
+    Cpu.unlock(Place.scheduler_lock().raw(), saved)
+    count
+}
+
 fn can_run(thread: u64, now: u64) -> bool needs { Cpu, Place } {
     let state = Cpu.load64(thread + THREAD_STATE)
     let waiting_for = Cpu.load64(thread + THREAD_WAITING_FOR)

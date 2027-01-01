@@ -21,5 +21,6 @@ program wc
 program tree
 program tee
 program primes
+program time
 program trespass
     .skip   48                      // no more

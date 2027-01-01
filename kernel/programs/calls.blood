@@ -34,6 +34,10 @@ const CALL_ASK_MACHINE: u64 = 17 // one of these:
 
 const CALL_CLEAR_MEMORY: u64 = 18 // address, size: it's done with what's there, but keeps the addresses. They hold zeros after that
 
+const CALL_START_PROGRAM: u64 = 19 // handle of its file, address and size of what to give it: see children.blood. The result is a handle
+const CALL_WAIT_FOR_PROGRAM: u64 = 20 // handle, for how many nanoseconds at most. The result is why it ended: see program_threads.blood
+const CALL_STOP_PROGRAM: u64 = 21 // handle
+
 const ASK_CLOCK: u64 = 0 // nanoseconds, from any moment. Only differences mean something
 const ASK_TIME: u64 = 1 // microseconds since 1970, or 0 if we don't know
 const ASK_CORES: u64 = 2
@@ -59,6 +63,7 @@ const ANSWER_FAILED: u64 = 9 // the disk is full, say
 const ANSWER_TOO_MANY: u64 = 10
 const ANSWER_CHANGED: u64 = 11 // CALL_WAIT: the number already changed
 const ANSWER_TIME_UP: u64 = 12
+const ANSWER_NOT_A_PROGRAM: u64 = 13 // or a damaged one
 
 struct Answer { problem: u64, result: u64 }
 
@@ -76,7 +81,8 @@ fn answer_call(program: u64, number: u64, a: u64, b: u64, c: u64, d: u64) -> Ans
     if number == CALL_WAIT { return wait_in_program(program, a, b, c) }
     if number == CALL_WAKE { return fine(wake_in_program(program, a, b)) }
     if number == CALL_ASK_MACHINE { return if a == ASK_OWN_MEMORY { fine(Cpu.load64(program + P_REAL_MEMORY)) } else { answer_about_machine(a) } }
-    if number == 0 || number > CALL_DELETE { return refuse(ANSWER_NO_SUCH_CALL) }
+    if number == CALL_WAIT_FOR_PROGRAM { return wait_for_child(program, a, b) }
+    if number == 0 || number > CALL_DELETE && number != CALL_START_PROGRAM && number != CALL_STOP_PROGRAM { return refuse(ANSWER_NO_SUCH_CALL) }
 
     // The rest is about handles.
     take_program_turn(program, P_FILES_TURN)
@@ -94,7 +100,7 @@ fn answer_call(program: u64, number: u64, a: u64, b: u64, c: u64, d: u64) -> Ans
     answer
 }
 
-fn answer_about_handle(program: u64, number: u64, at: u64, allows: u64, place: u64, b: u64, c: u64, d: u64) -> Answer needs { Cpu, Place } {
+fn answer_about_handle(program: u64, number: u64, at: u64, allows: u64, place: u64, b: u64, c: u64, d: u64) -> Answer needs { Cpu, Place, VisitThread } {
     if number == CALL_CLOSE { return fine_unless(drop_handle(program, at)) }
     let thing = thing_at(program, place)
     let kind = get64(thing, THING_KIND)
@@ -122,6 +128,18 @@ fn answer_about_handle(program: u64, number: u64, at: u64, allows: u64, place: u
         if d >= data.size { return fine(0) }
         let count = smaller(c, data.size - d)
         return if copy_to_program(program, b, part_of(data, d, count)) { fine(count) } else { refuse(ANSWER_BAD_MEMORY) }
+    }
+
+    if number == CALL_START_PROGRAM {
+        if allows & MAY_READ == 0 { return refuse(ANSWER_NOT_ALLOWED) }
+        if kind != A_FILE { return refuse(ANSWER_WRONG_KIND) }
+        return start_child(program, data_of(thing), b, c)
+    }
+    if number == CALL_STOP_PROGRAM {
+        if allows & MAY_WRITE == 0 { return refuse(ANSWER_NOT_ALLOWED) }
+        if kind != A_PROGRAM { return refuse(ANSWER_WRONG_KIND) }
+        end_program(get64(thing, THING_DATA), WAS_STOPPED, 0)
+        return fine(0)
     }
 
     // The rest is about what's in a folder.

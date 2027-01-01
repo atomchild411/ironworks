@@ -17,6 +17,7 @@ const NO_THING: u64 = 0
 const A_TERMINAL: u64 = 1
 const A_FILE: u64 = 2
 const A_FOLDER: u64 = 3
+const A_PROGRAM: u64 = 4 // one that this program started. THING_DATA is its record. Reading means waiting for it, writing means stopping it
 
 const MOST_HANDLES: u64 = 64 // at a time
 const NO_HANDLE: u64 = 0xffffffff
@@ -87,10 +88,23 @@ fn find_handle(program: u64, number: u64) -> u64 needs { Cpu } {
 /// Lets go of a handle. If it was the last one for a file that changed, that saves it. Returns what went wrong.
 fn drop_handle(program: u64, at: u64) -> str needs { Cpu, Place } {
     let handle = handle_at(program, at)
-    let thing = thing_at(program, get64(handle, HANDLE_THING))
+    let place = get64(handle, HANDLE_THING)
     let last = handle_count(program) - 1
     copy_into(handle, 0, handle_at(program, last))
     Cpu.store64(program + P_HANDLE_COUNT, last)
+    let thing = thing_at(program, place)
+    if get64(thing, THING_KIND) == A_PROGRAM && !has_handle_for(program, place) { end_program(get64(thing, THING_DATA), WAS_STOPPED, 0) } // even if a thread still waits for it
+    drop_use(program, place)
+}
+
+fn has_handle_for(program: u64, place: u64) -> bool needs { Cpu } {
+    for i: u64 in 0..handle_count(program) { if get64(handle_at(program, i), HANDLE_THING) == place { return true } }
+    false
+}
+
+/// One less that needs this thing.
+fn drop_use(program: u64, place: u64) -> str needs { Cpu, Place } {
+    let thing = thing_at(program, place)
     set64(thing, THING_USES, get64(thing, THING_USES) - 1)
     if get64(thing, THING_USES) > 0 { return "" }
     let problem = if get64(thing, THING_IS_CHANGED) == 1 { store_file(path_of_thing(thing), data_of(thing)) } else { "" }
@@ -99,22 +113,35 @@ fn drop_handle(program: u64, at: u64) -> str needs { Cpu, Place } {
 }
 
 fn forget_thing(thing: Memory) needs { Cpu, Place } {
+    if get64(thing, THING_KIND) == A_PROGRAM { end_child(get64(thing, THING_DATA)) } else { release(get64(thing, THING_DATA)) }
     release(get64(thing, THING_PATH))
-    release(get64(thing, THING_DATA))
     clear(thing)
 }
 
-/// For when a program has ended by itself: saves what it left open. Says so if that doesn't work.
+/// For when a program has ended by itself: saves what it left open. If that doesn't work, says so to you, or to the
+/// program that started it.
 fn drop_all(program: u64) needs { Cpu, Place } {
+    stop_children(program)
     while handle_count(program) > 0 {
         let problem = drop_handle(program, 0)
-        if problem.len() > 0 { print(problem) }
+        if problem.len() == 0 { continue }
+        if Cpu.load64(program + P_STARTED_BY) == 0 { print(problem) }
+        Cpu.store64(program + P_PROBLEM, COULD_NOT_SAVE)
+    }
+}
+
+/// Tells them all, before we wait for each.
+fn stop_children(program: u64) needs { Cpu, Place } {
+    for i: u64 in 0..MOST_HANDLES {
+        let thing = thing_at(program, i)
+        if get64(thing, THING_KIND) == A_PROGRAM { end_program(get64(thing, THING_DATA), WAS_STOPPED, 0) }
     }
 }
 
 /// Frees what's left, without saving anything.
 fn release_file_memory(program: u64) needs { Cpu, Place } {
     if Cpu.load64(program + P_HANDS) == 0 { return }
+    stop_children(program)
     for i: u64 in 0..MOST_HANDLES { if get64(thing_at(program, i), THING_KIND) != NO_THING { forget_thing(thing_at(program, i)) } }
 }
 

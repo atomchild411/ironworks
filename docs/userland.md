@@ -66,10 +66,21 @@ They follow [users-and-rights.md](users-and-rights.md): a program can only use w
 The number goes in `x8` and the rest from `x0` on. The answer comes back in two parts: `x0` says what went wrong,
 or 0, and `x1` has the result. So a result can never be mistaken for a problem.
 
-That's about 25. The 18 that exist are end, write, read, open, close, share, ask, list, make a folder, delete, get memory,
-return memory, clear memory but keep the addresses, start a thread, end a thread, wait for a number to change, wake whoever waits, and ask about the machine:
+That's about 25. The 21 that exist are end, write, read, open, close, share, ask, list, make a folder, delete, get memory,
+return memory, clear memory but keep the addresses, start a thread, end a thread, wait for a number to change, wake whoever waits, ask about the machine, start a program, wait for a program, and stop a program:
 `kernel/programs/calls.blood` has their numbers. Numbers are never reused, and a call never changes what it means. If one turns out wrong, it
 gets a replacement with a new number.
+
+## Programs that start programs
+
+- **A program hands on what it holds**, with the same rights or fewer. The new one gets nothing else, so together they can
+  do no more than the first could alone. It has to be able to read the new one's file.
+- **It gets a handle for what it started**, to wait for it or stop it. That handle can't be handed on.
+- **Nothing is orphaned.** A program ends when the one that started it does, or when the last handle for it is closed.
+- **An open file is handed on as a copy** of what the first program sees. If both change it, the last to close it wins.
+- **Limits, for the whole machine:** 240 programs started this way, and 1024 busy threads.
+
+What's missing is a way for them to talk while they run: that's the messages in the list above.
 
 ## What personalities need from us
 
@@ -111,7 +122,7 @@ Each one works on its own and can be tried before the next.
 1. **One program outside the kernel. Done.** It has its own memory, prints a line and ends. If it crashes or
    reaches for the kernel's memory, only it stops.
 2. **Handles and files. Done.** Programs live in `/bin` on the disk, and typing a name in a terminal runs one. It gets
-   a handle for its terminal and one for the folder you're in, and opens files through that.
+   a handle for its terminal, one for the folder you're in and one for `/bin`, and opens files through those.
 3. **Blood programs. Done.** Blood's runtime works outside the kernel, with threads, so programs are ordinary Blood.
 4. **Move commands out**, one at a time, starting with `cat` and `ls`. The kernel's versions stay until then.
 5. **The first personality.** A small Linux program runs without being changed.
@@ -143,9 +154,8 @@ kernel in that test was itself compiled through LLVM.
 What is missing, in order:
 
 1. **Blood's runtime outside the kernel**, with threads. **Done:** this was step 3 above.
-2. **Room for a compiler.** One program can use most of the machine's memory, files
-   can be up to 4 GB, and disks as big as FAT32 allows. Still missing: programs that
-   start other programs.
+2. **Room for a compiler.** **Done.** One program can use most of the machine's memory, files
+   can be up to 4 GB, and disks as big as FAT32 allows. Programs can start other programs.
 3. **ARM code for BloodOS.** Teach the generator to write ELF files. Blood already
    does this for Intel Linux without LLVM, so there is a pattern to follow.
 4. **The runtime and standard library** through Blood's own generator, plus the

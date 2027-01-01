@@ -4,9 +4,13 @@
 /// The first visit is on the thread that started the program. It stays until all the others are gone, then cleans up.
 namespace bloodos
 
-extern service VisitThread { @c_symbol("blood_visit") fn visit() -> std.ffi.CFn<u64> }
+extern service VisitThread {
+    @c_symbol("blood_visit") fn visit() -> std.ffi.CFn<u64>
+    @c_symbol("blood_run_child") fn child() -> std.ffi.CFn<u64>
+}
 
 const MOST_VISITS: u64 = 64
+const MOST_BUSY_THREADS: u64 = 1024 // with this many on the whole machine, programs can't start more
 
 // A visit's record, one page. It's kept for the program's next thread.
 const V_FRAME: u64 = 0 // the program's registers, while the kernel does something for it
@@ -35,6 +39,7 @@ const USED_ALL_MEMORY: u64 = 8
 const SAID_IT_FAILED: u64 = 9 // it ended by itself, and has said why
 const KERNEL_FAILED: u64 = 10
 const STACK_OVERFLOWED: u64 = 11
+const COULD_NOT_SAVE: u64 = 12 // it ended by itself, but a file it left open couldn't be saved
 
 /// Makes all of a program's threads stop. Only the first reason counts.
 fn end_program(program: u64, problem: u64, address: u64) needs { Cpu, Place } {
@@ -55,7 +60,6 @@ fn first_visit(program: u64) -> u64 needs { Cpu, Place } {
     Cpu.store64(visit + V_PROGRAM, program)
     Cpu.store64(visit + V_IS_FIRST, 1)
     Cpu.store64(Cpu.load64(program + P_VISITS), visit)
-    Cpu.store64(Cpu.this_thread() + THREAD_VISIT, visit)
     visit
 }
 
@@ -125,12 +129,15 @@ fn start_visit(program: u64, start: u64, stack: u64, argument: u64) -> Answer ne
     let visit = take_visit(program)
     if visit == 0 { end_program_turn(program, P_MEMORY_TURN); return refuse(ANSWER_TOO_MANY) }
     prepare_visit(visit, start, stack, [argument, 0, 0, 0])
-    let thread = start_thread(VisitThread.visit(), visit)
+    let thread = if has_room_for_thread() { start_thread(VisitThread.visit(), visit) } else { 0 }
     Cpu.store64(visit + V_THREAD, thread)
     if thread == 0 { Cpu.store64(visit + V_IS_OVER, 1) }
     end_program_turn(program, P_MEMORY_TURN)
     if thread == 0 { refuse(ANSWER_FAILED) } else { fine(0) }
 }
+
+/// Programs can start programs, so there could be a great many threads. Leave some memory and speed for the kernel.
+fn has_room_for_thread() -> bool needs { Cpu, Place } { has_memory_for(STACK_SIZE * 2) && busy_threads() < MOST_BUSY_THREADS }
 
 /// A record for a new visit, or one whose thread is over. 0 if there are too many. Needs the memory turn.
 fn take_visit(program: u64) -> u64 needs { Cpu, Place } {
@@ -159,6 +166,7 @@ pub fn blood_visit(visit: u64) needs { Cpu, Place, VisitThread } {
     let program = Cpu.load64(visit + V_PROGRAM)
     let thread = Cpu.this_thread()
     Cpu.store64(thread + THREAD_VISIT, visit)
+    Cpu.store64(thread + THREAD_OWNER, Cpu.load64(program + P_OWNER))
     Cpu.store64(thread + THREAD_PROGRAM, program)
     Cpu.use_tables(tables_of(thread))
     run_visit(program, visit)
@@ -223,9 +231,7 @@ fn leave_program_after_crash() needs { Cpu, Place } {
 
 fn wait_in_program(program: u64, address: u64, expected: u64, nanoseconds: u64) -> Answer needs { Cpu, Place } {
     let thread = Cpu.this_thread()
-    let until = FOREVER
-    let speed = Cpu.clock_speed()
-    if nanoseconds / 1000000000 < 0x40000000 { until = Cpu.clock() + nanoseconds / 1000000000 * speed + (nanoseconds % 1000000000 * speed + 999999999) / 1000000000 }
+    let until = clock_after(nanoseconds)
 
     // Say that we're waiting before looking at the number. Then a change can't slip in between unnoticed.
     note_wait(thread, address)
@@ -240,6 +246,13 @@ fn wait_in_program(program: u64, address: u64, expected: u64, nanoseconds: u64) 
     }
     Cpu.request(REQUEST_WAIT_FOR_WAKE, until)
     if note_wait(thread, 0) { fine(0) } else { refuse(ANSWER_TIME_UP) }
+}
+
+/// What the clock says after this long. More than 34 years means forever.
+fn clock_after(nanoseconds: u64) -> u64 needs { Cpu } {
+    if nanoseconds / 1000000000 >= 0x40000000 { return FOREVER }
+    let speed = Cpu.clock_speed()
+    Cpu.clock() + nanoseconds / 1000000000 * speed + (nanoseconds % 1000000000 * speed + 999999999) / 1000000000
 }
 
 /// Returns whether the thread had been woken.

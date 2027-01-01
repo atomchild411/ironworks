@@ -1,8 +1,8 @@
 /// What a program can ask BloodOS for. kernel/programs/calls.blood answers these.
 ///
 /// A program is handed four things: the terminal it was started from, the folder you were in, and where the words after
-/// its name are in memory, with their size. The first two are handles. It can use nothing else, except what it opens
-/// through that folder.
+/// its name are in memory, with their size. The first two are handles. There's a third, THE_PROGRAMS, for running what's
+/// in /bin. It can use nothing else, except what it opens through those folders.
 ///
 /// Programs are ordinary Blood, with lists, maps and tasks. Each is an `@export` function: copy hello.blood.
 namespace programs
@@ -50,6 +50,9 @@ const CALL_WAIT: u64 = 15
 const CALL_WAKE: u64 = 16
 const CALL_ASK_MACHINE: u64 = 17
 const CALL_CLEAR_MEMORY: u64 = 18
+const CALL_START_PROGRAM: u64 = 19
+const CALL_WAIT_FOR_PROGRAM: u64 = 20
+const CALL_STOP_PROGRAM: u64 = 21
 const ASK_CLOCK: u64 = 0
 const ASK_TIME: u64 = 1
 const ASK_CORES: u64 = 2
@@ -59,6 +62,8 @@ const ANSWER_CHANGED: u64 = 11
 const ANSWER_TIME_UP: u64 = 12
 const LONGEST_COPY: u64 = 65536 // for one read or write
 const THE_TERMINAL: u64 = 1 // the first handle a program gets
+const THE_FOLDER: u64 = 2
+const THE_PROGRAMS: u64 = 3 // /bin, unless whoever started this one didn't give it that
 
 const MAY_READ: u64 = 1
 const MAY_WRITE: u64 = 2
@@ -71,6 +76,8 @@ const NOT_ALLOWED: u64 = 5
 const WRONG_KIND: u64 = 6
 const NOT_FOUND: u64 = 7
 const BAD_NAME: u64 = 8
+const TOO_MANY: u64 = 10
+const NOT_A_PROGRAM: u64 = 13
 
 // ---- For programs ----
 
@@ -175,5 +182,62 @@ fn words_from(address: u64, size: u64) -> Vec<Vec<u8>> needs { System } {
 /// Says why opening something didn't work.
 fn print_problem(terminal: u64, name: Vec<u8>, problem: u64) needs { System } {
     print_bytes(terminal, name)
-    print(terminal, if problem == NOT_FOUND { ": there's nothing with that name.\n" } else if problem == BAD_NAME { ": this program can only use what's in the folder you're in.\n" } else if problem == WRONG_KIND { ": that's a folder.\n" } else if problem == NOT_ALLOWED { ": this program isn't allowed to do that.\n" } else if problem == TOO_BIG { ": there isn't enough memory for a file that big.\n" } else { ": that didn't work.\n" })
+    print(terminal, if problem == NOT_FOUND { ": there's nothing with that name.\n" } else if problem == BAD_NAME { ": this program can only use what's in the folder you're in.\n" } else if problem == WRONG_KIND { ": that's a folder.\n" } else if problem == NOT_ALLOWED { ": this program isn't allowed to do that.\n" } else if problem == TOO_BIG { ": there isn't enough memory for a file that big.\n" } else if problem == NOT_A_PROGRAM { ": that isn't a program for BloodOS.\n" } else if problem == TOO_MANY { ": there are too many programs or threads already.\n" } else { ": that didn't work.\n" })
+}
+
+// ---- Starting programs ----
+
+/// A handle to give to a program you start, and what it may do with that: MAY_READ, MAY_WRITE or both.
+struct Gift { handle: u64, allows: u64 }
+
+/// What this program was handed, for one that it starts.
+fn all_i_got() -> Vec<Gift> {
+    [Gift { handle: THE_TERMINAL, allows: MAY_READ | MAY_WRITE }, Gift { handle: THE_FOLDER, allows: MAY_READ | MAY_WRITE }, Gift { handle: THE_PROGRAMS, allows: MAY_READ }]
+}
+
+/// Starts the program in an open file. It finds the gifts under the handles 1, 2 and so on, and can use nothing else. The
+/// result is a handle for the program. Closing that stops it, and so does ending.
+fn start_program(file: u64, gifts: Vec<Gift>, words: Vec<Vec<u8>>) -> Reply needs { System } {
+    let data: Vec<u8> = []
+    add_eight(mut data, gifts.len())
+    for gift in gifts { add_eight(mut data, gift.handle); add_eight(mut data, gift.allows) }
+    for word in words { for b in word { data.push(b) }; data.push(0) }
+    let memory = memory_with(data)
+    let problem = System.call(CALL_START_PROGRAM, file, memory, data.len(), 0)
+    let result = System.result()
+    release(memory)
+    Reply { problem: problem, result: result }
+}
+
+fn add_eight(mut data: Vec<u8>, n: u64) { for i: u64 in 0..8 { data.push((n >> (i * 8) & 0xff).to_u8()) } }
+
+/// Waits until a program has ended, for this many nanoseconds at most. The result is 0 if it ended well.
+fn wait_for_program(program: u64, nanoseconds: u64) -> Reply needs { System } {
+    let problem = System.call(CALL_WAIT_FOR_PROGRAM, program, nanoseconds, 0, 0)
+    Reply { problem: problem, result: System.result() }
+}
+
+fn stop_program(program: u64) needs { System } { let _ = System.call(CALL_STOP_PROGRAM, program, 0, 0, 0) }
+
+/// Opens a program by its name: from /bin, or if there's a / in it, from the folder you're in.
+fn open_program(name: Vec<u8>) -> Reply needs { System } {
+    let has_slash = false
+    for b in name { if b == 47 { has_slash = true } }
+    let rest: Vec<u8> = []
+    let from: u64 = if name.len() > 2 && name[0] == 46 && name[1] == 47 { 2 } else { 0 } // without the ./
+    for i: u64 in from..name.len() { rest.push(name[i]) }
+    open_in(if has_slash { THE_FOLDER } else { THE_PROGRAMS }, rest, MAY_READ)
+}
+
+/// Why a program ended, from `wait_for_program`. The numbers are in kernel/programs/program_threads.blood.
+fn ending_text(reason: u64) -> str {
+    if reason == 0 { return "ended well" }
+    if reason == 1 { return "was stopped, because it used memory that isn't its own" }
+    if reason == 4 { return "was stopped, because it failed one of its own safety checks" }
+    if reason == 6 { return "was stopped" }
+    if reason == 8 { return "was stopped, because there's no memory left for it" }
+    if reason == 9 { return "failed" }
+    if reason == 11 { return "was stopped, because its stack overflowed" }
+    if reason == 12 { return "ended, but couldn't save a file" }
+    "was stopped, because it did something that programs can't"
 }

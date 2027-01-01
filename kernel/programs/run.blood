@@ -62,17 +62,32 @@ pub fn blood_run_program(memory: u64) needs { Cpu, Place, VisitThread } {
 
 /// Runs a program until all of its threads have ended. `words` is what was typed after its name, with a 0 after each word.
 ///
-/// This decides what a program is handed when it's started from a terminal: the terminal, and the folder you're in with
-/// all that's below it.
+/// This decides what a program is handed when it's started from a terminal: the terminal, the folder you're in with
+/// all that's below it, and /bin, so that it can run other programs but not change them.
 fn run_until_it_ends(program: u64, start: u64, words: Vec<u8>) needs { Cpu, Place, VisitThread } {
     let terminal = hand_to(program, A_TERMINAL, [], no_memory(), false, MAY_READ | MAY_WRITE)
     let folder = hand_to(program, A_FOLDER, current_folder(), no_memory(), false, MAY_READ | MAY_WRITE)
-    let stack = PROGRAM_STACK_TOP - (words.len() + 15) / 16 * 16 // the words go at the top of its stack
-    if terminal == 0 || folder == 0 || !copy_list_to_program(program, stack, words) { print(NO_ROOM_FOR_PROGRAM); return }
+    let bin: Vec<u8> = []
+    push_text(mut bin, "/bin")
+    let programs = hand_to(program, A_FOLDER, bin, no_memory(), false, MAY_READ)
+    if terminal == 0 || folder == 0 || programs == 0 || !prepare_program(program, start, words) { print(NO_ROOM_FOR_PROGRAM); return }
+    run_first_visit(program)
+}
 
-    let visit = Cpu.load64(Cpu.this_thread() + THREAD_VISIT)
-    prepare_visit(visit, start, stack, [terminal, folder, stack, words.len()])
-    run_visit(program, visit)
+/// Gets a program that has been handed all it gets ready to start. It's told the first two handles, which are always 1
+/// and 2, and where its words are. False if there's no memory.
+fn prepare_program(program: u64, start: u64, words: Vec<u8>) -> bool needs { Cpu, Place } {
+    let stack = PROGRAM_STACK_TOP - (words.len() + 15) / 16 * 16 // the words go at the top of its stack
+    if !copy_list_to_program(program, stack, words) { return false }
+    let count = handle_count(program)
+    let visit = Cpu.load64(Cpu.load64(program + P_VISITS))
+    prepare_visit(visit, start, stack, [if count > 0 { 1 } else { 0 }, if count > 1 { 2 } else { 0 }, stack, words.len()])
+    true
+}
+
+/// Runs the program that this thread is the first of, until all of its threads have ended.
+fn run_first_visit(program: u64) needs { Cpu, Place, VisitThread } {
+    run_visit(program, Cpu.load64(Cpu.this_thread() + THREAD_VISIT))
     wait_for_visits(program)
     if Cpu.load64(program + P_PROBLEM) == ENDED { drop_all(program) } // save what it left open
 }
@@ -184,7 +199,7 @@ fn load_program(program: u64, file: Memory, mut start: u64) -> str needs { Cpu, 
 /// Says why a program stopped, unless it simply ended.
 fn show_ending(name: Vec<u8>, program: u64) needs { Cpu, Place } {
     let problem = Cpu.load64(program + P_PROBLEM)
-    if problem == ENDED || problem == SAID_IT_FAILED { return }
+    if problem == ENDED || problem == SAID_IT_FAILED || problem == COULD_NOT_SAVE { return }
     let address = Cpu.load64(program + P_ADDRESS)
     let saved = begin_print()
     if problem == WAS_STOPPED { put_text("^C\n") }

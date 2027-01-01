@@ -1,0 +1,22 @@
+/// Runs another program, and says how long it took. That program gets what this one was handed, and no more.
+namespace programs
+
+@export("program_time")
+pub fn time(terminal: u64, _folder: u64, words: u64, words_size: u64) needs { System } {
+    let typed = words_from(words, words_size)
+    if typed.len() == 0 { print(terminal, "Say what to run, such as: time primes 1000000\n"); return }
+    let name = typed[0].clone()
+    let rest: Vec<Vec<u8>> = []
+    for i: u64 in 1..typed.len() { rest.push(typed[i].clone()) }
+
+    let file = open_program(name)
+    if file.problem != 0 { print_problem(terminal, name, file.problem); return }
+    let start = ask_machine(ASK_CLOCK)
+    let program = start_program(file.result, all_i_got(), rest)
+    if program.problem != 0 { print_problem(terminal, name, program.problem); return }
+    let ending = wait_for_program(program.result, FOREVER)
+    let took = ask_machine(ASK_CLOCK) - start
+
+    print_bytes(terminal, name)
+    print(terminal, " ${ending_text(ending.result)}, after ${took / 1000000} ms\n")
+}

@@ -64,6 +64,7 @@ the commands, `demo` for a tour, and `off` or Ctrl-C to quit. Backspace works, C
 | `names.blood` | Finds the address that belongs to a name (DNS) |
 | `tcp.blood` | Connections that lose nothing and keep things in order |
 | **`kernel/programs/`** | **Programs outside the kernel** |
+| `children.blood` | Programs that programs start: what they're given, waiting for them, and stopping them |
 | `run.blood` | Loads a program from the disk, and says why it stopped. Also `run` and `install` |
 | `calls.blood` | Our system calls |
 | `handles.blood` | What each program may use |
@@ -279,12 +280,17 @@ such as `./hello` or `/notes/hello`.
 | `tree` | Shows what's in the folder you're in, and in the folders inside it. `tree work` starts there |
 | `tee notes.txt` | Saves what you type, until Ctrl-D |
 | `primes 1000000` | Counts prime numbers with one thread, then on all cores, and says how long each took |
+| `time primes 1000000` | Runs another program, and says how long it took |
 | `hello` | The smallest there is |
 | `trespass` | Tries to read the kernel's memory, and gets stopped |
 
-A program has memory of its own, and can only ask the kernel for things. When it starts it's handed two: its terminal,
-and the folder you're in with everything below that. It can't get at anything else, so in `work`, `wc ../notes.txt`
-doesn't work. Go to the main folder and it can use everything on the disk.
+A program has memory of its own, and can only ask the kernel for things. When it starts it's handed three: its terminal,
+the folder you're in with everything below that, and `/bin`, which it can't change. It can't get at anything else, so in
+`work`, `wc ../notes.txt` doesn't work. Go to the main folder and it can use everything on the disk.
+
+A program can start others, and gives each one some of what it was handed itself: the same or less, never more. It can
+wait for them and stop them. When it ends, whatever it started is stopped too, and so it is with Ctrl-C. See
+`programs/time.blood`.
 
 Programs are ordinary Blood, with lists, maps and tasks. If one fails a safety check, it says where, and ends. It can have
 64 threads, and ask for as much memory as there is. Memory only counts once it's used, and a little is kept back for the
@@ -307,6 +313,8 @@ programs, which use handles instead. `docs/userland.md` has the plan for what co
 - BloodOS has no source of real randomness, so someone on the same network could forge answers to it.
 - The network is checked 100 times a second, so answers can take up to 10 ms longer than they should.
 - Only one program can draw in 3D at a time.
+- Every thread gets an equal turn, so a program that starts hundreds of busy ones makes other windows very slow until you
+  stop it with Ctrl-C.
 - Files can be up to 4 GB, which is FAT32's limit. `cp` and `mv` work for any of them, but other commands and programs
   need enough free memory for the whole file.
 - No way to stop most commands early. Closing a window hides it at once, but its command carries on until it's done.

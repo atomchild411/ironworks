@@ -65,6 +65,7 @@ as before.
 | `kernel/programs/program_memory.blood` | Page tables of programs, and finding their memory |
 | `kernel/programs/events.blood` | Keeps a program's registers when it comes back into the kernel |
 | `kernel/programs/program_threads.blood` | Threads' and programs' records, which every core uses |
+| `kernel/programs/children.blood` | Records of programs that programs start, which both of their threads use |
 | `kernel/programs/handles.blood` | The program's record. The handles themselves are checked |
 | `kernel/programs/calls.blood` | The program's record |
 | `kernel/programs/run.blood` | The programs that come with BloodOS, for `install`. Program files are checked |

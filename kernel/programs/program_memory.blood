@@ -42,6 +42,10 @@ const P_HANDS: u64 = 608 // its handles: see handles.blood
 const P_HANDLE_COUNT: u64 = 616
 const P_LAST_HANDLE: u64 = 624
 const P_REAL_MEMORY: u64 = 640 // how much `supply` put in its areas
+const P_STARTED_BY: u64 = 648 // the program that started it, or 0 if a terminal did
+const P_THREAD: u64 = 656 // the kernel thread that runs it, if a program started it
+const P_IS_OVER: u64 = 664 // 1 once all it had is gone except this record: see children.blood
+const P_OWNER: u64 = 672 // who takes turns for it: see THREAD_OWNER
 const MOST_BLOCKS: u64 = 64
 
 const MOST_PROGRAM_AREAS: u64 = 8192
@@ -57,7 +61,25 @@ const TABLES_NUMBER: u64 = 48 // how far left the number goes
 
 /// Makes a program with nothing in its memory, for the running thread. Returns its record, or 0.
 fn new_program() -> u64 needs { Cpu, Place } {
-    let number = take_program_number()
+    let program = make_program(MOST_PROGRAMS)
+    if program == 0 { return 0 }
+    Cpu.store64(program + P_OWNER, this_owner())
+    use_program(program)
+    program
+}
+
+/// From now on, the running thread is this program's first.
+fn use_program(program: u64) needs { Cpu } {
+    let thread = Cpu.this_thread()
+    Cpu.store64(thread + THREAD_OWNER, Cpu.load64(program + P_OWNER))
+    Cpu.store64(thread + THREAD_VISIT, Cpu.load64(Cpu.load64(program + P_VISITS)))
+    Cpu.store64(thread + THREAD_PROGRAM, program)
+    Cpu.use_tables(Cpu.load64(program + P_TABLES))
+}
+
+/// Makes a program that no thread runs yet, unless there are `most` already. Returns its record, or 0.
+fn make_program(most: u64) -> u64 needs { Cpu, Place } {
+    let number = take_program_number(most)
     if number == 0 { return 0 }
     let program = allocate(PAGE_SIZE, PAGE_SIZE)
     let table = if program == 0 { 0 } else { new_table() }
@@ -67,14 +89,13 @@ fn new_program() -> u64 needs { Cpu, Place } {
     let _ = Cpu.copy(table, Place.page_table().raw(), PROGRAMS_START / 0x40000000 * 8)
     Cpu.store64(program + P_TABLES, table | number << TABLES_NUMBER)
     Cpu.finish_writes()
-    Cpu.store64(Cpu.this_thread() + THREAD_PROGRAM, program)
-    Cpu.use_tables(table | number << TABLES_NUMBER)
 
     Cpu.store64(program + P_AREAS, memory_for(program, MOST_PROGRAM_AREAS * PROGRAM_AREA_SIZE))
     Cpu.store64(program + P_VISITS, memory_for(program, MOST_VISITS * 8))
     Cpu.store64(program + P_HANDS, memory_for(program, HANDS_SIZE))
     if Cpu.load64(program + P_HANDS) == 0 || Cpu.load64(program + P_VISITS) == 0 || Cpu.load64(program + P_AREAS) == 0 || first_visit(program) == 0 {
-        end_program_memory()
+        free_program(program)
+        release(program)
         return 0
     }
     add_program_area(program, 0, PROGRAM_STACK_TOP - PROGRAM_STACK_SIZE - STACK_GUARD, STACK_GUARD | AREA_IS_BLOCKED)
@@ -89,12 +110,18 @@ fn end_program_memory() needs { Cpu, Place } {
     Cpu.store64(Cpu.this_thread() + THREAD_PROGRAM, 0)
     Cpu.store64(Cpu.this_thread() + THREAD_VISIT, 0)
     Cpu.use_tables(Place.page_table().raw())
+    let is_child = Cpu.load64(program + P_STARTED_BY) != 0
+    free_program(program)
+    if is_child { say_child_is_over(program) } else { release(program) }
+}
+
+/// Takes back everything but the record.
+fn free_program(program: u64) needs { Cpu, Place } {
     let tables = Cpu.load64(program + P_TABLES)
     Cpu.forget_tables(tables) // before the memory gets another use
     release_file_memory(program)
     release_tables(tables & ENTRY_ADDRESS)
     for i: u64 in 0..Cpu.load64(program + P_BLOCK_COUNT) { release(Cpu.load64(program + P_BLOCKS + i * 8)) }
-    release(program)
     give_program_number(tables >> TABLES_NUMBER)
 }
 
@@ -118,12 +145,13 @@ fn release_tables(first: u64) needs { Cpu, Place } {
 }
 const PIECE_PAGES: u64 = 4
 
-fn take_program_number() -> u64 needs { Cpu, Place } {
+/// There's a number for each program, and only `most` of them for this one to pick from.
+fn take_program_number(most: u64) -> u64 needs { Cpu, Place } {
     let list = Place.program_numbers().raw()
     let saved = Cpu.lock(Place.disks_lock().raw())
     let number: u64 = 1
-    while number <= MOST_PROGRAMS && Cpu.load8(list + number) != 0 { number += 1 }
-    if number > MOST_PROGRAMS { number = 0 } else { Cpu.store8(list + number, 1) }
+    while number <= most && Cpu.load8(list + number) != 0 { number += 1 }
+    if number > most { number = 0 } else { Cpu.store8(list + number, 1) }
     Cpu.unlock(Place.disks_lock().raw(), saved)
     number
 }
