@@ -354,3 +354,9 @@ programs, which use handles instead. `docs/userland.md` has the plan for what co
 - It uses at most 63 GB of memory, one network card and one screen of up to 3840 by 2160, and there can be six terminals.
 - It doesn't look for devices behind PCI bridges, which real computers have.
 - Blood doesn't support bare metal, so a new Blood version may need new stand-ins in `kernel/runtime/system.blood` and `programs/program.ld`.
+
+## Licence
+
+BSD 3-Clause: see `LICENSE`. The letters in `kernel/hardware/font.bin` come from JetBrains Mono and Source Sans, which have
+their own terms: see `kernel/hardware/font_licences.txt`. Our changes to Blood's compiler are in a fork of Blood, under its
+MIT licence.
