@@ -38,7 +38,7 @@ the commands, `demo` for a tour, and `off` or Ctrl-C to quit. Backspace works, C
 | `machine.blood` | Finds out what hardware there is |
 | `console.blood` | Prints to the right terminal, and the serial port |
 | `screen.blood` | Draws the desktop if the graphics card can't |
-| `font.blood`, `font.bin` | The letters, DejaVu Sans Mono at eight sizes. `tools/make_font.swift` makes them from a font file |
+| `font.blood`, `font.bin` | The letters: JetBrains Mono for terminals, Source Sans for titles and menus. `tools/make_font.swift` makes them from font files. `font_licences.txt` has their terms |
 | `interrupts.blood` | The interrupt controller, versions 2 and 3 |
 | `keyboard.blood` | Receives what you type over the serial port |
 | `virtio.blood` | What all virtio devices have in common |
@@ -126,6 +126,7 @@ The desktop starts empty. The icon at the top left, or Ctrl-N, opens a terminal,
 | Close it | Click the red button, or Ctrl-W |
 | Fill the screen, or go back | Click the green button |
 | Switch windows | Click one, or Ctrl-Tab |
+| Switch to dark, or another mode | Click Light at the top right, and pick one. Night is all red, so your eyes stay used to the dark |
 | Change the screen's resolution | Click Displays at the top right, and pick one |
 | Make the text bigger or smaller | Ctrl-plus or Ctrl-minus. Ctrl-0 goes back to the usual size |
 
@@ -139,7 +140,7 @@ The Command key works like Ctrl for these, if your Mac lets it through. The firs
 serial port, so it carries on when you close its window, and the next one you open brings it back.
 
 What a thread prints goes to its terminal, which is that of the thread that started it. To change how
-things look, edit `kernel/windows/draw.blood`; the colours are at the top.
+things look, edit `kernel/windows/draw.blood`; the colours of each mode are at the top.
 
 ## Debug it in VS Code
 
@@ -263,7 +264,7 @@ card, and the virtual machine passes them on. Each frame is the windows, with wh
 draws in 3D inside its own, then the mouse pointer. `cube` spins a cube until you press a key.
 
 This works in Parallels. Homebrew's QEMU has no VirGL, so there, or if the graphics card stops
-working, BloodOS draws the desktop itself, one pixel at a time and without shadows, and `cube` isn't available.
+working, BloodOS draws the desktop itself, one pixel at a time, and `cube` isn't available.
 
 `kernel/shell/cube.blood` is the example to copy: it makes a list of points, two small shader
 programs, and a list of commands for each frame.

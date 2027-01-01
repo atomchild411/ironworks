@@ -278,7 +278,8 @@ kinds of code call each other all the time.
 ## Secure connections (TLS)
 
 Decided: AWS-LC, which is what Blood's README recommends for real use, through its `tls.awslc` and `crypto.awslc`
-packages. Blood's own TLS isn't finished or audited. It runs as a program, not in the kernel. AWS-LC does its work in
+packages. Blood's own TLS isn't finished or audited. It runs as a program, not in the kernel. It bends the rule about outside tools,
+which is fine for now: we need something, and security code isn't the place to start from nothing. AWS-LC does its work in
 memory, so the network stays our job. It needs these from us first:
 
 1. **Network calls for programs.** Only the kernel can use the network now.

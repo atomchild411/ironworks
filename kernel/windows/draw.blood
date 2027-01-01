@@ -2,36 +2,87 @@
 /// (gpu_screen.blood), or if it can't, we do (screen.blood).
 namespace bloodos
 
-const DESKTOP_COLOUR: u64 = 0x43242c
-const PATTERN_COLOUR: u64 = 0x4d2b34 // the drops on it. Close to the colour behind, so that they're faint
-const PANEL_COLOUR: u64 = 0x1c1a1d
-const PANEL_TEXT: u64 = 0xd8d4d6
-const DIM_TEXT: u64 = 0x8e888c
-const LAUNCHER_COLOUR: u64 = 0x3a363b
-const TITLE_COLOUR: u64 = 0x343136
-const TITLE_BEHIND: u64 = 0x29272b // for windows that aren't in front
-const WINDOW_COLOUR: u64 = 0x19171a
-const EDGE_COLOUR: u64 = 0x403c43
-const TEXT_COLOUR: u64 = 0xe4e0e2
-const CURSOR_COLOUR: u64 = 0xd0ccce
-const CLOSE_COLOUR: u64 = 0xff5f57
-const ZOOM_COLOUR: u64 = 0x2dc842
-const BUTTON_BEHIND: u64 = 0x504c52
-const POINTER_COLOUR: u64 = 0x101010
-const POINTER_OUTLINE: u64 = 0xffffff
+/// The colours of one mode.
+struct Look {
+    desk: u64, pattern: u64, // the drops on the desktop. Close to the colour behind, so that they're faint
+    paper: u64, ink: u64,
+    dim: u64, // text that matters less, and windows that aren't in front
+    line: u64, // around windows
+    soft_line: u64, // under the titles of windows that aren't in front
+    accent: u64, on_accent: u64, // for what you're using
+    shadow: u64, // how strong, up to 255
+    only: u64, // the one colour that programs should draw in, or 0 for any
+}
+
+// The modes, in the order of the menu. BloodOS starts with the first.
+const MODE_COUNT: u64 = 8
+const MODE_NAMES: [str; 8] = ["Light", "Sepia", "Grey", "Dark", "Night", "Amber", "Green", "Cyan"]
+const LOOKS: [Look; 8] = [
+    // Light: paper and ink, with red for what you're using.
+    Look {
+        desk: 0xe9e5db, pattern: 0xdfdacd, paper: 0xf8f5ed, ink: 0x1f1d1b, dim: 0x7d776d,
+        line: 0x3b3834, soft_line: 0xbdb6a8, accent: 0xa3182b, on_accent: 0xf8f5ed, shadow: 120, only: 0x000000,
+    },
+    // Sepia: like an old book.
+    Look {
+        desk: 0xe3d3b4, pattern: 0xd9c7a5, paper: 0xf1e5cb, ink: 0x43301c, dim: 0x8b7354,
+        line: 0x5d452b, soft_line: 0xc4ae8a, accent: 0x9a4a1c, on_accent: 0xf1e5cb, shadow: 120, only: 0x000000,
+    },
+    // Grey: no colour at all.
+    Look {
+        desk: 0xe2e2e2, pattern: 0xd7d7d7, paper: 0xf6f6f6, ink: 0x1c1c1c, dim: 0x767676,
+        line: 0x383838, soft_line: 0xb8b8b8, accent: 0x1c1c1c, on_accent: 0xf6f6f6, shadow: 120, only: 0xffffff,
+    },
+    Look {
+        desk: 0x1b1a19, pattern: 0x242221, paper: 0x262423, ink: 0xe6e0d4, dim: 0x8f887c,
+        line: 0x6b655c, soft_line: 0x45413d, accent: 0xd2485a, on_accent: 0x1b1a19, shadow: 210, only: 0x000000,
+    },
+    // Night: only red light, which lets eyes that are used to the dark stay that way.
+    Look {
+        desk: 0x0a0000, pattern: 0x180000, paper: 0x140000, ink: 0xe00000, dim: 0x880000,
+        line: 0x700000, soft_line: 0x400000, accent: 0xff0000, on_accent: 0x140000, shadow: 255, only: 0xff0000,
+    },
+    // Amber: this and the next two are like old terminals.
+    Look {
+        desk: 0x0d0800, pattern: 0x1a1000, paper: 0x150d00, ink: 0xffb000, dim: 0x946600,
+        line: 0x7a5400, soft_line: 0x453000, accent: 0xffd060, on_accent: 0x150d00, shadow: 255, only: 0xffb000,
+    },
+    Look {
+        desk: 0x000a03, pattern: 0x001706, paper: 0x001205, ink: 0x30e860, dim: 0x1b8538,
+        line: 0x166c2d, soft_line: 0x0d3f1a, accent: 0x90ffb0, on_accent: 0x001205, shadow: 255, only: 0x30e860,
+    },
+    Look {
+        desk: 0x00090b, pattern: 0x001519, paper: 0x001114, ink: 0x3fd8e0, dim: 0x247c81,
+        line: 0x1d6569, soft_line: 0x113b3d, accent: 0xa0f8fc, on_accent: 0x001114, shadow: 255, only: 0x3fd8e0,
+    },
+]
+
+fn look_of(mode: u64) -> Look {
+    Look {
+        desk: LOOKS[mode].desk, pattern: LOOKS[mode].pattern, paper: LOOKS[mode].paper, ink: LOOKS[mode].ink, dim: LOOKS[mode].dim,
+        line: LOOKS[mode].line, soft_line: LOOKS[mode].soft_line, accent: LOOKS[mode].accent, on_accent: LOOKS[mode].on_accent, shadow: LOOKS[mode].shadow, only: LOOKS[mode].only,
+    }
+}
 
 // Shapes. The first few aren't letters. A piece can also be all of a terminal's text.
 const SOLID: u64 = 0
 const POINTER_EDGE: u64 = 1
 const POINTER_INSIDE: u64 = 2
-const CORNER_LEFT: u64 = 3 // rounded ones: top left, top right, bottom left, bottom right
-const CORNER_RIGHT: u64 = 4
-const CORNER_LOW_LEFT: u64 = 5
-const CORNER_LOW_RIGHT: u64 = 6
-const CIRCLE: u64 = 7
-const DROP: u64 = 8 // for the desktop's pattern
-const FIRST_LETTER: u64 = 9 // then the letters of the smallest size, and so on
-const SHAPE_COUNT: u64 = FIRST_LETTER + TEXT_SIZES * LETTER_COUNT
+const CORNERS: u64 = 3 // rounded ones: top left, top right, bottom left, bottom right
+const INNER_CORNERS: u64 = 7 // the same, a pixel smaller, to fit inside those
+const CIRCLE: u64 = 11
+const CIRCLE_INSIDE: u64 = 12 // leaves a ring when it's on top of the other
+const MARK: u64 = 13
+const HALF_CIRCLE: u64 = 14 // a ring with its left half filled, for the word that opens the list of modes
+const DROP: u64 = 15 // for the desktop's pattern
+const FIRST_LETTER: u64 = 16 // then the letters of the smallest size, and so on
+const FIRST_LABEL: u64 = FIRST_LETTER + TEXT_SIZES * LETTER_COUNT // the letters for titles, then for menus
+const SHADOW_TOP_RIGHT: u64 = FIRST_LABEL + 2 * LETTER_COUNT
+const SHADOW_LOW_LEFT: u64 = SHADOW_TOP_RIGHT + 1
+const SHADOW_LOW_RIGHT: u64 = SHADOW_TOP_RIGHT + 2
+const SHADOW_RIGHT: u64 = SHADOW_TOP_RIGHT + 3 // as tall as you like
+const SHADOW_BELOW: u64 = SHADOW_TOP_RIGHT + 4 // as wide as you like
+const SHAPE_COUNT: u64 = SHADOW_TOP_RIGHT + 5
 const NOTHING: u64 = 5000
 const TERMINAL_TEXT: u64 = 10000 // plus the terminal's number
 
@@ -39,9 +90,14 @@ const TERMINAL_TEXT: u64 = 10000 // plus the terminal's number
 const SHAPE_WIDTH: u64 = 12
 const SHAPE_HEIGHT: u64 = 20
 
-const ROUND: u64 = 10 // the radius of a window's corners
-const SHADOW_FROM: u64 = 12 // how far from the top left corner the shadow starts
+const ROUND: u64 = 7 // the radius of a window's corners
 const SOLID_ALL: u64 = 255
+
+// Light comes from the top left, so shadows only show below and to the right. A shadow's edge fades over
+// SHADOW_FADE pixels. At the top and the left, that ends where the window does.
+const SHADOW_FADE: u64 = 48
+const SHADOW_RIGHT_BY: u64 = 3 // how far its edge, where it's half as strong, is past the window's
+const SHADOW_DOWN_BY: u64 = 7
 
 // The desktop's pattern: rows of drops, with every other row half a step along.
 const DROPS_ACROSS: u64 = 48 // from one to the next
@@ -58,14 +114,14 @@ fn add_shape(mut pieces: Vec<Piece>, shape: u64, x: u64, y: u64, width: u64, hei
 }
 
 /// The drops for the top `height` lines of the screen.
-fn desktop_pattern(height: u64) -> Vec<Piece> needs { Cpu, Place } {
+fn desktop_pattern(height: u64, colour: u64) -> Vec<Piece> needs { Cpu, Place } {
     let drops: Vec<Piece> = []
     let y: u64 = 5
     let is_shifted = false
     while y < height {
         let x: u64 = if is_shifted { 6 + DROPS_ACROSS / 2 } else { 6 }
         while x < machine(SCREEN_WIDTH) && drops.len() < MOST_DROPS {
-            add_shape(mut drops, DROP, x, y, SHAPE_WIDTH, SHAPE_HEIGHT, PATTERN_COLOUR)
+            add_shape(mut drops, DROP, x, y, SHAPE_WIDTH, SHAPE_HEIGHT, colour)
             x += DROPS_ACROSS
         }
         y += DROPS_DOWN
@@ -77,22 +133,79 @@ fn desktop_pattern(height: u64) -> Vec<Piece> needs { Cpu, Place } {
 /// The shape of a letter. There's nothing to draw for a space.
 fn shape_of(letter: u64, size: u64) -> u64 { if letter <= 32 || letter >= 127 { NOTHING } else { FIRST_LETTER + size * LETTER_COUNT + letter - 33 } }
 
-fn add_words(mut pieces: Vec<Piece>, x: u64, y: u64, text: str, colour: u64) {
-    for i: u64 in 0..text.len() {
-        let shape = shape_of(text.byte(i).to_u64(), USUAL_SIZE)
-        if shape != NOTHING { add_shape(mut pieces, shape, x + i * CELL_WIDTH, y, CELL_WIDTH, CELL_HEIGHT, colour) }
+/// Adds a letter of a title or menu, with its top at `y`. Returns where the next one goes.
+fn add_label_letter(mut pieces: Vec<Piece>, font: u64, x: u64, y: u64, letter: u64, colour: u64) -> u64 needs { Cpu, Place } {
+    if letter > 32 && letter < 127 {
+        add_shape(mut pieces, FIRST_LABEL + font * LETTER_COUNT + letter - 33, less(x, LABEL_LEFT), y, LABEL_WIDTH, LABEL_HEIGHT, colour)
     }
+    x + label_width(font, letter)
+}
+
+/// Adds the first `count` letters. Returns where the next one goes.
+fn add_label(mut pieces: Vec<Piece>, font: u64, x: u64, y: u64, text: str, count: u64, colour: u64) -> u64 needs { Cpu, Place } {
+    let next = x
+    for i: u64 in 0..count { next = add_label_letter(mut pieces, font, next, y, text.byte(i).to_u64(), colour) }
+    next
+}
+
+/// Adds a number below 100. Returns where the next letter goes.
+fn add_label_number(mut pieces: Vec<Piece>, font: u64, x: u64, y: u64, number: u64, colour: u64) -> u64 needs { Cpu, Place } {
+    let next = if number >= 10 { add_label_letter(mut pieces, font, x, y, 48 + number / 10, colour) } else { x }
+    add_label_letter(mut pieces, font, next, y, 48 + number % 10, colour)
+}
+
+/// A rectangle with rounded corners, which are CORNERS or INNER_CORNERS.
+fn add_round_box(mut pieces: Vec<Piece>, corners: u64, x: u64, y: u64, width: u64, height: u64, colour: u64) {
+    let r = if corners == CORNERS { ROUND } else { ROUND - 1 }
+    let right = x + width - r
+    let low = y + height - r
+    add_shape(mut pieces, corners, x, y, r, r, colour)
+    add_shape(mut pieces, corners + 1, right, y, r, r, colour)
+    add_shape(mut pieces, corners + 2, x, low, r, r, colour)
+    add_shape(mut pieces, corners + 3, right, low, r, r, colour)
+    add_shape(mut pieces, SOLID, x + r, y, width - 2 * r, r, colour)
+    add_shape(mut pieces, SOLID, x, y + r, width, height - 2 * r, colour)
+    add_shape(mut pieces, SOLID, x + r, low, width - 2 * r, r, colour)
+}
+
+/// Paper with a thin line around it.
+fn add_sheet(mut pieces: Vec<Piece>, x: u64, y: u64, width: u64, height: u64, paper: u64, line: u64) {
+    add_round_box(mut pieces, CORNERS, x, y, width, height, line)
+    add_round_box(mut pieces, INNER_CORNERS, x + 1, y + 1, width - 2, height - 2, paper)
+}
+
+/// The shadow of something with this place and size, which has to be drawn on top of it after this.
+fn add_shadow(mut pieces: Vec<Piece>, x: u64, y: u64, width: u64, height: u64, strength: u64) {
+    let right = x + width + SHADOW_RIGHT_BY - SHADOW_FADE / 2
+    let low = y + height + SHADOW_DOWN_BY - SHADOW_FADE / 2
+    let parts: [(u64, u64, u64, u64, u64); 5] = [
+        (SHADOW_TOP_RIGHT, right, y, SHADOW_FADE, SHADOW_FADE),
+        (SHADOW_LOW_LEFT, x, low, SHADOW_FADE, SHADOW_FADE),
+        (SHADOW_LOW_RIGHT, right, low, SHADOW_FADE, SHADOW_FADE),
+        (SHADOW_RIGHT, right, y + SHADOW_FADE, SHADOW_FADE, less(low, y + SHADOW_FADE)),
+        (SHADOW_BELOW, x + SHADOW_FADE, low, less(right, x + SHADOW_FADE), SHADOW_FADE),
+    ]
+    for i: u64 in 0..5 {
+        pieces.push(Piece { shape: parts[i].0, x: parts[i].1, y: parts[i].2, width: parts[i].3, height: parts[i].4, colour: 0, strength: strength })
+    }
+}
+
+/// A ring, for a button.
+fn add_ring(mut pieces: Vec<Piece>, x: u64, y: u64, colour: u64, inside: u64) {
+    add_shape(mut pieces, CIRCLE, x, y, BUTTON_SIZE, BUTTON_SIZE, colour)
+    add_shape(mut pieces, CIRCLE_INSIDE, x, y, BUTTON_SIZE, BUTTON_SIZE, inside)
 }
 
 /// Describes the desktop in a copy that copy_desktop made. `program` is the number of the terminal
 /// whose program is drawing, or NO_WINDOW.
 fn describe_desktop(desktop: u64, program: u64) -> Frame needs { Cpu, Place } {
+    let look = look_of(Cpu.load64(desktop + MODE))
     let frame = Frame { pieces: [], split: 0, x: 0, y: 0, width: 0, height: 0, good: true }
     let count = Cpu.load64(desktop + WINDOW_COUNT)
     for place: u64 in 0..count {
         let number = window_at_place(desktop, place)
         let t = terminal_in(desktop, number)
-        add_window(mut frame.pieces, t, number, place + 1 == count)
+        add_window(mut frame.pieces, t, number, place + 1 == count, look)
         if number == program {
             frame.split = frame.pieces.len()
             frame.x = Cpu.load64(t + T_X) + EDGE
@@ -101,80 +214,62 @@ fn describe_desktop(desktop: u64, program: u64) -> Frame needs { Cpu, Place } {
             frame.height = Cpu.load64(t + T_HEIGHT)
         }
     }
-    add_panel(mut frame.pieces, desktop, count == 0)
+    add_panel(mut frame.pieces, desktop, count == 0, look)
     if Cpu.load64(desktop + POINTER_SHOWN) == 1 {
         let x = Cpu.load64(desktop + POINTER_X)
         let y = Cpu.load64(desktop + POINTER_Y)
-        add_shape(mut frame.pieces, POINTER_EDGE, x, y, SHAPE_WIDTH, SHAPE_HEIGHT, POINTER_OUTLINE)
-        add_shape(mut frame.pieces, POINTER_INSIDE, x, y, SHAPE_WIDTH, SHAPE_HEIGHT, POINTER_COLOUR)
+        add_shape(mut frame.pieces, POINTER_EDGE, x, y, SHAPE_WIDTH, SHAPE_HEIGHT, look.paper)
+        add_shape(mut frame.pieces, POINTER_INSIDE, x, y, SHAPE_WIDTH, SHAPE_HEIGHT, look.ink)
     }
     frame
 }
 
-fn add_panel(mut pieces: Vec<Piece>, desktop: u64, is_empty: bool) needs { Cpu, Place } {
+fn add_panel(mut pieces: Vec<Piece>, desktop: u64, is_empty: bool, look: Look) needs { Cpu, Place } {
     let width = machine(SCREEN_WIDTH)
-    add_shape(mut pieces, SOLID, 0, 0, width, PANEL_HEIGHT, PANEL_COLOUR)
-    add_shape(mut pieces, SOLID, 6, 3, 30, 20, LAUNCHER_COLOUR)
-    add_words(mut pieces, 11, 2, ">_", PANEL_TEXT)
-    if is_empty { add_words(mut pieces, LAUNCHER_WIDTH + 6, 3, "Click or Ctrl-N", DIM_TEXT) }
-    add_date(mut pieces, width, Cpu.load64(desktop + MINUTE_SHOWN))
-    if machine(CARD) == 0 { return }
-    let is_open = Cpu.load64(desktop + MENU_OPEN) == 1
-    if is_open { add_shape(mut pieces, SOLID, menu_left(), 0, MENU_WORD_WIDTH, PANEL_HEIGHT, LAUNCHER_COLOUR) }
-    add_words(mut pieces, menu_left() + 8, 3, "Displays", PANEL_TEXT)
-    if is_open { add_menu(mut pieces, desktop) }
-}
+    let y = (PANEL_HEIGHT - LABEL_HEIGHT) / 2
+    add_shape(mut pieces, SOLID, 0, 0, width, PANEL_HEIGHT - 1, look.paper)
+    add_shape(mut pieces, SOLID, 0, PANEL_HEIGHT - 1, width, 1, look.line)
+    add_sheet(mut pieces, 10, 5, 36, 22, look.paper, look.line)
+    add_shape(mut pieces, shape_of(62, USUAL_SIZE), 18, 6, TEXT_WIDTHS[USUAL_SIZE], TEXT_HEIGHTS[USUAL_SIZE], look.ink) // >
+    add_shape(mut pieces, shape_of(95, USUAL_SIZE), 28, 6, TEXT_WIDTHS[USUAL_SIZE], TEXT_HEIGHTS[USUAL_SIZE], look.ink) // _
+    if is_empty { let _ = add_label(mut pieces, MENUS, LAUNCHER_WIDTH + 4, y, "Click or Ctrl-N", 15, look.dim) }
+    add_date(mut pieces, width, y, Cpu.load64(desktop + MINUTE_SHOWN), look.ink)
 
-/// Such as: Thu Dec 31 9:14 PM, at the right. Until we know the time, it says BloodOS.
-fn add_date(mut pieces: Vec<Piece>, width: u64, minute: u64) {
-    if minute == 0 { add_words(mut pieces, less(width, 7 * CELL_WIDTH + 8), 3, "BloodOS", PANEL_TEXT); return }
-    let m = moment_of(minute * 60)
-    let hour = if m.hour % 12 == 0 { 12 } else { m.hour % 12 }
-    let letters = 17 + (if m.day < 10 { 0 } else { 1 }) + if hour < 10 { 0 } else { 1 }
-    let x = less(width, letters * CELL_WIDTH + 8)
-    add_short_name(mut pieces, x, WEEKDAYS[m.weekday])
-    add_short_name(mut pieces, x + 4 * CELL_WIDTH, MONTHS[m.month - 1])
-    x = add_panel_number(mut pieces, x + 8 * CELL_WIDTH, m.day) + CELL_WIDTH
-    x = add_panel_number(mut pieces, x, hour)
-    add_words(mut pieces, x, 3, ":", PANEL_TEXT)
-    if m.minute < 10 { let _ = add_panel_number(mut pieces, x + CELL_WIDTH, 0) }
-    let _ = add_panel_number(mut pieces, x + if m.minute < 10 { 2 * CELL_WIDTH } else { CELL_WIDTH }, m.minute)
-    add_words(mut pieces, x + 4 * CELL_WIDTH, 3, if m.hour < 12 { "AM" } else { "PM" }, PANEL_TEXT)
-}
+    let open = Cpu.load64(desktop + MENU_OPEN)
+    let mode = menu_left(MODE_MENU)
+    let name = MODE_NAMES[Cpu.load64(desktop + MODE)]
+    if open == MODE_MENU { add_shape(mut pieces, SOLID, mode, 0, MODE_WORD_WIDTH, PANEL_HEIGHT, look.ink) }
+    let mode_text = if open == MODE_MENU { look.paper } else { look.ink }
+    add_shape(mut pieces, HALF_CIRCLE, mode + 12, 10, BUTTON_SIZE, BUTTON_SIZE, mode_text)
+    let _ = add_label(mut pieces, TITLES, mode + 31, y, name, name.len(), mode_text)
 
-/// The first three letters of a day's or a month's name.
-fn add_short_name(mut pieces: Vec<Piece>, x: u64, name: str) {
-    for i: u64 in 0..3 { add_shape(mut pieces, shape_of(name.byte(i).to_u64(), USUAL_SIZE), x + i * CELL_WIDTH, 3, CELL_WIDTH, CELL_HEIGHT, PANEL_TEXT) }
-}
-
-/// Adds a number below 100 to the panel. Returns where the next letter goes.
-fn add_panel_number(mut pieces: Vec<Piece>, x: u64, number: u64) -> u64 {
-    let next = x
-    if number >= 10 { next = add_panel_number(mut pieces, x, number / 10) }
-    add_shape(mut pieces, shape_of(48 + number % 10, USUAL_SIZE), next, 3, CELL_WIDTH, CELL_HEIGHT, PANEL_TEXT)
-    next + CELL_WIDTH
-}
-
-/// The list of resolutions. A dot marks the one in use.
-fn add_menu(mut pieces: Vec<Piece>, desktop: u64) needs { Cpu, Place } {
-    let left = menu_left()
-    let height = RESOLUTIONS.len() * MENU_ROW + 2 * MENU_MARGIN
-    for i: u64 in 1..5 {
-        pieces.push(Piece {
-            shape: SOLID, x: left + SHADOW_FROM, y: PANEL_HEIGHT + SHADOW_FROM, width: MENU_WIDTH - SHADOW_FROM + i * 3, height: height - SHADOW_FROM + i * 3,
-            colour: 0, strength: 28,
-        })
+    if machine(CARD) != 0 {
+        let displays = menu_left(DISPLAY_MENU)
+        if open == DISPLAY_MENU { add_shape(mut pieces, SOLID, displays, 0, DISPLAY_WORD_WIDTH, PANEL_HEIGHT, look.ink) }
+        let _ = add_label(mut pieces, TITLES, displays + 13, y, "Displays", 8, if open == DISPLAY_MENU { look.paper } else { look.ink })
     }
-    add_shape(mut pieces, SOLID, left, PANEL_HEIGHT, MENU_WIDTH, height, EDGE_COLOUR)
-    add_shape(mut pieces, SOLID, left + 1, PANEL_HEIGHT, MENU_WIDTH - 2, height - 1, PANEL_COLOUR)
-    let under_pointer = menu_row_at(Cpu.load64(desktop + POINTER_X), Cpu.load64(desktop + POINTER_Y))
-    for row: u64 in 0..RESOLUTIONS.len() {
+    if open != NO_MENU { add_menu(mut pieces, desktop, open, look) }
+}
+
+/// The list of modes or resolutions. A dot marks the one in use.
+fn add_menu(mut pieces: Vec<Piece>, desktop: u64, menu: u64, look: Look) needs { Cpu, Place } {
+    let left = menu_left(menu)
+    let rows = menu_rows(menu)
+    let height = rows * MENU_ROW + 2 * MENU_MARGIN
+    add_shadow(mut pieces, left, PANEL_HEIGHT, MENU_WIDTH, height, look.shadow)
+    add_shape(mut pieces, SOLID, left, PANEL_HEIGHT, MENU_WIDTH, height, look.line)
+    add_shape(mut pieces, SOLID, left + 1, PANEL_HEIGHT, MENU_WIDTH - 2, height - 1, look.paper)
+    let under_pointer = menu_row_at(menu, Cpu.load64(desktop + POINTER_X), Cpu.load64(desktop + POINTER_Y))
+    for row: u64 in 0..rows {
         let y = PANEL_HEIGHT + MENU_MARGIN + row * MENU_ROW
-        if row == under_pointer { add_shape(mut pieces, SOLID, left + 5, y, MENU_WIDTH - 10, MENU_ROW, LAUNCHER_COLOUR) }
-        if RESOLUTIONS[row].width == machine(SCREEN_WIDTH) && RESOLUTIONS[row].height == machine(SCREEN_HEIGHT) {
-            add_shape(mut pieces, CIRCLE, left + 13, y + 7, BUTTON_SIZE, BUTTON_SIZE, PANEL_TEXT)
+        if row == under_pointer { add_shape(mut pieces, SOLID, left + 1, y, MENU_WIDTH - 2, MENU_ROW, look.ink) }
+        let text = if row == under_pointer { look.paper } else { look.ink }
+        let in_use = if menu == MODE_MENU { row == Cpu.load64(desktop + MODE) } else {
+            RESOLUTIONS[row].width == machine(SCREEN_WIDTH) && RESOLUTIONS[row].height == machine(SCREEN_HEIGHT)
         }
-        add_words(mut pieces, left + 36, y + 3, RESOLUTION_NAMES[row], PANEL_TEXT)
+        if in_use { add_shape(mut pieces, MARK, left + 15, y + (MENU_ROW - 8) / 2, 8, 8, if row == under_pointer { look.paper } else { look.accent }) }
+        let name = if menu == MODE_MENU { MODE_NAMES[row] } else { RESOLUTION_NAMES[row] }
+        let _ = add_label(mut pieces, MENUS, left + 36, y + (MENU_ROW - LABEL_HEIGHT) / 2, name, name.len(), text)
     }
 }
 
@@ -182,69 +277,71 @@ const RESOLUTION_NAMES: [str; 9] = [
     "1024 x 768", "1280 x 800", "1440 x 900", "1680 x 1050", "1920 x 1080", "1920 x 1200", "2560 x 1440", "2560 x 1600", "3840 x 2160",
 ]
 
-fn add_window(mut pieces: Vec<Piece>, t: u64, number: u64, in_front: bool) needs { Cpu } {
+/// Such as: Thu Dec 31 9:14 PM, at the right. Until we know the time, it says BloodOS.
+fn add_date(mut pieces: Vec<Piece>, width: u64, y: u64, minute: u64, colour: u64) needs { Cpu, Place } {
+    let from = pieces.len()
+    let x: u64 = 0
+    if minute == 0 { x = add_label(mut pieces, TITLES, LABEL_LEFT, y, "BloodOS", 7, colour) } else {
+        let m = moment_of(minute * 60)
+        let space = label_width(TITLES, 32)
+        x = add_label(mut pieces, TITLES, LABEL_LEFT, y, WEEKDAYS[m.weekday], 3, colour) + space
+        x = add_label(mut pieces, TITLES, x, y, MONTHS[m.month - 1], 3, colour) + space
+        x = add_label_number(mut pieces, TITLES, x, y, m.day, colour) + 2 * space
+        x = add_label_number(mut pieces, TITLES, x, y, if m.hour % 12 == 0 { 12 } else { m.hour % 12 }, colour)
+        x = add_label(mut pieces, TITLES, x, y, ":", 1, colour)
+        if m.minute < 10 { x = add_label_letter(mut pieces, TITLES, x, y, 48, colour) }
+        x = add_label_number(mut pieces, TITLES, x, y, m.minute, colour) + space
+        x = add_label(mut pieces, TITLES, x, y, if m.hour < 12 { "AM" } else { "PM" }, 2, colour)
+    }
+    // Now that we know how wide it is, move it to the right.
+    let by = less(width, x + 14)
+    for i: u64 in from..pieces.len() { pieces[i].x += by }
+}
+
+fn add_window(mut pieces: Vec<Piece>, t: u64, number: u64, in_front: bool, look: Look) needs { Cpu, Place } {
     let x = Cpu.load64(t + T_X)
     let y = Cpu.load64(t + T_Y)
     let width = window_width(t)
     let height = window_height(t)
-    let title_colour = if in_front { TITLE_COLOUR } else { TITLE_BEHIND }
-    let inner = width - 2 * ROUND
     let body = y + TITLE_HEIGHT
-    let low = y + height - ROUND
 
-    // A soft shadow, below and to the right: bigger and bigger layers, each a little see-through.
-    for i: u64 in 1..5 {
-        pieces.push(Piece {
-            shape: SOLID, x: x + SHADOW_FROM, y: y + SHADOW_FROM, width: width - SHADOW_FROM + i * 3, height: height - SHADOW_FROM + i * 3,
-            colour: 0, strength: if in_front { 28 } else { 16 },
-        })
-    }
+    add_shadow(mut pieces, x, y, width, height, if in_front { look.shadow } else { look.shadow / 2 })
+    add_sheet(mut pieces, x, y, width, height, look.paper, look.line)
+    add_shape(mut pieces, SOLID, x + 1, body - 1, width - 2, 1, if in_front { look.line } else { look.soft_line })
 
-    add_shape(mut pieces, CORNER_LEFT, x, y, ROUND, ROUND, title_colour)
-    add_shape(mut pieces, SOLID, x + ROUND, y, inner, ROUND, title_colour)
-    add_shape(mut pieces, CORNER_RIGHT, x + ROUND + inner, y, ROUND, ROUND, title_colour)
-    add_shape(mut pieces, SOLID, x, y + ROUND, width, TITLE_HEIGHT - ROUND, title_colour)
-    add_shape(mut pieces, SOLID, x, body, width, low - body, WINDOW_COLOUR)
-    add_shape(mut pieces, CORNER_LOW_LEFT, x, low, ROUND, ROUND, WINDOW_COLOUR)
-    add_shape(mut pieces, SOLID, x + ROUND, low, inner, ROUND, WINDOW_COLOUR)
-    add_shape(mut pieces, CORNER_LOW_RIGHT, x + ROUND + inner, low, ROUND, ROUND, WINDOW_COLOUR)
-
-    // A thin line, so that windows on top of each other look separate.
-    add_shape(mut pieces, SOLID, x, body, 1, low - body, EDGE_COLOUR)
-    add_shape(mut pieces, SOLID, x + width - 1, body, 1, low - body, EDGE_COLOUR)
-    add_shape(mut pieces, SOLID, x + ROUND, y + height - 1, inner, 1, EDGE_COLOUR)
-
-    add_shape(mut pieces, CIRCLE, x + CLOSE_AT, y + BUTTON_DOWN, BUTTON_SIZE, BUTTON_SIZE, if in_front { CLOSE_COLOUR } else { BUTTON_BEHIND })
-    add_shape(mut pieces, CIRCLE, x + ZOOM_AT, y + BUTTON_DOWN, BUTTON_SIZE, BUTTON_SIZE, if in_front { ZOOM_COLOUR } else { BUTTON_BEHIND })
-    let title = x + (width - 10 * CELL_WIDTH) / 2
-    let title_text = if in_front { PANEL_TEXT } else { DIM_TEXT }
-    add_words(mut pieces, title, y + 3, "Terminal", title_text)
-    add_shape(mut pieces, shape_of(49 + number, USUAL_SIZE), title + 9 * CELL_WIDTH, y + 3, CELL_WIDTH, CELL_HEIGHT, title_text)
+    if in_front { add_shape(mut pieces, CIRCLE, x + CLOSE_AT, y + BUTTON_DOWN, BUTTON_SIZE, BUTTON_SIZE, look.accent) } else { add_ring(mut pieces, x + CLOSE_AT, y + BUTTON_DOWN, look.dim, look.paper) }
+    add_ring(mut pieces, x + ZOOM_AT, y + BUTTON_DOWN, if in_front { look.ink } else { look.dim }, look.paper)
+    let title_text = if in_front { look.ink } else { look.dim }
+    let title_y = y + (TITLE_HEIGHT - LABEL_HEIGHT) / 2
+    let after = add_label(mut pieces, TITLES, x + (width - 74) / 2, title_y, "Terminal ", 9, title_text)
+    let _ = add_label_number(mut pieces, TITLES, after, title_y, number + 1, title_text)
 
     // The text, then a block where the next letter goes, with the letter that's there on top.
     let size = Cpu.load64(t + T_TEXT_SIZE)
     let across = TEXT_WIDTHS[size]
     let down = TEXT_HEIGHTS[size]
-    add_shape(mut pieces, TERMINAL_TEXT + number, x + EDGE, body + EDGE, Cpu.load64(t + T_COLUMNS) * across, Cpu.load64(t + T_ROWS) * down, TEXT_COLOUR)
+    add_shape(mut pieces, TERMINAL_TEXT + number, x + EDGE, body + EDGE, Cpu.load64(t + T_COLUMNS) * across, Cpu.load64(t + T_ROWS) * down, look.ink)
     let column = Cpu.load64(t + T_COLUMN)
     let row = Cpu.load64(t + T_ROW)
     let at_x = x + EDGE + column * across
     let at_y = body + EDGE + row * down
     if !in_front { // just an outline
-        add_shape(mut pieces, SOLID, at_x, at_y, across, 1, CURSOR_COLOUR)
-        add_shape(mut pieces, SOLID, at_x, at_y + down - 1, across, 1, CURSOR_COLOUR)
-        add_shape(mut pieces, SOLID, at_x, at_y + 1, 1, down - 2, CURSOR_COLOUR)
-        add_shape(mut pieces, SOLID, at_x + across - 1, at_y + 1, 1, down - 2, CURSOR_COLOUR)
+        add_shape(mut pieces, SOLID, at_x, at_y, across, 1, look.dim)
+        add_shape(mut pieces, SOLID, at_x, at_y + down - 1, across, 1, look.dim)
+        add_shape(mut pieces, SOLID, at_x, at_y + 1, 1, down - 2, look.dim)
+        add_shape(mut pieces, SOLID, at_x + across - 1, at_y + 1, 1, down - 2, look.dim)
         return
     }
-    add_shape(mut pieces, SOLID, at_x, at_y, across, down, CURSOR_COLOUR)
+    add_shape(mut pieces, SOLID, at_x, at_y, across, down, look.accent)
     let under = shape_of(Cpu.load8(row_at(t, row) + column), size)
-    if under != NOTHING { add_shape(mut pieces, under, at_x, at_y, across, down, WINDOW_COLOUR) }
+    if under != NOTHING { add_shape(mut pieces, under, at_x, at_y, across, down, look.on_accent) }
 }
 
 /// How much of a pixel a shape covers, from 0 to 255.
 fn coverage(shape: u64, x: u64, y: u64) -> u64 needs { Cpu, Place } {
     if shape == SOLID { return 255 }
+    if shape >= SHADOW_TOP_RIGHT { return shadow_coverage(shape, x, y) }
+    if shape >= FIRST_LABEL { return get8(label_picture((shape - FIRST_LABEL) / LETTER_COUNT, (shape - FIRST_LABEL) % LETTER_COUNT), y * LABEL_WIDTH + x) }
     if shape >= FIRST_LETTER {
         let size = (shape - FIRST_LETTER) / LETTER_COUNT
         return get8(letter_picture(size, (shape - FIRST_LETTER) % LETTER_COUNT), y * TEXT_WIDTHS[size] + x)
@@ -256,25 +353,49 @@ fn coverage(shape: u64, x: u64, y: u64) -> u64 needs { Cpu, Place } {
 
     if shape == DROP { return drop_coverage(x, y) }
 
-    // The rest are parts of a circle. Turn each into the top left part of one.
-    let radius = if shape == CIRCLE { BUTTON_SIZE / 2 } else { ROUND }
-    let size = if shape == CIRCLE { BUTTON_SIZE } else { ROUND }
-    if x >= size || y >= size { return 0 }
-    let turn_x = shape == CORNER_RIGHT || shape == CORNER_LOW_RIGHT || shape == CIRCLE && x >= radius
-    let turn_y = shape == CORNER_LOW_LEFT || shape == CORNER_LOW_RIGHT || shape == CIRCLE && y >= radius
-    let across = if turn_x { size - 1 - x } else { x }
-    let down = if turn_y { size - 1 - y } else { y }
+    if x >= BUTTON_SIZE || y >= BUTTON_SIZE { return 0 }
+    if shape == CIRCLE { return disc_coverage(x, y, 48, 48) }
+    if shape == CIRCLE_INSIDE { return disc_coverage(x, y, 48, 38) }
+    if shape == MARK { return disc_coverage(x, y, 32, 32) }
+    if shape == HALF_CIRCLE { return disc_coverage(x, y, 48, 48) - if x < BUTTON_SIZE / 2 { 0 } else { disc_coverage(x, y, 48, 37) } }
 
-    // Count how many of 16 points in the pixel are inside. Distances are in eighths of a pixel.
+    // The corners. Turn each into the top left one.
+    let is_inner = shape >= INNER_CORNERS
+    let which = shape - if is_inner { INNER_CORNERS } else { CORNERS }
+    let radius = if is_inner { ROUND - 1 } else { ROUND }
+    if x >= radius || y >= radius { return 0 }
+    disc_coverage(if which % 2 == 1 { radius - 1 - x } else { x }, if which >= 2 { radius - 1 - y } else { y }, radius * 8, radius * 8)
+}
+
+/// How much of a pixel a circle covers. Its middle is as far from the left as from the top, and that and its
+/// radius are in eighths of a pixel. This counts how many of 16 points in the pixel are inside.
+fn disc_coverage(x: u64, y: u64, middle: u64, radius: u64) -> u64 {
     let inside: u64 = 0
     for i: u64 in 0..4 {
         for j: u64 in 0..4 {
-            let dx = radius * 8 - (across * 8 + i * 2 + 1)
-            let dy = radius * 8 - (down * 8 + j * 2 + 1)
-            if dx * dx + dy * dy <= radius * radius * 64 { inside += 1 }
+            let across = x * 8 + i * 2 + 1
+            let down = y * 8 + j * 2 + 1
+            let dx = if across > middle { across - middle } else { middle - across }
+            let dy = if down > middle { down - middle } else { middle - down }
+            if dx * dx + dy * dy <= radius * radius { inside += 1 }
         }
     }
     inside * 255 / 16
+}
+
+/// A shadow is strong in the middle, and fades towards its edges, slowly at first and at the end. Near a
+/// corner it fades both ways.
+fn shadow_coverage(shape: u64, x: u64, y: u64) -> u64 {
+    let across = if shape == SHADOW_BELOW { 255 } else if shape == SHADOW_LOW_LEFT { fade(x) } else { fade(SHADOW_FADE - 1 - x) }
+    let down = if shape == SHADOW_RIGHT { 255 } else if shape == SHADOW_TOP_RIGHT { fade(y) } else { fade(SHADOW_FADE - 1 - y) }
+    across * down / 255
+}
+
+/// From 0 to 255, along SHADOW_FADE pixels.
+fn fade(pixel: u64) -> u64 {
+    let whole = SHADOW_FADE * 2
+    let at = pixel * 2 + 1
+    at * at * (3 * whole - 2 * at) * 255 / (whole * whole * whole)
 }
 
 /// A round drop with a point at the top. Like the circles, it counts points, in eighths of a pixel.

@@ -1,9 +1,10 @@
-/// The letters for the screen: characters 33 to 126 of DejaVu Sans Mono, at eight sizes.
+/// The letters for the screen: characters 33 to 126 of JetBrains Mono at eight sizes, for terminals, and of
+/// Source Sans at one size, for titles and menus. In Source Sans, each letter has its own width.
 ///
 /// font.bin has them as pictures, made by tools/make_font.swift: for each size, one letter after
 /// another, a byte for each pixel. The byte says how much of the pixel the letter covers, which makes
 /// edges smooth. x and other small letters are a whole number of pixels tall, which makes them crisp.
-/// To use another font, run that program on it.
+/// To use other fonts, run that program on them. font_licences.txt has the terms of these.
 namespace bloodos
 
 const TEXT_SIZES: u64 = 8
@@ -11,11 +12,17 @@ const TEXT_WIDTHS: [u64; 8] = [8, 9, 10, 11, 13, 15, 18, 20] // of the cell that
 const TEXT_HEIGHTS: [u64; 8] = [16, 18, 20, 22, 26, 30, 35, 40]
 const USUAL_SIZE: u64 = 2
 const LETTER_COUNT: u64 = 94
-const FONT_SIZE: u64 = 277300 // bytes
+const FONT_SIZE: u64 = 351938 // bytes
 
-// The size for titles and the panel.
-const CELL_WIDTH: u64 = 10
-const CELL_HEIGHT: u64 = 20
+// Source Sans comes after that, first in bold for titles, then in a normal weight for menus. Each has the widths
+// of a space and of the letters, then their pictures.
+const TITLES: u64 = 0
+const MENUS: u64 = 1
+const LABELS_FROM: u64 = 277300
+const LABEL_WIDTH: u64 = 18 // of a picture
+const LABEL_HEIGHT: u64 = 22
+const LABEL_LEFT: u64 = 2 // where a letter starts in its picture, as some stick out at the left
+const LABEL_BYTES: u64 = 95 + LETTER_COUNT * LABEL_WIDTH * LABEL_HEIGHT
 
 /// All letters of one size.
 fn font_of(size: u64) -> Memory needs { Place } {
@@ -28,4 +35,14 @@ fn font_of(size: u64) -> Memory needs { Place } {
 fn letter_picture(size: u64, number: u64) -> Memory needs { Place } {
     let bytes = TEXT_WIDTHS[size] * TEXT_HEIGHTS[size]
     part_of(font_of(size), number * bytes, bytes)
+}
+
+/// How far it is from a letter of Source Sans to the next.
+fn label_width(font: u64, letter: u64) -> u64 needs { Cpu, Place } {
+    get8(Memory { start: Place.font().raw(), size: FONT_SIZE }, LABELS_FROM + font * LABEL_BYTES + letter - 32)
+}
+
+fn label_picture(font: u64, number: u64) -> Memory needs { Place } {
+    let bytes = LABEL_WIDTH * LABEL_HEIGHT
+    part_of(Memory { start: Place.font().raw(), size: FONT_SIZE }, LABELS_FROM + font * LABEL_BYTES + 95 + number * bytes, bytes)
 }

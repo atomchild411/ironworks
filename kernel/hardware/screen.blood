@@ -1,7 +1,7 @@
 /// The screen's memory, and drawing in it without help from the graphics card.
 ///
 /// kernel/windows decides what the screen shows. This draws that one pixel at a time, for machines
-/// whose graphics card can't. It's slower, so it leaves out the shadows.
+/// whose graphics card can't. It's slower.
 namespace bloodos
 
 fn smaller(a: u64, b: u64) -> u64 { if a < b { a } else { b } }
@@ -10,7 +10,7 @@ fn start_screen() needs { Cpu, Place } {
     if machine(SCREEN) == 0 { return }
     for y: u64 in 0..machine(SCREEN_HEIGHT) {
         let line = machine(SCREEN) + y * machine(SCREEN_LINE)
-        for x: u64 in 0..machine(SCREEN_WIDTH) { Cpu.store32(line + x * 4, DESKTOP_COLOUR) }
+        for x: u64 in 0..machine(SCREEN_WIDTH) { Cpu.store32(line + x * 4, LOOKS[0].desk) }
     }
 }
 
@@ -36,11 +36,12 @@ fn show_on_screen(number: u64, byte: u64) needs { Cpu, Place } {
 fn draw_desktop(desktop: u64, memory: u64, line: u64) needs { Cpu, Place } {
     let width = machine(SCREEN_WIDTH)
     let height = machine(SCREEN_HEIGHT)
-    let all = Piece { shape: SOLID, x: 0, y: 0, width: width, height: height, colour: DESKTOP_COLOUR, strength: SOLID_ALL }
+    let look = look_of(Cpu.load64(desktop + MODE))
+    let all = Piece { shape: SOLID, x: 0, y: 0, width: width, height: height, colour: look.desk, strength: SOLID_ALL }
     draw_piece(all, memory, line, width, height)
     // The pattern repeats after two rows, so draw those and copy the rest.
     let repeats = smaller(2 * DROPS_DOWN, height)
-    for drop in desktop_pattern(repeats) { draw_piece(drop, memory, line, width, repeats) }
+    for drop in desktop_pattern(repeats, look.pattern) { draw_piece(drop, memory, line, width, repeats) }
     for y: u64 in repeats..height { let _ = Cpu.copy(memory + y * line, memory + (y - repeats) * line, width * 4) }
     let frame = describe_desktop(desktop, NO_WINDOW)
     for piece in frame.pieces {
@@ -53,7 +54,7 @@ fn draw_desktop(desktop: u64, memory: u64, line: u64) needs { Cpu, Place } {
 }
 
 fn draw_piece(piece: Piece, memory: u64, line: u64, width: u64, height: u64) needs { Cpu, Place } {
-    if piece.strength != SOLID_ALL || piece.x >= width || piece.y >= height { return }
+    if piece.x >= width || piece.y >= height { return }
     let across = smaller(piece.width, width - piece.x)
     let down = smaller(piece.height, height - piece.y)
     let start = memory + piece.y * line + piece.x * 4
@@ -61,7 +62,7 @@ fn draw_piece(piece: Piece, memory: u64, line: u64, width: u64, height: u64) nee
         let at = start + y * line
         if piece.shape == SOLID && y > 0 { let _ = Cpu.copy(at, start, across * 4); continue } // the same as the first line
         for x: u64 in 0..across {
-            let amount = coverage(piece.shape, x, y)
+            let amount = coverage(piece.shape, x, y) * piece.strength / SOLID_ALL
             if amount == 255 { Cpu.store32(at + x * 4, piece.colour) } else if amount > 0 {
                 Cpu.store32(at + x * 4, mix_colours(Cpu.load32(at + x * 4), piece.colour, amount))
             }

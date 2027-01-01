@@ -13,8 +13,9 @@ const POINT_FLOATS: u64 = 12 // its position, which way its side faces, and its 
 
 /// For each point: turn it and place it in view, turn the way its side faces, and light it by how
 /// far that is towards the light. CONST[0] to [3] do the first, [4] to [6] the second, and [7] is
-/// the light's direction. DP3 and DP4 multiply two lists of numbers in pairs and add those up.
-const CUBE_POINT_SHADER: str = "VERT\nDCL IN[0]\nDCL IN[1]\nDCL IN[2]\nDCL OUT[0], POSITION\nDCL OUT[1], GENERIC[0]\nDCL CONST[0..7]\nDCL TEMP[0..1]\nIMM[0] FLT32 { 0.2, 1.0, 0.0, 0.0 }\nDP4 OUT[0].x, IN[0], CONST[0]\nDP4 OUT[0].y, IN[0], CONST[1]\nDP4 OUT[0].z, IN[0], CONST[2]\nDP4 OUT[0].w, IN[0], CONST[3]\nDP3 TEMP[0].x, IN[1], CONST[4]\nDP3 TEMP[0].y, IN[1], CONST[5]\nDP3 TEMP[0].z, IN[1], CONST[6]\nDP3 TEMP[1].x, TEMP[0], CONST[7]\nMAX TEMP[1].x, TEMP[1].xxxx, IMM[0].xxxx\nMUL OUT[1], IN[2], TEMP[1].xxxx\nEND\n"
+/// the light's direction. [8] is how much of its own colour
+/// to keep, and [9] the colour that its brightness gives it instead, for modes with only one. DP3 and DP4 multiply two lists of numbers in pairs and add those up.
+const CUBE_POINT_SHADER: str = "VERT\nDCL IN[0]\nDCL IN[1]\nDCL IN[2]\nDCL OUT[0], POSITION\nDCL OUT[1], GENERIC[0]\nDCL CONST[0..9]\nDCL TEMP[0..1]\nIMM[0] FLT32 { 0.2, 1.0, 0.0, 0.0 }\nIMM[1] FLT32 { 0.3, 0.6, 0.1, 0.0 }\nDP4 OUT[0].x, IN[0], CONST[0]\nDP4 OUT[0].y, IN[0], CONST[1]\nDP4 OUT[0].z, IN[0], CONST[2]\nDP4 OUT[0].w, IN[0], CONST[3]\nDP3 TEMP[0].x, IN[1], CONST[4]\nDP3 TEMP[0].y, IN[1], CONST[5]\nDP3 TEMP[0].z, IN[1], CONST[6]\nDP3 TEMP[1].x, TEMP[0], CONST[7]\nMAX TEMP[1].x, TEMP[1].xxxx, IMM[0].xxxx\nMUL TEMP[1], IN[2], TEMP[1].xxxx\nDP3 TEMP[0].x, TEMP[1], IMM[1]\nMUL TEMP[1], TEMP[1], CONST[8]\nMAD OUT[1], TEMP[0].xxxx, CONST[9], TEMP[1]\nEND\n"
 
 const CUBE_PIXEL_SHADER: str = "FRAG\nDCL IN[0], GENERIC[0], PERSPECTIVE\nDCL OUT[0], COLOR\nMOV OUT[0], IN[0]\nEND\n"
 
@@ -75,7 +76,7 @@ fn set_up_cube() -> Vec<u64> {
 /// The corners of each side, as two triangles. A side faces along one of three directions, forwards
 /// or backwards, and stretches along the other two.
 fn cube_points() -> Vec<u64> {
-    let colours: [f32; 18] = [0.9, 0.1, 0.15, 0.95, 0.5, 0.1, 0.95, 0.85, 0.2, 0.2, 0.75, 0.3, 0.2, 0.5, 0.95, 0.65, 0.3, 0.85]
+    let colours: [f32; 18] = [0.86, 0.14, 0.22, 0.58, 0.55, 0.5, 0.88, 0.84, 0.77, 0.42, 0.4, 0.37, 0.72, 0.68, 0.61, 0.66, 0.1, 0.17]
     let across: [f32; 6] = [-1.0, 1.0, 1.0, -1.0, 1.0, -1.0]
     let up: [f32; 6] = [-1.0, -1.0, 1.0, -1.0, 1.0, 1.0]
     let points: Vec<u64> = []
@@ -177,6 +178,9 @@ fn draw_cube(frame: Frame, c1: f32, s1: f32, c2: f32, s2: f32) -> Vec<u64> needs
     constants.push(bits(0.6))
     constants.push(bits(0.7))
     constants.push(0)
+    let only = only_colour()
+    let keep = bits(if only == 0 { 1.0 } else { 0.0 })
+    for n in [keep, keep, keep, bits(1.0), red_of(only), green_of(only), blue_of(only), 0] { constants.push(n) }
 
     let list: Vec<u64> = []
     let far = 1.0f64.to_bits()

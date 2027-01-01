@@ -38,7 +38,7 @@ fn change_resolution() -> bool needs { Cpu, Place } {
         return true
     }
 
-    let old_memory = Memory { start: machine(SCREEN), size: old_width * old_height * 4 }
+    let old_memory = Memory { start: machine(SCREEN), size: machine(SCREEN_LINE) * old_height }
     let saved = begin_print()
     set_machine(PICTURE_SET, set)
     set_machine(SCREEN, memory.start)
