@@ -5,7 +5,9 @@
 #   ./run.sh debug    to build with debug info and wait for a debugger on port 12399
 # See parallels.sh for running it in Parallels.
 # Set CORES=1 (up to 8, or more with `window`) to change how many CPU cores it has, and MEMORY=4 (up to 63) for gigabytes of memory.
-# Set BLOOD=/path/to/blood to use another Blood. Only `debug` needs LLVM and Rust, and LLVM_BIN=/path/to/llvm/bin says where LLVM is.
+# Our own compiler builds everything but `debug`, and compiler.sh makes it first if it has to.
+# Set BLOOD=/path/to/blood to use another, such as BLOOD=$PWD/toolchain/blood for the official one, which uses LLVM.
+# `debug` needs LLVM and Rust. LLVM_BIN=/path/to/llvm/bin says where LLVM is.
 set -euo pipefail
 cd "$(dirname "$0")"
 MODE=${1:-run}
@@ -15,18 +17,31 @@ case $MODE in
   *) echo "usage: run.sh [window|build|debug]" >&2; exit 2 ;;
 esac
 mkdir -p $OUT
-BLOOD=${BLOOD:-$PWD/toolchain/blood}
+OFFICIAL=$PWD/toolchain/blood
+OWN=$PWD/toolchain/own/blood
+# What Blood keeps between builds stays in this folder.
+mkdir -p build/cache
+export XDG_CACHE_HOME=${XDG_CACHE_HOME:-$PWD/build/cache}
 QEMU=${QEMU:-qemu-system-aarch64}
 need() { command -v "$1" >/dev/null || { echo "BloodOS needs '$1', which isn't here" >&2; exit 1; }; }
+need "$OFFICIAL"
+if [ -z "${BLOOD:-}" ] && [ $MODE = debug ]; then BLOOD=$OFFICIAL; fi # our compiler doesn't write debug information
+if [ -z "${BLOOD:-}" ]; then
+  SOURCE=${BLOOD_SOURCE:-$PWD/../blood-bloodos}
+  if [ ! -x "$OWN" ] || [ -n "$(find "$SOURCE/compiler" "$SOURCE/std" -name '*.blood' -newer "$OWN" 2>/dev/null | head -1)" ]; then ./compiler.sh; fi
+  BLOOD=$OWN
+  # Blood's own generator writes all the code. If there's something it can't write, the build stops and says so.
+  export BLOOD_NATIVE_ARM64=1
+fi
 need "$BLOOD"
 [ $MODE = build ] || need "$QEMU"
 
 ./unsafe.sh
 
-# Our own assembler and linker, which are written in Blood.
+# Our own assembler and linker, which are written in Blood. They're Mac programs, so the official Blood makes them.
 BUILDER=$PWD/build/builder
 if [ -n "$(find tools/builder toolchain/blood -newer $BUILDER 2>/dev/null || echo new)" ]; then
-  (cd tools/builder && "$BLOOD" build builder.main -o "$BUILDER")
+  (cd tools/builder && env -u BLOOD_NATIVE_ARM64 "$OFFICIAL" build builder.main -o "$BUILDER")
 fi
 
 # Blood has no bare-metal target, so build an ARM Linux library and link it without Linux.

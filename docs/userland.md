@@ -166,21 +166,29 @@ What is missing, in order:
 6. **Build the kernel on BloodOS**, then the compiler. The proof is a compiler
    that builds itself and gets the same file twice.
 
+A first look at the compiler, built for BloodOS's kind of program: Blood writes 275 of its 279 batches itself. Of the other
+four, two hold functions with very large stack frames, one holds code for processor features that Blood can't write
+yet, and one is part of the runtime. It hasn't been linked or run that way.
+
 Steps 3 to 5 change Blood's compiler, so they need our own copy of it.
 
 ### Where steps 3 to 5 stand
 
 Our copy of the compiler is `blood-bloodos`, next to this folder, on the branch `bloodos`. Setting
 `BLOOD_NATIVE_ARM64=1` turns the generator on. Without it, the compiler writes exactly what an unchanged one
-does. BloodOS itself is still built with the official compiler.
+does. `run.sh` turns it on, so this is how BloodOS is built every day. `compiler.sh` makes the compiler from its source
+when that has changed.
 
 With it on, Blood makes all 58 object files of the kernel's library and all 39 of the programs'. A batch
-of code that has something new in it goes to LLVM instead. `BLOOD_PACK=log` says so and why, so look there after
-changing the kernel, a program or Blood. `BLOOD_PACK=0` gives LLVM every batch.
+of code that has something new in it stops the build, with a message saying what Blood can't write yet.
+`BLOOD_PACK=log` lets LLVM make such a batch and lists them. `BLOOD_PACK=0` gives LLVM every batch.
 
 clang, lld and Rust's library are no longer used, but for the `debug` build. `memcpy` and friends are in `boot/memory.S`.
-One thing from outside is left: the compiler still looks LLVM up when it starts, to tell its saved files apart. It won't
-run on BloodOS until that goes.
+The compiler no longer looks LLVM up either, and it bundles object files itself, which `llvm-ar` used to do. With LLVM,
+clang, Xcode's tools and Rust all blocked, it makes the same kernel, byte for byte.
+
+Two things are still made with tools from outside, both only when their source changes: the compiler itself, which the
+official Blood builds through LLVM, and `tools/builder`, a Mac program that needs the Mac's linker.
 
 The assembler and linker know only what BloodOS uses, and stop with a message at anything else. They were compared with
 LLVM's: every assembly file gives the same bytes as clang, and the kernel and programs made by Blood's generator are
@@ -238,14 +246,12 @@ What could still be gained:
 
 - Loops over lists and plain sorting: LLVM handles several steps at once, and this generator doesn't.
 - Text: the small functions that join pieces are still called one after another.
-- The kernel file is 8.1 MB, against 6.3 MB with LLVM.
-- A clean build takes 11 seconds, against 3.5 with the official compiler. Our compiler is built without optimisation
-  for now, which is probably part of that.
+- The kernel file is 7.3 MB, against 6.3 MB with LLVM.
+- A clean build takes about 4 seconds, much like the official compiler.
 - About 50 functions aren't fully optimised. Nearly all of them only run when something has crashed.
 - Not measured: the network and the disks.
 
-`parallels.sh` builds again before it starts, so `BLOOD` has to be set for it too. Otherwise it quietly
-goes back to the official compiler.
+`parallels.sh` builds again before it starts, so to run LLVM's version there, set `BLOOD` for it too.
 
 `BLOOD_NATIVE_ARM64=half0` and `half1` are for testing. Each gives half the functions to LLVM, so the two
 kinds of code call each other all the time.
