@@ -1,5 +1,6 @@
 /// The timer. It interrupts each core 100 times a second, whatever it is doing. That is also when
-/// the scheduler can switch threads.
+/// the scheduler can switch threads. A core with nothing to do also sets it for when the next thread
+/// wants to wake, so that a short sleep doesn't last until the next tick.
 namespace ironworks
 
 const TICKS_PER_SECOND: u64 = 100
@@ -13,13 +14,17 @@ fn start_timer() needs { Cpu, Place } {
     Cpu.allow_interrupts()
 }
 
-fn handle_timer() needs { Cpu } {
+/// Returns whether this was a tick.
+fn handle_timer() -> bool needs { Cpu } {
     // Count from when this tick was due, not from now, so small delays don't add up. But if ticks
     // were missed, as when the whole virtual machine was paused, don't try to catch up.
     let core = Cpu.this_core()
     let length = Cpu.clock_speed() / TICKS_PER_SECOND
-    let next = Cpu.load64(core + CORE_NEXT_TICK) + length
+    let due = Cpu.load64(core + CORE_NEXT_TICK)
+    if Cpu.clock() < due { Cpu.set_alarm(due); return false }
+    let next = due + length
     if next < Cpu.clock() { next = Cpu.clock() + length }
     Cpu.store64(core + CORE_NEXT_TICK, next)
     Cpu.set_alarm(next)
+    true
 }

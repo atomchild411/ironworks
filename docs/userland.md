@@ -348,7 +348,7 @@ A program can draw in the window of the terminal it runs in. `kernel/windows/pic
 
 - **It sends a picture, or only the part that changed.** The kernel keeps a copy, so a program that's busy or stuck still has a window that
   can be moved and covered. When the program ends, the terminal's text is back.
-- **It asks for what happened**: the window's size, the desktop's colours, the mouse, the wheel and keys. If it doesn't ask for a while, old mouse
+- **It asks for what happened**: the window's size, the desktop's colours, the mouse, the wheel (in 120ths of a step, as trackpads send small parts) and keys. If it doesn't ask for a while, old mouse
   moves are dropped, but never the last size or colours.
 - **It gets every key**, also Ctrl-C. The red button always ends it, whatever it's doing.
 - **It only hears about its own window**, and only draws there. The title bar is ours.

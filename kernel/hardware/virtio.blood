@@ -92,7 +92,7 @@ fn start_virtio(device: Memory, wanted: u64) -> Virtio needs { Cpu } {
     set8(setup, VIRTIO_STATUS, 0) // reset
     let tries: u64 = 0
     while get8(setup, VIRTIO_STATUS) != 0 {
-        if tries == 100 { return none }
+        if tries == 1000 { return none }
         tries += 1
         sleep_ms(1)
     }

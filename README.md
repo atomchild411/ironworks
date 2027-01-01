@@ -35,6 +35,7 @@ the commands, `demo` for a tour, and `off` or Ctrl-C to quit. Backspace works, C
 | **`kernel/windows/`** | **Windows** |
 | `desktop.blood` | Opens, closes, moves and resizes windows |
 | `terminal.blood` | Each terminal's text and keys, and which threads belong to it |
+| `history.blood` | What scrolled off the top of a terminal, and the mouse wheel |
 | `pictures.blood` | Windows that a program draws itself, and telling it about clicks and keys |
 | `settings.blood` | Remembers the mode and resolution you picked |
 | `draw.blood` | What the desktop looks like: colours, shapes and the mouse pointer |
@@ -58,7 +59,7 @@ the commands, `demo` for a tour, and `off` or Ctrl-C to quit. Backspace works, C
 | `usb/controller.blood` | The USB controller: queues of commands and events |
 | `usb/devices.blood` | Notices USB devices being plugged in and out, and sets them up |
 | `usb/keys.blood`, `usb/mouse.blood` | USB keyboards and mice |
-| `timer.blood` | A timer that ticks 100 times a second |
+| `timer.blood` | A timer that ticks 100 times a second, and wakes a core with nothing to do as soon as a thread is due |
 | `cores.blood` | Starts the other CPU cores |
 | `cpu.blood` | Assembly helpers, fixed addresses, and the rules for sharing data between cores |
 | **`kernel/network/`** | **The network** |
@@ -143,6 +144,7 @@ The desktop starts empty. The icon at the top left, or Ctrl-N, opens a terminal,
 | Switch windows | Click one, or Ctrl-Tab |
 | Switch to dark, or another mode | Click Light at the top right, and pick one. Night is all red, so your eyes stay used to the dark |
 | Change the screen's resolution | Click Displays at the top right, and pick one |
+| See older text | Two fingers on a trackpad, or the mouse wheel. Each terminal keeps its last 1000 lines. Typing goes back to the end |
 | Make the text bigger or smaller | Ctrl-plus or Ctrl-minus. Ctrl-0 goes back to the usual size |
 
 The screen can be from 1024 by 768 up to 3840 by 2160. Windows that no longer fit move back onto it.
@@ -415,14 +417,15 @@ programs, which use handles instead. `docs/userland.md` has the plan for what co
 - The functions marked `signal_safe` have no crash recovery: a failed check in one stops the machine with a CPU fault.
 - A thread that crashes loses about 2 MB of memory until Ironworks restarts, because Blood's runtime doesn't give it back.
 - Name lookups and the time server's answers aren't protected, so someone on the same network could forge them. A secure connection would notice.
-- The network is checked 100 times a second, so answers can take up to 10 ms longer than they should.
+- The network is checked every 4 ms, or every 10 ms if all cores are busy, so answers can take that much longer than they should.
+- A window that a program draws in, such as the browser's, keeps 32 MB for the next program in that terminal.
 - Only one program can draw in 3D at a time.
 - Every thread gets an equal turn, so a program that starts hundreds of busy ones makes other windows very slow until you
   stop it with Ctrl-C.
 - Files can be up to 4 GB, which is FAT32's limit. `cp` and `mv` work for any of them, but other commands and programs
   need enough free memory for the whole file.
 - No way to stop most commands early. Closing a window hides it at once, but its command carries on until it's done.
-- Terminals don't keep text that scrolls off the top, and there's no copy and paste.
+- There's no copy and paste.
 - If the whole machine stops because of a CPU fault, only the serial port says why.
 - Only tested in QEMU's `virt` machine and in Parallels Desktop 27 on Apple Silicon, not on a real board.
 - USB works only when started through UEFI, so not with plain `./run.sh`, and not for devices behind a hub. Keyboards are treated as US ones.

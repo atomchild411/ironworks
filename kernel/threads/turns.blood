@@ -2,8 +2,8 @@
 /// too long for a lock. A turn is a number in memory: 0, or whoever has it, plus 1: see this_owner.
 namespace ironworks
 
-/// How long to keep trying before sleeping, in parts of a second. Sleeping lasts until the next tick, which is
-/// usually much longer than others need their turn for.
+/// How long to keep trying before sleeping, in parts of a second. Sleeping lasts a millisecond, or on a busy
+/// machine until the next tick. That's usually much longer than others need their turn for.
 const KEEP_TRYING: u64 = 500
 
 /// Most turns are over in less time than it takes to switch threads, so at first don't even do that. Also in parts of a second.

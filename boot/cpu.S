@@ -426,6 +426,7 @@ cpu_machine:
     .quad 0                         // no random numbers yet
     .quad 0                         // no programs' connections yet
     .quad 0                         // no windows that programs draw in yet
+    .quad 0                         // no older rows of terminals yet
 
 // The list of environment variables: empty.
 .balign 8

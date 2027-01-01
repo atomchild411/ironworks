@@ -54,6 +54,7 @@ as before.
 | `kernel/threads/turns.blood` | A number that several cores change |
 | `kernel/windows/desktop.blood` | The desktop's record, which every core uses |
 | `kernel/windows/terminal.blood` | Terminals' text and keys, which every core uses |
+| `kernel/windows/history.blood` | Terminals' records, like `terminal.blood`. The older rows themselves are checked memory |
 | `kernel/windows/pictures.blood` | The fields that it keeps in terminals' records, and filling a new picture quickly. The pictures themselves are checked memory |
 | `kernel/windows/draw.blood` | Reads a copy of the two above |
 | `kernel/network/network.blood` | The network's record, which every core uses |

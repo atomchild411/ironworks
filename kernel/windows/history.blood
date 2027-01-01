@@ -1,0 +1,109 @@
+/// What scrolled off the top of each terminal, so that the mouse wheel or two fingers can bring it back.
+///
+/// The last rows are kept, and the oldest make room for new ones. The window only shows older rows: whoever draws
+/// gets them in its copy of the terminal, and the terminal itself never changes. Typing goes back to the end.
+/// The console's lock covers it, like the terminals.
+namespace ironworks
+
+const KEPT_ROWS: u64 = 1000 // for each terminal
+const WHEEL_FOR_ROW: u64 = WHEEL_STEP / 3 // so one step of the wheel goes three rows
+
+fn start_history() needs { Cpu, Place } {
+    let rows = shared_memory(MOST_TERMINALS * KEPT_ROWS * MOST_COLUMNS)
+    if rows.size > 0 { set_machine(HISTORY, rows.start) } // without the memory for it, nothing scrolls back
+}
+
+/// Where row number `n` of a terminal is kept.
+fn kept_row(number: u64, n: u64) -> Memory needs { Cpu, Place } {
+    let all = Memory { start: machine(HISTORY), size: MOST_TERMINALS * KEPT_ROWS * MOST_COLUMNS }
+    part_of(all, (number * KEPT_ROWS + n % KEPT_ROWS) * MOST_COLUMNS, MOST_COLUMNS)
+}
+
+fn rows_to_go_back(t: u64) -> u64 needs { Cpu } { smaller(Cpu.load64(t + T_KEPT), KEPT_ROWS) }
+
+/// Keeps the top rows, which are about to go.
+fn keep_rows(t: u64, count: u64) needs { Cpu, Place } {
+    if machine(HISTORY) == 0 { return }
+    let number = (t - terminal_at(0)) / TERMINAL_SIZE
+    for row: u64 in 0..smaller(count, MOST_ROWS) {
+        let n = Cpu.load64(t + T_KEPT)
+        let _ = Cpu.copy(kept_row(number, n).start, row_at(t, row), MOST_COLUMNS)
+        Cpu.store64(t + T_KEPT, n + 1)
+    }
+    // Someone who is looking at older rows keeps seeing the same ones.
+    let back = Cpu.load64(t + T_BACK)
+    if back > 0 { Cpu.store64(t + T_BACK, smaller(back + count, rows_to_go_back(t))) }
+}
+
+/// The arrow keys that an editor gets for the wheel.
+struct Arrows { window: u64, count: u64, is_up: bool }
+fn no_arrows() -> Arrows { Arrows { window: NO_WINDOW, count: 0, is_up: false } }
+
+/// The wheel turned. That's for the window under the pointer, whether it's in front or not. An editor scrolls its own text, so
+/// it gets arrow keys. Programs with a picture hear about the wheel elsewhere.
+fn turn_wheel(x: u64, y: u64, wheel: Wheel) -> Arrows needs { Cpu, Place } {
+    if wheel.up == wheel.down { return no_arrows() }
+    let desktop = Place.screen().raw()
+    let place = Cpu.load64(desktop + WINDOW_COUNT)
+    while place > 0 {
+        place -= 1
+        let number = window_at_place(desktop, place)
+        let t = terminal_at(number)
+        if !is_inside(x, y, Cpu.load64(t + T_X), Cpu.load64(t + T_Y), window_width(t), window_height(t)) { continue }
+        if Cpu.load64(t + T_PICTURE) != 0 { return no_arrows() }
+        if Cpu.load64(t + T_SIZE_WATCH) != NOT_WATCHING { return arrows_for_wheel(number, wheel) }
+        // A trackpad sends small parts of a row, which add up.
+        let at = Cpu.load64(t + T_BACK) * WHEEL_FOR_ROW + Cpu.load64(t + T_WHEEL) + wheel.up
+        let new = smaller(less(at, wheel.down), rows_to_go_back(t) * WHEEL_FOR_ROW)
+        Cpu.store64(t + T_BACK, new / WHEEL_FOR_ROW)
+        Cpu.store64(t + T_WHEEL, new % WHEEL_FOR_ROW)
+        return no_arrows()
+    }
+    no_arrows()
+}
+
+fn arrows_for_wheel(number: u64, wheel: Wheel) -> Arrows needs { Cpu, Place } {
+    let t = terminal_at(number)
+    let is_up = wheel.up > wheel.down
+    let way: u64 = if is_up { 1 } else { 0 }
+    let before = if Cpu.load64(t + T_WHEEL_WAS_UP) == way { Cpu.load64(t + T_WHEEL) } else { 0 }
+    let turned = before + (if is_up { wheel.up - wheel.down } else { wheel.down - wheel.up })
+    Cpu.store64(t + T_WHEEL_WAS_UP, way)
+    Cpu.store64(t + T_WHEEL, turned % WHEEL_FOR_ROW)
+    Arrows { window: number, count: smaller(turned / WHEEL_FOR_ROW, 60), is_up: is_up }
+}
+
+/// The caller doesn't hold the lock.
+fn press_arrows(arrows: Arrows) needs { Cpu, Place } {
+    for _i: u64 in 0..arrows.count {
+        add_key_to(arrows.window, 27)
+        add_key_to(arrows.window, 91) // [
+        add_key_to(arrows.window, if arrows.is_up { 65 } else { 66 })
+    }
+}
+
+/// Someone typed, so show the end again.
+fn stop_looking_back(number: u64) needs { Cpu, Place } {
+    let t = terminal_at(number)
+    let saved = begin_print()
+    if Cpu.load64(t + T_BACK) != 0 { Cpu.store64(t + T_BACK, 0); Cpu.store64(t + T_WHEEL, 0); changed() }
+    end_print(saved)
+}
+
+/// In a copy of the desktop, puts older rows in the terminals that should show them.
+fn show_older_rows(desktop: u64) needs { Cpu, Place } {
+    for number: u64 in 0..MOST_TERMINALS {
+        let t = terminal_in(desktop, number)
+        let back = Cpu.load64(t + T_BACK)
+        if back == 0 { continue }
+        let kept = Cpu.load64(t + T_KEPT)
+        // From the bottom up, because rows move down.
+        let row = Cpu.load64(t + T_ROWS)
+        while row > 0 {
+            row -= 1
+            let from = if row < back { kept_row(number, kept - back + row).start } else { row_at(t, row - back) }
+            let _ = Cpu.copy(row_at(t, row), from, MOST_COLUMNS)
+        }
+        Cpu.store64(t + T_ROW, Cpu.load64(t + T_ROW) + back)
+    }
+}

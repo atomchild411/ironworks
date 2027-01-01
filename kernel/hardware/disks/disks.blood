@@ -118,7 +118,7 @@ fn let_go(controller: Memory) needs { Cpu, Place } {
 
 /// Waits up to 5 seconds for bits of a 16-bit number to have a value. Disks usually
 /// answer in much less time than a thread switch takes, so try for `busy_ms` before sleeping, which
-/// lasts until the next tick.
+/// lasts until the next tick if the cores are busy.
 fn wait_for_answer(memory: Memory, at: u64, bits: u64, value: u64, busy_ms: u64) -> bool needs { Cpu } {
     let start = Cpu.clock()
     let speed = Cpu.clock_speed()

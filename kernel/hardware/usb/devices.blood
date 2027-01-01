@@ -25,6 +25,9 @@ const ASK_INTERFACE: u64 = 0x0681
 const USE_CONFIGURATION: u64 = 0x0900
 const USE_SIMPLE_REPORTS: u64 = 0x0b21
 const ONLY_REPORT_CHANGES: u64 = 0x0a21
+const CHANGE_SETTING: u64 = 0x0921
+const ASK_SETTING: u64 = 0x01a1
+const A_SETTING: u64 = 3 // for those two: the kind of report
 
 // Kinds of description.
 const ABOUT_DEVICE: u64 = 1
@@ -36,6 +39,7 @@ const ABOUT_REPORTS: u64 = 0x22
 
 const INPUT_DEVICE: u64 = 3
 const DESCRIPTION_ROOM: u64 = 2048
+const USB_PAUSE: u64 = 4 // milliseconds between looks. Movement comes about every 16
 const MOST_INPUTS: u64 = 16 // for one device
 
 struct UsbDevice {
@@ -57,6 +61,7 @@ struct UsbInput {
     is_keyboard: bool,
     description_size: u64,
     fields: Vec<Field>, // what's in a mouse's reports
+    wheel_part: u64, // how much one count of its wheel is: see WHEEL_STEP
     queue: Queue,
     buffer: Memory,
 }
@@ -82,7 +87,7 @@ pub fn blood_usb(device: u64) needs { Cpu, Place } {
                 while next_event(mut usb).kind != NO_EVENT {}
                 if usb.ports_changed { check_ports(mut usb) }
                 repeat_key(mut usb.keyboard)
-                sleep_ms(1) // until the next tick
+                sleep_ms(USB_PAUSE)
             }
         }
     }
@@ -224,12 +229,57 @@ fn set_up_device(mut usb: Usb, mut device: UsbDevice, description: Memory) -> bo
 /// As much of a device's description as there's room for.
 fn whole_description(description: Memory) -> Memory needs { Cpu } { part_of(description, 0, smaller(get16(description, 2), description.size)) }
 
+/// Has a mouse count its wheel in parts of a step, if it can. Trackpads need that to scroll smoothly. Returns how much one
+/// count is then.
+fn make_wheel_finer(mut usb: Usb, mut device: UsbDevice, interface: u64, fields: Vec<Field>) -> u64 needs { Cpu, Place } {
+    let part = WHEEL_STEP
+    let memory = shared_memory(PAGE_SIZE)
+    if memory.size == 0 { return part }
+    let sent = part_of(memory, 0, 64)
+    let answer = part_of(memory, 64, 64)
+    for field in fields {
+        if !field.is_setting || field.page != GENERAL || field.usage != WHEEL_FINENESS { continue }
+        if field.at + field.size > 64 * 8 || field.most == 0 || field.means != WHEEL_STEP { continue }
+        // Others in the same report are about the other direction, so they all go to their highest.
+        let size: u64 = 1
+        clear(sent)
+        if field.report != 0 { set8(sent, 0, field.report) }
+        for other in fields {
+            if !other.is_setting || other.report != field.report || other.usage != WHEEL_FINENESS || other.at + other.size > 64 * 8 || other.size > 8 { continue }
+            let byte = other.at / 8
+            set8(sent, byte, get8(sent, byte) | other.most << (other.at % 8) & 255)
+            size = larger(size, byte + 1)
+        }
+        let about = A_SETTING << 8 | field.report
+        clear(answer)
+        // It only counts if the mouse says so itself.
+        if !tell(mut usb, mut device, CHANGE_SETTING, about, interface, part_of(sent, 0, size)) { break }
+        if !ask(mut usb, mut device, ASK_SETTING, about, interface, part_of(answer, 0, size)) { break }
+        if field_value(field, answer) == field.most { part = 1 }
+        break
+    }
+    return_memory(memory)
+    part
+}
+
+/// Tells a device something that takes more than a question.
+fn tell(mut usb: Usb, mut device: UsbDevice, question: u64, value: u64, about: u64, what: Memory) -> bool needs { Cpu, Place } {
+    add_entry(mut device.questions, question | value << 16 | about << 32 | what.size << 48, 8, SETUP | 1 << 6 | 2 << 16)
+    add_entry(mut device.questions, what.start, what.size, DATA)
+    finish_question(mut usb, mut device, 1 << 16)
+}
+
 /// Asks a device a question, with room for the answer, or tells it something if there's none.
 fn ask(mut usb: Usb, mut device: UsbDevice, question: u64, value: u64, about: u64, answer: Memory) -> bool needs { Cpu, Place } {
     let has_answer = answer.size > 0
     add_entry(mut device.questions, question | value << 16 | about << 32 | answer.size << 48, 8, SETUP | 1 << 6 | (if has_answer { 3 << 16 } else { 0 }))
     if has_answer { add_entry(mut device.questions, answer.start, answer.size, DATA | 1 << 16) }
-    add_entry(mut device.questions, 0, 0, STATUS | 1 << 5 | (if has_answer { 0 } else { 1 << 16 }))
+    finish_question(mut usb, mut device, if has_answer { 0 } else { 1 << 16 })
+}
+
+/// Waits for the device to agree. `way` is the direction of that.
+fn finish_question(mut usb: Usb, mut device: UsbDevice, way: u64) -> bool needs { Cpu, Place } {
+    add_entry(mut device.questions, 0, 0, STATUS | 1 << 5 | way)
     ring_doorbell(usb.doorbells, device.slot, 1)
     let slot = device.slot
     let result = wait_for_event(mut usb, TRANSFER_DONE, mut slot)
@@ -275,6 +325,7 @@ fn find_inputs(mut usb: Usb, mut device: UsbDevice, description: Memory) needs {
                 is_keyboard: is_keyboard,
                 description_size: smaller(description_size, description.size),
                 fields: [],
+                wheel_part: WHEEL_STEP,
                 queue: new_queue(),
                 buffer: shared_memory(PAGE_SIZE),
             })
@@ -313,6 +364,7 @@ fn find_inputs(mut usb: Usb, mut device: UsbDevice, description: Memory) needs {
             if reports.size == 0 || !ask(mut usb, mut device, ASK_INTERFACE, ABOUT_REPORTS << 8, started.interface, reports) { continue }
             started.fields = read_fields(reports)
             if !is_mouse(started.fields) { continue }
+            started.wheel_part = make_wheel_finer(mut usb, mut device, started.interface, started.fields)
         }
         expect_input(usb.doorbells, mut started)
         usb.inputs.push(move started)
@@ -338,7 +390,7 @@ fn handle_input(mut usb: Usb, event: Event) needs { Cpu, Place } {
         if usb.inputs[i].slot != event.slot || usb.inputs[i].endpoint != event.endpoint { continue }
         if event.status != SUCCESS && event.status != SHORT { return } // it was unplugged, or it broke
         let report = usb.inputs[i].buffer
-        if usb.inputs[i].is_keyboard { handle_keys(mut usb.keyboard, report) } else { handle_mouse(usb.inputs[i].fields, report) }
+        if usb.inputs[i].is_keyboard { handle_keys(mut usb.keyboard, report) } else { handle_mouse(usb.inputs[i].fields, usb.inputs[i].wheel_part, report) }
         expect_input(usb.doorbells, mut usb.inputs[i])
         return
     }

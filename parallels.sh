@@ -113,6 +113,7 @@ fi
 is_stopped || prlctl stop "$NAME" --kill >/dev/null
 rm -f "$SERIAL"
 prlctl set "$NAME" --cpus "${CORES:-4}" >/dev/null
+prlctl set "$NAME" --smooth-scrolling on >/dev/null # or a trackpad only sends whole steps
 [ -z "${MEMORY:-}" ] || prlctl set "$NAME" --memsize $((MEMORY * 1024)) >/dev/null
 
 # The disk is a plain one, so its one data file has the same layout as a disk image.

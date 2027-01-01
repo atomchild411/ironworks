@@ -16,6 +16,7 @@ const ADDRESS_LEFT: f32 = 118.0
 const BUTTON_WIDTH: f32 = 34.0
 const SEARCH: str = "https://html.duckduckgo.com/html/?q="
 const MILLISECOND: u64 = 1000000
+const SECOND: u64 = 1000000000
 const CERTIFICATE_FILE: str = "/bin/library/certificates.pem"
 
 const START_PAGE: str = "<!doctype html><title>New page</title><style>:root{color-scheme:light dark}body{font:17px/1.6 sans-serif;max-width:34em;margin:12vh auto;padding:0 1.5em}h1{font-weight:500;font-size:26px}td{padding:.15em 1.6em .15em 0}</style><h1>Where to?</h1><p>Type an address at the top and press Enter. Anything else you type there is looked up with DuckDuckGo.</p><table><tr><td>Ctrl-L<td>Type an address<tr><td>Alt-Left, Alt-Right<td>Back and forward<tr><td>Ctrl-R<td>Load the page again<tr><td>Ctrl-Plus, Ctrl-Minus, Ctrl-0<td>Bigger, smaller, as usual<tr><td>Ctrl-Q<td>Close the browser</table>"
@@ -36,6 +37,12 @@ struct Ui {
     mouse_x: f32, mouse_y: f32, // where it was last, or below 0 if it isn't in the window
     pressed_in: u64, // what the button went down on: one of these
     clicks: u64, last_click: u64, last_x: f32, last_y: f32,
+    left_x: f32, left_y: f32, // how far there still is to scroll, in the page's pixels
+    owed_x: f32, owed_y: f32, // and how far it should have already: less than a pixel
+    speed_x: f32, speed_y: f32, // in those pixels a second
+    is_trackpad: bool,
+    hurry: f32, // the higher, the sooner it gets there
+    scrolled_at: u64, wheel_at: u64,
     bar_changed: bool,
     shown: u64, // what Page.looks said of the picture in the window
     is_over: bool,
@@ -271,15 +278,13 @@ fn handle_mouse(mut ui: Ui, mut page: web.Page, e: WindowEvent) needs { System }
         return
     }
 
+    if e.kind == EVENT_WHEEL { turn_wheel(mut ui, e); return }
+
     // The engine measures in its own pixels, which are bigger when the page is.
     let (doc, node, at) = page.node_at(x / ui.zoom, (y - BAR) / ui.zoom)
     if e.kind == EVENT_MOUSE_MOVED { point(mut ui, page.is_clickable(doc, node)) }
     let .Some(h) = page.open_heap(doc) else { return }
-    if e.kind == EVENT_WHEEL {
-        let down = (e.c.to_f32() - e.d.to_f32()) * 60.0
-        let right = (e.e.to_f32() - e.f.to_f32()) * 60.0
-        let _ = web.user_wheel(mut page.runtimes[h.ix], node, pointer_from(at, 0, 0, 0, e.g), right, down)
-    } else if e.kind == EVENT_MOUSE_MOVED {
+    if e.kind == EVENT_MOUSE_MOVED {
         web.user_move(mut page.runtimes[h.ix], node, pointer_from(at, if e.c & 1 != 0 { 1 } else { 0 }, e.c, 0, e.d))
     } else if e.kind == EVENT_BUTTON_DOWN {
         web.user_down(mut page.runtimes[h.ix], node, pointer_from(at, e.e, e.c, ui.clicks, e.d))
@@ -289,6 +294,69 @@ fn handle_mouse(mut ui: Ui, mut page: web.Page, e: WindowEvent) needs { System }
     }
     page.close_heap(h)
     page.forgive_hops() // a person did this, so it isn't a page that sends itself around in circles
+}
+
+const WHEEL_STEP: u64 = 120
+const SCROLL_FOR_STEP: f32 = 60.0
+
+/// A trackpad sends small parts of a step about as often as the screen shows a frame, but not at the same moments. So the page follows
+/// just behind, which evens that out. A mouse with a wheel sends whole steps, and the page glides there. Slow steps get longer glides, so that each runs into the next and the page doesn't stop in between.
+fn turn_wheel(mut ui: Ui, e: WindowEvent) {
+    let now = std.perf.now_ns()
+    let apart = (now - ui.wheel_at).to_f32() / SECOND.to_f32()
+    ui.wheel_at = now
+    if ui.left_x == 0.0 && ui.left_y == 0.0 { ui.scrolled_at = now }
+    if (e.c + e.d + e.e + e.f) % WHEEL_STEP != 0 { ui.is_trackpad = true } // the odd movement looks like a whole step, so remember this
+    ui.hurry = if ui.is_trackpad { 60.0 } else { 3.0 / std.f32.min(std.f32.max(apart * 1.5, 0.08), 0.35) }
+    ui.left_y += (e.c.to_f32() - e.d.to_f32()) * SCROLL_FOR_STEP / WHEEL_STEP.to_f32()
+    ui.left_x += (e.e.to_f32() - e.f.to_f32()) * SCROLL_FOR_STEP / WHEEL_STEP.to_f32()
+}
+
+/// Scrolls by some of what's left. Only by whole pixels of the screen, because letters look blurry in between. Returns whether
+/// there's more to do soon.
+fn scroll_some(mut ui: Ui, mut page: web.Page) -> bool {
+    if ui.left_x == 0.0 && ui.left_y == 0.0 { return false }
+    let now = std.perf.now_ns()
+    if now - ui.scrolled_at < 12 * MILLISECOND { return true }
+    let passed = std.f32.min((now - ui.scrolled_at).to_f32() / SECOND.to_f32(), 0.05)
+    ui.scrolled_at = now
+    let (left_y, speed_y) = glide(ui.left_y, ui.speed_y, ui.hurry, passed)
+    let (left_x, speed_x) = glide(ui.left_x, ui.speed_x, ui.hurry, passed)
+    ui.owed_y += ui.left_y - left_y
+    ui.owed_x += ui.left_x - left_x
+    ui.left_y = left_y
+    ui.speed_y = speed_y
+    ui.left_x = left_x
+    ui.speed_x = speed_x
+    let down = whole_pixels(ui.owed_y, ui.zoom)
+    let right = whole_pixels(ui.owed_x, ui.zoom)
+    let goes_on = ui.left_x != 0.0 || ui.left_y != 0.0
+    if down == 0.0 && right == 0.0 { return goes_on }
+    ui.owed_y -= down
+    ui.owed_x -= right
+    if ui.mouse_y < BAR { return goes_on }
+    let (doc, node, at) = page.node_at(ui.mouse_x / ui.zoom, (ui.mouse_y - BAR) / ui.zoom)
+    let .Some(h) = page.open_heap(doc) else { return false }
+    let _ = web.user_wheel(mut page.runtimes[h.ix], node, pointer_from(at, 0, 0, 0, 0), right, down)
+    page.close_heap(h)
+    page.forgive_hops()
+    goes_on
+}
+
+/// How far is left after some time, and how fast that goes then. It speeds up and slows down like something on a spring that
+/// never swings past the end.
+fn glide(left: f32, speed: f32, hurry: f32, passed: f32) -> (f32, f32) {
+    let x = hurry * passed
+    let shrink = 1.0 / (1.0 + x + 0.5 * x * x + 0.235 * x * x * x) // close to e to the power of -x
+    let pull = hurry * left - speed
+    let new = (left + pull * passed) * shrink
+    if std.f32.abs(new) < 0.3 && std.f32.abs(speed) < 20.0 { return (0.0, 0.0) }
+    (new, hurry * new - pull * shrink)
+}
+
+fn whole_pixels(owed: f32, zoom: f32) -> f32 {
+    let whole = (std.f32.abs(owed) * zoom + 0.01).to_u64().to_f32() / zoom
+    if owed < 0.0 { -whole } else { whole }
 }
 
 fn point(mut ui: Ui, hand: bool) needs { System } {
@@ -474,6 +542,7 @@ fn run_window(mut ui: Ui, mut page: web.Page, first: str) needs { System } {
     let wait: u64 = 0
     while !ui.is_over {
         handle_events(mut ui, mut page, next_window_events(THE_TERMINAL, wait))
+        let is_gliding = scroll_some(mut ui, mut page)
         // Let the page do what it can, but never so long that the window feels stuck.
         let until = std.perf.now_ns() + 12 * MILLISECOND
         let wake: u64 = 0
@@ -489,7 +558,7 @@ fn run_window(mut ui: Ui, mut page: web.Page, first: str) needs { System } {
             drawn_at = now
         }
         now = std.perf.now_ns()
-        let most = if page.host.active > 0 || loading { 4 * MILLISECOND } else { 50 * MILLISECOND }
+        let most = if is_gliding { MILLISECOND } else if page.host.active > 0 || loading { 4 * MILLISECOND } else { 50 * MILLISECOND }
         wait = if wake == 0 { 0 } else if wake <= now { MILLISECOND } else if wake - now < most { wake - now } else { most }
     }
 }
@@ -498,7 +567,7 @@ fn open_window(move io: net.Handle, first: str) -> bool needs { System } {
         let ui = Ui {
             width: 800, height: 600, look: Look { paper: base.WHITE, ink: base.BLACK, dim: base.BLACK, line: base.BLACK, accent: base.BLACK, on_accent: base.WHITE, is_dark: false },
             fonts: fonts.FontDb.new(), zoom: 1.0, is_typing: false, is_all_chosen: false, address: "", caret: 0, title: "", is_hand: false, mouse_x: -1.0, mouse_y: -1.0, pressed_in: NOTHING,
-            clicks: 0, last_click: 0, last_x: 0.0, last_y: 0.0, bar_changed: true, shown: 0, is_over: false,
+            clicks: 0, last_click: 0, last_x: 0.0, last_y: 0.0, left_x: 0.0, left_y: 0.0, owed_x: 0.0, owed_y: 0.0, speed_x: 0.0, speed_y: 0.0, is_trackpad: false, hurry: 60.0, scrolled_at: 0, wheel_at: 0, bar_changed: true, shown: 0, is_over: false,
         }
         set_window_title(THE_TERMINAL, "Browser")
         for e in next_window_events(THE_TERMINAL, 1000 * MILLISECOND) { // the size and colours come first

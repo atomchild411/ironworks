@@ -156,7 +156,7 @@ pub fn blood_show_desktop(_unused: u64) needs { Cpu, Place, GraphicsThread } {
                 copy_into(Memory { start: machine(SCREEN), size: hidden.size }, 0, hidden)
             }
         }
-        sleep_ms(1) // until the next tick
+        sleep_ms(10)
     }
 }
 

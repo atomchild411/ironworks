@@ -40,7 +40,7 @@ const EVENT_LOOK_CHANGED: u64 = 2 // colours: paper, ink, dim, line, accent, on 
 const EVENT_MOUSE_MOVED: u64 = 3 // x, y, buttons that are down, keys like Shift that are down
 const EVENT_BUTTON_DOWN: u64 = 4 // the same, then which button: 1, 2 for the right one, 4 for the middle one
 const EVENT_BUTTON_UP: u64 = 5
-const EVENT_WHEEL: u64 = 6 // x, y, how far down, up, right and left, keys like Shift
+const EVENT_WHEEL: u64 = 6 // x, y, how far down, up, right and left in 120ths of a step, keys like Shift
 const EVENT_KEY: u64 = 7 // which key, as USB numbers them, or 0 if it came over the serial port; keys like Shift; the letter, or 0
 const EVENT_MOUSE_LEFT: u64 = 8
 
@@ -340,7 +340,7 @@ fn tell_picture(x: u64, y: u64, was: u64, buttons: u64, wheel: Wheel, free: bool
     }
 }
 
-/// How far the mouse wheel turned, in steps.
+/// How far the mouse wheel turned, as in WHEEL_STEP.
 struct Wheel { down: u64, up: u64, right: u64, left: u64 }
 fn no_wheel() -> Wheel { Wheel { down: 0, up: 0, right: 0, left: 0 } }
 

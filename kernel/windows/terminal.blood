@@ -51,6 +51,11 @@ const T_HAND: u64 = T_FIRST_NUMBER + 48 // 1 if the pointer should be a hand
 const T_TITLE_SIZE: u64 = T_FIRST_NUMBER + 56
 const T_TITLE: u64 = T_FIRST_NUMBER + 64
 const LONGEST_TITLE: u64 = 128
+// For scrolling back: see history.blood.
+const T_KEPT: u64 = T_TITLE + LONGEST_TITLE // how many rows have gone off the top. This only goes up.
+const T_BACK: u64 = T_KEPT + 8 // how many rows back the window shows
+const T_WHEEL: u64 = T_BACK + 8 // how far the wheel turned towards the next row, as in WHEEL_STEP
+const T_WHEEL_WAS_UP: u64 = T_WHEEL + 8 // for an editor: which way that was
 const TERMINAL_SIZE: u64 = 45056
 
 // States.
@@ -104,7 +109,7 @@ fn look_after_terminals() needs { Cpu, Place, Shell } {
             }
             end_print(again)
         }
-        sleep_ms(1) // until the next tick
+        sleep_ms(10)
     }
 }
 
@@ -138,13 +143,16 @@ fn set_current_folder(path: Vec<u8>) -> bool needs { Cpu, Place } {
 fn row_at(t: u64, row: u64) -> u64 { t + T_TEXT + row * MOST_COLUMNS }
 
 fn clear_terminal(t: u64) needs { Cpu } {
+    Cpu.store64(t + T_BACK, 0)
+    Cpu.store64(t + T_WHEEL, 0)
     let _ = Cpu.fill(t + T_TEXT, 32, MOST_COLUMNS * MOST_ROWS)
     Cpu.store64(t + T_COLUMN, 0)
     Cpu.store64(t + T_ROW, 0)
 }
 
 /// Moves everything up by some rows.
-fn scroll(t: u64, count: u64) needs { Cpu } {
+fn scroll(t: u64, count: u64) needs { Cpu, Place } {
+    keep_rows(t, count)
     for row: u64 in 0..MOST_ROWS {
         if row + count < MOST_ROWS {
             let _ = Cpu.copy(row_at(t, row), row_at(t, row + count), MOST_COLUMNS)
@@ -187,7 +195,7 @@ fn watch_size(is_on: bool) needs { Cpu, Place } {
 fn larger(a: u64, b: u64) -> u64 { if a > b { a } else { b } }
 
 /// Adds a byte to a terminal's text.
-fn show_byte(t: u64, byte: u64) needs { Cpu } {
+fn show_byte(t: u64, byte: u64) needs { Cpu, Place } {
     // Commands start with Escape and [, may have numbers, and end with a letter.
     if byte == 27 {
         Cpu.store64(t + T_IN_ESCAPE, 1)
@@ -251,6 +259,11 @@ fn put_key(t: u64, key: u64) needs { Cpu } {
 fn add_key(key: u64) needs { Cpu, Place } {
     let number = window_in_front()
     if number == NO_WINDOW { return }
+    stop_looking_back(number)
+    add_key_to(number, key)
+}
+
+fn add_key_to(number: u64, key: u64) needs { Cpu, Place } {
     let t = terminal_at(number)
     let saved = Cpu.lock(Place.keys_lock().raw())
     if has_room_for_key(t) { put_key(t, key); Cpu.store64(t + T_FROM_SERIAL, 0) }

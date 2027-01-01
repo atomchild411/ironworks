@@ -52,7 +52,7 @@ pub fn blood_network(_unused: u64) needs { Cpu, Place } {
             frame = receive_frame(card)
         }
         look_after_lease(card, mut lease)
-        sleep_ms(1) // until the next tick
+        sleep_ms(4)
     }
 }
 

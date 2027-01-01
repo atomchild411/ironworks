@@ -342,6 +342,7 @@ fn add_window(mut pieces: Vec<Piece>, t: u64, number: u64, in_front: bool, look:
     add_shape(mut pieces, TERMINAL_TEXT + number, x + EDGE, body + EDGE, Cpu.load64(t + T_COLUMNS) * across, Cpu.load64(t + T_ROWS) * down, look.ink)
     let column = Cpu.load64(t + T_COLUMN)
     let row = Cpu.load64(t + T_ROW)
+    if row >= Cpu.load64(t + T_ROWS) { return } // it's further down than what shows
     let at_x = x + EDGE + column * across
     let at_y = body + EDGE + row * down
     if !in_front { // just an outline

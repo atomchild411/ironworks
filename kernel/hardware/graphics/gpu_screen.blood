@@ -39,7 +39,7 @@ const LONGEST_LIST: u64 = 40000
 
 // For the pictures that programs draw: see kernel/windows/pictures.blood. Each terminal can have one.
 const FIRST_PROGRAM_PICTURE: u64 = 100 // the card's numbers for them, and for how to read them
-const PICTURE_SHADER: u64 = 20
+const PICTURE_SHADER: u64 = 11 // not one of the cube's numbers: all of them share a list on the card
 
 // What we keep, at machine(GPU_SCREEN).
 const GPU_SEEN: u64 = 0 // a copy of the desktop, so it can change while we draw
@@ -94,7 +94,7 @@ pub fn blood_gpu_screen(_unused: u64) needs { Cpu, Place } {
             give_back_screen(DRAWN_BY_DESKTOP)
             if !good { return }
         } else {
-            sleep_ms(1) // until the next tick
+            sleep_ms(4)
         }
     }
 }
@@ -370,8 +370,8 @@ fn time_until(when: u64) -> u64 needs { Cpu } {
     if now < when { when - now } else { 0 }
 }
 
-/// Keeps frames evenly spaced. Sleeping lasts until the next tick, up to 10 ms away, so only sleep if
-/// there's time for that.
+/// Keeps frames evenly spaced. If the cores are busy, sleeping lasts until the next tick, up to 10 ms away,
+/// so only sleep if there's time for that.
 fn wait_for_next_frame(record: u64) needs { Cpu, Place } {
     let second = Cpu.clock_speed()
     let next = get64(record_at(record), GPU_NEXT)

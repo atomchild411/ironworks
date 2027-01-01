@@ -142,6 +142,7 @@ fn open_window() needs { Cpu, Place } {
         if Cpu.load64(t + T_STATE) != T_FREE { continue }
         place_window(t)
         clear_terminal(t)
+        Cpu.store64(t + T_KEPT, 0)
         fit_text(t)
         Cpu.store64(t + T_IN_ESCAPE, 0)
         Cpu.store64(t + T_FOLDER_LENGTH, 0)
@@ -329,6 +330,7 @@ fn drag(x: u64, y: u64) needs { Cpu, Place } {
 
 fn start_desktop() needs { Cpu, Place } {
     start_pictures()
+    start_history()
     let t = terminal_at(0)
     place_window(t)
     clear_terminal(t)
@@ -356,8 +358,10 @@ fn move_pointer(x: u64, y: u64, buttons: u64, wheel: Wheel) needs { Cpu, Place }
     if pressed && !was_pressed { press(x, y) } else if pressed { drag(x, y) } else { Cpu.store64(desktop + DRAGGING, DRAG_NOTHING) }
     let free = !had_menu && Cpu.load64(desktop + MENU_OPEN) == NO_MENU && Cpu.load64(desktop + DRAGGING) == DRAG_NOTHING && y >= PANEL_HEIGHT
     tell_picture(x, y, was, buttons, wheel, free)
+    let arrows = if free { turn_wheel(x, y, wheel) } else { no_arrows() }
     changed()
     end_print(saved)
+    press_arrows(arrows)
     wake_pictures()
 }
 
@@ -483,6 +487,7 @@ fn copy_desktop(to: u64) needs { Cpu, Place } {
     let saved = begin_print()
     Cpu.store64(Place.screen().raw() + MINUTE_SHOWN, minute)
     let _ = Cpu.copy(to, Place.screen().raw(), WHOLE_DESKTOP)
+    show_older_rows(to)
     Cpu.store64(Place.screen().raw() + SCREEN_CHANGED, 0)
     end_print(saved)
 }

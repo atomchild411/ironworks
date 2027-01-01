@@ -305,7 +305,7 @@ const EVENT_LOOK_CHANGED: u64 = 2 // the desktop's colours, as 0xRRGGBB: a paper
 const EVENT_MOUSE_MOVED: u64 = 3 // a and b are where, c the buttons that are down, d the keys like Shift
 const EVENT_BUTTON_DOWN: u64 = 4 // the same, and e is which button: 1, 2 for the right one, 4 for the middle one
 const EVENT_BUTTON_UP: u64 = 5
-const EVENT_WHEEL: u64 = 6 // a and b are where, then how many steps down, up, right and left. g is the keys like Shift
+const EVENT_WHEEL: u64 = 6 // a and b are where, then how far the wheel turned down, up, right and left, in 120ths of a step: trackpads send small parts. g is the keys like Shift
 const EVENT_KEY: u64 = 7 // a is the key's USB number, or 0 if it came over the serial port, b the keys like Shift, c the letter or 0
 const EVENT_MOUSE_LEFT: u64 = 8
 
