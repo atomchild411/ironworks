@@ -85,9 +85,10 @@ fn start_card(device: Memory) -> bool needs { Cpu, Place } {
     true
 }
 
-/// Lets one of the card's pictures be copied to and from some memory.
+/// Lets one of the card's pictures be copied to and from some memory, which has to be all of what
+/// shared_memory() gave. Parallels only takes whole pages: with any other size, it keeps showing what it showed before.
 fn give_memory(card: u64, picture: u64, memory: Memory) -> bool needs { Cpu, Place } {
-    long_card_command(card, GIVE_MEMORY, 0, 0, [picture, 1], [memory.start & 0xffffffff, memory.start >> 32, memory.size, 0])
+    long_card_command(card, GIVE_MEMORY, 0, 0, [picture, 1], [memory.start & 0xffffffff, memory.start >> 32, whole_pages(memory.size), 0])
 }
 
 /// Shows the picture that's in our memory, at machine(SCREEN).
