@@ -1,6 +1,6 @@
 #!/bin/bash
 # Makes Blood's compiler, and our assembler and linker, as programs that run on Ironworks. They go into
-# build/on-ironworks as blood.elf and builder.elf, with the library for single files. It takes about two minutes, and 2 GB with what it keeps for next time.
+# build/on-ironworks as blood.elf and builder.elf, with the library for `blood FILE.blood`. It takes about two minutes, and 2 GB with what it keeps for next time.
 # `docs/userland.md` says how to put them on a disk and build Ironworks there.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -21,10 +21,11 @@ FFI='ffi: Ffi { symbols: ["system_*", "program_*", "blood_*", "memcpy", "memset"
 prepare() { # name, what it needs, its packages
     local to=$OUT/$1
     mkdir -p "$to/programs"
+    rm -f "${to:?}"/programs/*.blood # one from last time may not be needed any more
     rsync -a --delete programs/runtime "$to/programs/"
     cp programs/system.blood $HERE/files.blood $HERE/keep_files.blood $HERE/arguments.blood "$to/programs/"
     cp $HERE/"$1".blood "$to/programs/main.blood"
-    if [ "$1" = blood ]; then cp $HERE/one_file.blood "$to/programs/"; fi
+    if [ "$1" = blood ]; then cp $HERE/source_files.blood "$to/programs/"; fi
     echo "Package { name: \"programs\", $CAPS, deps: [$2], $FFI }" > "$to/programs/package.blood"
     echo "Workspace { members: [$3] }" > "$to/workspace.blood"
 }

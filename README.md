@@ -355,7 +355,10 @@ With Blood's compiler on the disk, one file is enough. Type `vi hi.blood`, and w
         print(terminal, "Hi!\n")
     }
 
-Then `blood hi.blood` makes `hi`, and `./hi` runs it. Use `-o` to pick another name. What `programs/system.blood` has is there
+Then `blood hi.blood` makes `hi`, and `./hi` runs it. Add `-o NAME` to pick another name.
+
+A program can have several files: `blood game.blood board.blood`. Each starts with `namespace programs`, and can use what's in the
+others. Their order doesn't matter. The program is named after the one with the `@export` line. What `programs/system.blood` has is there
 without asking for it. The first time in a folder takes about five seconds, and after that about one. The compiler keeps what it
 knows in a folder called `.blood`, which you can delete. `docs/userland.md` says how to put the compiler on a disk.
 
