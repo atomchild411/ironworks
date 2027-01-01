@@ -32,10 +32,9 @@ const FIRST_ERROR: u64 = 0x1200
 const WAIT_UNTIL_DRAWN: u64 = 1
 
 const FORMAT_BLUE_GREEN_RED: u64 = 2 // a byte for each, and one unused
-const CONSOLE_PICTURE: u64 = 1
 const CARD_BUSY_MS: u64 = 20 // sleeping between frames would make movement uneven
-const LARGEST_WIDTH: u64 = 2560
-const LARGEST_HEIGHT: u64 = 1600
+const LARGEST_WIDTH: u64 = 3840
+const LARGEST_HEIGHT: u64 = 2160
 
 extern service GraphicsThread {
     @c_symbol("blood_start_graphics") fn start() -> std.ffi.CFn<u64>
@@ -76,9 +75,7 @@ fn start_card(device: Memory) -> bool needs { Cpu, Place } {
 
     let memory = shared_memory(width * height * 4)
     if memory.size == 0 { return false }
-    let good = card_command(card, CREATE_PICTURE, 0, 0, [CONSOLE_PICTURE, FORMAT_BLUE_GREEN_RED, width, height]) &&
-        give_memory(card, CONSOLE_PICTURE, memory) &&
-        card_command(card, CONNECT_TO_SCREEN, 0, 0, [0, 0, width, height, 0, CONSOLE_PICTURE])
+    let good = create_console_picture(card, 0, memory, width, height) && connect_picture(card, console_picture(), width, height)
     if !good { return_memory(memory); return false }
 
     set_machine(CARD, card)
@@ -97,13 +94,8 @@ fn give_memory(card: u64, picture: u64, memory: Memory) -> bool needs { Cpu, Pla
 fn show_screen_memory(card: u64) -> bool needs { Cpu, Place } {
     let width = machine(SCREEN_WIDTH)
     let height = machine(SCREEN_HEIGHT)
-    card_command(card, COPY_TO_CARD, 0, 0, [0, 0, width, height, 0, 0, CONSOLE_PICTURE, 0]) &&
-        card_command(card, SHOW_CHANGES, 0, 0, [0, 0, width, height, CONSOLE_PICTURE, 0])
-}
-
-/// Lets one of the card's pictures be copied to our memory for the screen.
-fn give_screen_memory(card: u64, picture: u64) -> bool needs { Cpu, Place } {
-    give_memory(card, picture, Memory { start: machine(SCREEN), size: machine(SCREEN_WIDTH) * machine(SCREEN_HEIGHT) * 4 })
+    card_command(card, COPY_TO_CARD, 0, 0, [0, 0, width, height, 0, 0, console_picture(), 0]) &&
+        card_command(card, SHOW_CHANGES, 0, 0, [0, 0, width, height, console_picture(), 0])
 }
 
 /// Sends the card a command, and waits for the answer. Returns whether it worked.
@@ -144,18 +136,23 @@ pub fn blood_show_desktop(_unused: u64) needs { Cpu, Place, GraphicsThread } {
         stop_gpu_screen() // it only ends if something went wrong
     }
     let card = machine(CARD)
-    let line = machine(SCREEN_LINE)
-    let size = line * machine(SCREEN_HEIGHT)
     let desktop = shared_memory(WHOLE_DESKTOP).start
-    // Nobody sees the card's copy until it's finished. The firmware's screen shows everything at once.
-    let screen = Memory { start: machine(SCREEN), size: size }
-    let memory = if card != 0 { screen } else { shared_memory(size) }
-    if desktop == 0 || memory.size == 0 { return }
+    // Nobody sees the card's copy until it's finished. The firmware's screen shows everything at once,
+    // so draw somewhere else first. Its size never changes.
+    let hidden = if card != 0 { no_memory() } else { shared_memory(machine(SCREEN_LINE) * machine(SCREEN_HEIGHT)) }
+    if desktop == 0 || card == 0 && hidden.size == 0 { return }
     while true {
         if screen_has_changed() {
+            let _ = change_resolution()
             copy_desktop(desktop)
-            draw_desktop(desktop, memory.start, line)
-            if card != 0 { let _ = show_screen_memory(card) } else { copy_into(screen, 0, memory) }
+            let line = machine(SCREEN_LINE)
+            if card != 0 {
+                draw_desktop(desktop, machine(SCREEN), line)
+                let _ = show_screen_memory(card)
+            } else {
+                draw_desktop(desktop, hidden.start, line)
+                copy_into(Memory { start: machine(SCREEN), size: hidden.size }, 0, hidden)
+            }
         }
         sleep_ms(1) // until the next tick
     }
@@ -168,5 +165,5 @@ fn stop_gpu_screen() needs { Cpu, Place } {
     let saved = begin_print()
     changed()
     end_print(saved)
-    let _ = card_command(machine(CARD), CONNECT_TO_SCREEN, 0, 0, [0, 0, machine(SCREEN_WIDTH), machine(SCREEN_HEIGHT), 0, CONSOLE_PICTURE])
+    let _ = connect_picture(machine(CARD), console_picture(), machine(SCREEN_WIDTH), machine(SCREEN_HEIGHT))
 }

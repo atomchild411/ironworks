@@ -1,6 +1,7 @@
 /// The desktop: a panel along the top, and windows with a terminal in each. This handles the mouse,
 /// and opens, closes, moves and resizes windows. draw.blood says what they look like.
 ///
+/// "Displays" in the panel opens a list of resolutions, if the graphics card can change it.
 /// The icon in the panel, or Ctrl-N, opens a terminal. Ctrl-W closes the one in front, and Ctrl-Tab
 /// brings the next one there. Ctrl-plus and Ctrl-minus change the size of its text, and Ctrl-0 undoes that.
 ///
@@ -33,7 +34,29 @@ const DRAG_X: u64 = 64 // how far the pointer is from the corner that moves
 const DRAG_Y: u64 = 72
 const WINDOW_COUNT: u64 = 80
 const WINDOW_ORDER: u64 = 88 // terminal numbers, from back to front
+const MENU_OPEN: u64 = 136 // 1 while the list of resolutions shows
+const RESOLUTION_WANTED: u64 = 144 // its place in that list, plus 1, until whoever draws next has changed to it
+const MINUTE_SHOWN: u64 = 152 // the time in the panel, as minute_now() says it
 const DESKTOP_SIZE: u64 = 256
+
+// The menu, and the word in the panel that opens it.
+const MENU_FROM_RIGHT: u64 = 306 // where both start, from the screen's right edge
+const MENU_WORD_WIDTH: u64 = 96
+const MENU_WIDTH: u64 = 170
+const MENU_ROW: u64 = 26
+const MENU_MARGIN: u64 = 5 // above the first row, and below the last
+
+const RESOLUTIONS: [Resolution; 9] = [
+    Resolution { width: 1024, height: 768 },
+    Resolution { width: 1280, height: 800 },
+    Resolution { width: 1440, height: 900 },
+    Resolution { width: 1680, height: 1050 },
+    Resolution { width: 1920, height: 1080 },
+    Resolution { width: 1920, height: 1200 },
+    Resolution { width: 2560, height: 1440 },
+    Resolution { width: 2560, height: 1600 },
+    Resolution { width: 3840, height: 2160 },
+]
 
 const DRAG_NOTHING: u64 = 0
 const DRAG_WINDOW: u64 = 1
@@ -139,22 +162,73 @@ fn zoom_window(t: u64) needs { Cpu, Place } {
         return
     }
     for i: u64 in 0..4 { Cpu.store64(t + T_OLD_X + i * 8, Cpu.load64(t + T_X + i * 8)) } // place, then size
+    fill_screen(t)
+    Cpu.store64(t + T_ZOOMED, 1)
+}
+
+fn fill_screen(t: u64) needs { Cpu, Place } {
     Cpu.store64(t + T_X, 0)
     Cpu.store64(t + T_Y, PANEL_HEIGHT)
     Cpu.store64(t + T_WIDTH, less(machine(SCREEN_WIDTH), 2 * EDGE))
     Cpu.store64(t + T_HEIGHT, less(machine(SCREEN_HEIGHT), PANEL_HEIGHT + TITLE_HEIGHT + 2 * EDGE))
     fit_text(t)
-    Cpu.store64(t + T_ZOOMED, 1)
 }
 
 fn is_inside(x: u64, y: u64, left: u64, top: u64, width: u64, height: u64) -> bool {
     x >= left && x < left + width && y >= top && y < top + height
 }
 
+fn menu_left() -> u64 needs { Cpu, Place } { less(machine(SCREEN_WIDTH), MENU_FROM_RIGHT) }
+
+/// Which row of the menu a place is in, or RESOLUTIONS.len() for none.
+fn menu_row_at(x: u64, y: u64) -> u64 needs { Cpu, Place } {
+    let top = PANEL_HEIGHT + MENU_MARGIN
+    if is_inside(x, y, menu_left(), top, MENU_WIDTH, RESOLUTIONS.len() * MENU_ROW) { (y - top) / MENU_ROW } else { RESOLUTIONS.len() }
+}
+
+/// After the screen changed size: brings windows that don't fit back onto it.
+fn fit_desktop() needs { Cpu, Place } {
+    let desktop = Place.screen().raw()
+    let width = machine(SCREEN_WIDTH)
+    let height = machine(SCREEN_HEIGHT)
+    for number: u64 in 0..MOST_TERMINALS {
+        let t = terminal_at(number)
+        if Cpu.load64(t + T_STATE) == T_FREE { continue }
+        if Cpu.load64(t + T_ZOOMED) == 1 {
+            keep_inside(t + T_OLD_X, width, height)
+            fill_screen(t)
+        } else {
+            keep_inside(t + T_X, width, height)
+            fit_text(t)
+        }
+    }
+    Cpu.store64(desktop + DRAGGING, DRAG_NOTHING)
+    Cpu.store64(desktop + POINTER_X, smaller(Cpu.load64(desktop + POINTER_X), width - 1))
+    Cpu.store64(desktop + POINTER_Y, smaller(Cpu.load64(desktop + POINTER_Y), height - 1))
+    changed()
+}
+
+/// `at` has a window's place, then the size of its text.
+fn keep_inside(at: u64, width: u64, height: u64) needs { Cpu } {
+    let across = smaller(Cpu.load64(at + 16), less(width, 2 * EDGE))
+    let down = smaller(Cpu.load64(at + 24), less(height, PANEL_HEIGHT + TITLE_HEIGHT + 2 * EDGE))
+    Cpu.store64(at, smaller(Cpu.load64(at), less(width, across + 2 * EDGE)))
+    Cpu.store64(at + 8, smaller(Cpu.load64(at + 8), less(height, down + TITLE_HEIGHT + 2 * EDGE)))
+    Cpu.store64(at + 16, across)
+    Cpu.store64(at + 24, down)
+}
+
 /// A mouse button went down.
 fn press(x: u64, y: u64) needs { Cpu, Place } {
     let desktop = Place.screen().raw()
+    if Cpu.load64(desktop + MENU_OPEN) == 1 { // a click outside just closes it
+        let row = menu_row_at(x, y)
+        if row < RESOLUTIONS.len() { Cpu.store64(desktop + RESOLUTION_WANTED, row + 1) }
+        Cpu.store64(desktop + MENU_OPEN, 0)
+        return
+    }
     if y < PANEL_HEIGHT {
+        if machine(CARD) != 0 && x >= menu_left() && x < menu_left() + MENU_WORD_WIDTH { Cpu.store64(desktop + MENU_OPEN, 1) }
         if x < LAUNCHER_WIDTH { open_window() }
         return
     }
@@ -284,15 +358,36 @@ fn show_this_window() needs { Cpu, Place } {
     end_print(saved)
 }
 
+/// The resolution that was picked in the menu since the last time, or 0 by 0.
+fn take_wanted_resolution() -> Resolution needs { Cpu, Place } {
+    let desktop = Place.screen().raw()
+    let saved = begin_print()
+    let wanted = Cpu.load64(desktop + RESOLUTION_WANTED)
+    Cpu.store64(desktop + RESOLUTION_WANTED, 0)
+    end_print(saved)
+    if wanted == 0 { Resolution { width: 0, height: 0 } } else { Resolution { width: RESOLUTIONS[wanted - 1].width, height: RESOLUTIONS[wanted - 1].height } }
+}
+
 /// Whether the screen has changed since it was last drawn.
-fn screen_has_changed() -> bool needs { Cpu, Place } { Cpu.load64(Place.screen().raw() + SCREEN_CHANGED) == 1 }
+fn screen_has_changed() -> bool needs { Cpu, Place } {
+    let desktop = Place.screen().raw()
+    Cpu.load64(desktop + SCREEN_CHANGED) == 1 || Cpu.load64(desktop + MINUTE_SHOWN) != minute_now()
+}
+
+/// Minutes of local time since 1970, or 0 if we don't know the time.
+fn minute_now() -> u64 needs { Cpu, Place } {
+    let time = time_now()
+    if time == 0 { 0 } else { local_seconds(time) / 60 }
+}
 
 /// Whether a window is moving along with the mouse.
 fn is_dragging() -> bool needs { Cpu, Place } { Cpu.load64(Place.screen().raw() + DRAGGING) != DRAG_NOTHING }
 
 /// Copies the desktop and the terminals, so they can change during drawing. From now on they count as drawn.
 fn copy_desktop(to: u64) needs { Cpu, Place } {
+    let minute = minute_now()
     let saved = begin_print()
+    Cpu.store64(Place.screen().raw() + MINUTE_SHOWN, minute)
     let _ = Cpu.copy(to, Place.screen().raw(), WHOLE_DESKTOP)
     Cpu.store64(Place.screen().raw() + SCREEN_CHANGED, 0)
     end_print(saved)

@@ -41,6 +41,8 @@ const MEMORY_MAP_ENTRY: u64 = 232 // bytes in each entry
 const CORE_LIST: u64 = 240 // the firmware's table that lists the CPU's cores, or 0
 const CORE_COUNT: u64 = 248 // how many are running
 
+const PICTURE_SET: u64 = 256 // which pictures on the graphics card the screen uses: see resolution.blood
+
 const ACPI_CORE: u64 = 11 // an entry about a core
 
 fn machine(what: u64) -> u64 needs { Cpu, Place } { Cpu.load64(Place.machine().raw() + what) }

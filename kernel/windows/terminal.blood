@@ -8,8 +8,8 @@
 namespace bloodos
 
 const MOST_TERMINALS: u64 = 6
-const MOST_COLUMNS: u64 = 160
-const MOST_ROWS: u64 = 72
+const MOST_COLUMNS: u64 = 384
+const MOST_ROWS: u64 = 112
 const SPACE: u64 = 32
 
 // What a terminal's record holds. The terminals come after the desktop's own things: see desktop.blood.
@@ -45,7 +45,7 @@ const T_NUMBER: u64 = T_FIRST_NUMBER + 8
 const T_SIZE_WATCH: u64 = T_FIRST_NUMBER + 16 // whether a program wants to know when the size changes
 const T_FROM_SERIAL: u64 = T_FIRST_NUMBER + 24 // 1 if its last key came over the serial port, 0 if it was typed in its window
 const T_STOP: u64 = T_FIRST_NUMBER + 32 // 1 after Ctrl-C, which stops a program
-const TERMINAL_SIZE: u64 = 13312
+const TERMINAL_SIZE: u64 = 44800
 
 // States.
 const T_FREE: u64 = 0

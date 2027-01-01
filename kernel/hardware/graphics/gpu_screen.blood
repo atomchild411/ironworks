@@ -14,7 +14,6 @@
 namespace bloodos
 
 const SCREEN_CONTEXT: u64 = 1
-const SCREEN_PICTURES: u64 = 2 // two of them, 2 and 3: one is shown while we draw the other
 const LETTER_PICTURE: u64 = 4
 const LETTER_POINTS: u64 = 5
 const FOR_READING: u64 = 8 // by shaders
@@ -42,6 +41,7 @@ const GPU_SEEN: u64 = 0 // a copy of the desktop, so it can change while we draw
 const GPU_DRAWN: u64 = 8 // another, with the text that the card has
 const GPU_FRAMES: u64 = 16
 const GPU_NEXT: u64 = 24 // when to show the next frame that stays
+const GPU_MUST_STAY: u64 = 32 // 1 if our memory has no picture yet, after the resolution changed
 const FRAMES_PER_SECOND: u64 = 60
 
 const LETTER_POINT_SHADER: str = "VERT\nDCL IN[0]\nDCL OUT[0], POSITION\nDCL OUT[1], GENERIC[0]\nDCL CONST[0]\nIMM[0] FLT32 { 0.0009765625, 1.0, 0.0, 0.001953125 }\nMAD OUT[0].xy, IN[0].xyyy, CONST[0].xyyy, CONST[0].zwww\nMOV OUT[0].zw, IMM[0].zzzy\nMUL OUT[1], IN[0].zwzz, IMM[0].xwxx\nEND\n"
@@ -60,13 +60,9 @@ fn start_gpu_screen(card: u64) -> bool needs { Cpu, Place } {
     set64(record_at(record), GPU_SEEN, seen)
     set64(record_at(record), GPU_DRAWN, drawn) // all zeros, so every row counts as changed at first
 
-    let picture_uses = FOR_DRAWING_ON | FOR_SHOWING
     let points_size = (FIRST_DROP + MOST_DROPS) * LETTER_FLOATS * 4
     let good = create_context(SCREEN_CONTEXT) &&
-        create_3d_resource(SCREEN_CONTEXT, SCREEN_PICTURES, KIND_PICTURE, FORMAT_BLUE_GREEN_RED, picture_uses, width, height) &&
-        create_3d_resource(SCREEN_CONTEXT, SCREEN_PICTURES + 1, KIND_PICTURE, FORMAT_BLUE_GREEN_RED, picture_uses, width, height) &&
-        give_screen_memory(card, SCREEN_PICTURES) &&
-        give_screen_memory(card, SCREEN_PICTURES + 1) &&
+        create_drawing_pictures(card, machine(PICTURE_SET), Memory { start: machine(SCREEN), size: width * height * 4 }, width, height) &&
         create_3d_resource(SCREEN_CONTEXT, LETTER_PICTURE, KIND_PICTURE, FORMAT_WITH_ALPHA, FOR_READING, LETTER_PICTURE_WIDTH, LETTER_PICTURE_HEIGHT) &&
         create_3d_resource(SCREEN_CONTEXT, LETTER_POINTS, KIND_BUFFER, 0x40, FOR_POINTS, points_size, 1) &&
         send_letter_picture() &&
@@ -97,9 +93,6 @@ pub fn blood_gpu_screen(_unused: u64) needs { Cpu, Place } {
 
 fn set_up_letters() -> Vec<u64> {
     let list: Vec<u64> = []
-    add_3d(mut list, CREATE_OBJECT, SURFACE, [1, SCREEN_PICTURES, FORMAT_BLUE_GREEN_RED, 0, 0])
-    add_3d(mut list, CREATE_OBJECT, SURFACE, [2, SCREEN_PICTURES + 1, FORMAT_BLUE_GREEN_RED, 0, 0])
-
     // Mix with what's there, by the amount that the shader says.
     add_object(mut list, BLEND, 3, [0, 0, 1 | 3 << 4 | 0x13 << 9 | 1 << 17 | 0x13 << 22 | 0xf << 27, 0, 0, 0, 0, 0, 0, 0])
     add_object(mut list, RASTERIZER, 4, [1 << 1 | 1 << 29, bits(1.0), 0, 0, bits(1.0), 0, 0, 0])
@@ -192,6 +185,7 @@ fn begin_frame(program: u64) -> Frame needs { Cpu, Place } {
     let record = machine(GPU_SCREEN)
     // Without a record, we've gone back to drawing without the card's help.
     if record == 0 { return Frame { pieces: [], split: 0, x: 0, y: 0, width: 0, height: 0, good: false } }
+    if !change_resolution() { return Frame { pieces: [], split: 0, x: 0, y: 0, width: 0, height: 0, good: false } }
     let seen = get64(record_at(record), GPU_SEEN)
     copy_desktop(seen)
     let frame = describe_desktop(seen, program)
@@ -279,22 +273,25 @@ fn end_frame(frame: Frame, stays: bool) -> bool needs { Cpu, Place } {
     let height = machine(SCREEN_HEIGHT)
     let picture = next_picture()
     set64(record_at(record), GPU_FRAMES, get64(record_at(record), GPU_FRAMES) + 1)
-    if !stays {
-        return card_command(card, CONNECT_TO_SCREEN, 0, 0, [0, 0, width, height, 0, picture]) &&
+    let must_stay = get64(record_at(record), GPU_MUST_STAY) == 1
+    set64(record_at(record), GPU_MUST_STAY, 0)
+    if !stays && !must_stay {
+        return connect_picture(card, picture, width, height) &&
             card_command(card, SHOW_CHANGES, 0, 0, [0, 0, width, height, picture, 0])
     }
     if !card_command(card, COPY_FROM_CARD, WAIT_UNTIL_DRAWN, SCREEN_CONTEXT, [0, 0, 0, width, height, 1, 0, 0, picture, 0, width * 4, 0]) { return false }
     wait_for_next_frame(record)
-    card_command(card, CONNECT_TO_SCREEN, 0, 0, [0, 0, width, height, 0, CONSOLE_PICTURE]) && show_screen_memory(card)
+    connect_picture(card, console_picture(), width, height) && show_screen_memory(card)
 }
 
+/// One of two: the other is on the screen while we draw this one.
 fn next_picture() -> u64 needs { Cpu, Place } {
     let record = machine(GPU_SCREEN)
-    if record == 0 { SCREEN_PICTURES } else { SCREEN_PICTURES + get64(record_at(record), GPU_FRAMES) % 2 }
+    machine(PICTURE_SET) + 2 + if record == 0 { 0 } else { get64(record_at(record), GPU_FRAMES) % 2 }
 }
 
-/// Surfaces 1 and 2 are for drawing on those pictures.
-fn next_surface() -> u64 needs { Cpu, Place } { 1 + next_picture() - SCREEN_PICTURES }
+/// The surface for drawing on that picture: see create_drawing_pictures.
+fn next_surface() -> u64 needs { Cpu, Place } { next_picture() - 1 }
 
 fn time_until(when: u64) -> u64 needs { Cpu } {
     let now = Cpu.clock()

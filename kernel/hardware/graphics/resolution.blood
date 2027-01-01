@@ -1,0 +1,88 @@
+/// Changing the screen's resolution while BloodOS runs, for graphics cards that can.
+///
+/// The menu in kernel/windows/desktop.blood notes which one is wanted. Whoever draws the next frame
+/// makes the change first, so nothing else is using the pictures. The new ones exist before the old
+/// ones go, so if the card refuses, everything stays as it was.
+namespace bloodos
+
+struct Resolution { width: u64, height: u64 }
+
+// The card's numbers for the pictures that are as big as the screen: one for our memory, then two that
+// it draws on itself. There are two sets of numbers, and machine(PICTURE_SET) says which is in use.
+const OTHER_SET: u64 = 30
+
+fn console_picture() -> u64 needs { Cpu, Place } { machine(PICTURE_SET) + 1 }
+
+/// Changes the resolution if another is wanted. Returns false only if the card can't draw any more.
+fn change_resolution() -> bool needs { Cpu, Place } {
+    let wanted = take_wanted_resolution()
+    let width = wanted.width
+    let height = wanted.height
+    let old = machine(PICTURE_SET)
+    let old_width = machine(SCREEN_WIDTH)
+    let old_height = machine(SCREEN_HEIGHT)
+    let card = machine(CARD)
+    if width == 0 || card == 0 || width == old_width && height == old_height { return true }
+
+    let memory = shared_memory(width * height * 4)
+    if memory.size == 0 { return true }
+    let set = if old == 0 { OTHER_SET } else { 0 }
+    let has_3d = machine(GPU_SCREEN) != 0
+    let good = create_console_picture(card, set, memory, width, height) &&
+        (!has_3d || create_drawing_pictures(card, set, memory, width, height)) &&
+        connect_picture(card, set + 1, width, height)
+    if !good {
+        let _ = connect_picture(card, old + 1, old_width, old_height)
+        remove_pictures(card, set, has_3d)
+        return_memory(memory)
+        return true
+    }
+
+    let old_memory = Memory { start: machine(SCREEN), size: old_width * old_height * 4 }
+    let saved = begin_print()
+    set_machine(PICTURE_SET, set)
+    set_machine(SCREEN, memory.start)
+    set_machine(SCREEN_WIDTH, width)
+    set_machine(SCREEN_HEIGHT, height)
+    set_machine(SCREEN_LINE, width * 4)
+    fit_desktop()
+    end_print(saved)
+    remove_pictures(card, old, has_3d)
+    return_memory(old_memory)
+    if !has_3d { return true }
+    set64(record_at(machine(GPU_SCREEN)), GPU_MUST_STAY, 1)
+    send_pattern()
+}
+
+/// The picture of what's in our memory.
+fn create_console_picture(card: u64, set: u64, memory: Memory, width: u64, height: u64) -> bool needs { Cpu, Place } {
+    card_command(card, CREATE_PICTURE, 0, 0, [set + 1, FORMAT_BLUE_GREEN_RED, width, height]) && give_memory(card, set + 1, memory)
+}
+
+/// The pictures that the card draws on, and a surface for each.
+fn create_drawing_pictures(card: u64, set: u64, memory: Memory, width: u64, height: u64) -> bool needs { Cpu, Place } {
+    let list: Vec<u64> = []
+    for i: u64 in 0..2 {
+        let picture = set + 2 + i
+        if !create_3d_resource(SCREEN_CONTEXT, picture, KIND_PICTURE, FORMAT_BLUE_GREEN_RED, FOR_DRAWING_ON | FOR_SHOWING, width, height) { return false }
+        if !give_memory(card, picture, memory) { return false }
+        add_3d(mut list, CREATE_OBJECT, SURFACE, [set + 1 + i, picture, FORMAT_BLUE_GREEN_RED, 0, 0])
+    }
+    run_3d(SCREEN_CONTEXT, list)
+}
+
+/// The card ignores the ones that don't exist.
+fn remove_pictures(card: u64, set: u64, has_3d: bool) needs { Cpu, Place } {
+    let _ = card_command(card, REMOVE_RESOURCE, 0, 0, [set + 1, 0])
+    if !has_3d { return }
+    for i: u64 in 0..2 {
+        let list: Vec<u64> = []
+        add_3d(mut list, REMOVE_OBJECT, SURFACE, [set + 1 + i])
+        let _ = run_3d(SCREEN_CONTEXT, list)
+        let _ = card_command(card, REMOVE_RESOURCE, 0, 0, [set + 2 + i, 0])
+    }
+}
+
+fn connect_picture(card: u64, picture: u64, width: u64, height: u64) -> bool needs { Cpu, Place } {
+    card_command(card, CONNECT_TO_SCREEN, 0, 0, [0, 0, width, height, 0, picture])
+}

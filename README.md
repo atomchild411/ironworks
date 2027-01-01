@@ -47,6 +47,7 @@ the commands, `demo` for a tour, and `off` or Ctrl-C to quit. Backspace works, C
 | `disks/virtio_disks.blood` | virtio-blk and virtio-scsi disks |
 | `graphics/card.blood` | The virtio graphics card, and the fallbacks for showing the desktop |
 | `graphics/gpu_screen.blood` | Draws the desktop with the graphics card |
+| `graphics/resolution.blood` | Changes the screen's resolution |
 | `graphics/virgl.blood` | Drawing in 3D, by sending the card VirGL commands |
 | `network/network_card.blood` | The virtio network card, in its old and new styles |
 | `pci.blood` | Finds devices that are plugged into the machine |
@@ -125,7 +126,14 @@ The desktop starts empty. The icon at the top left, or Ctrl-N, opens a terminal,
 | Close it | Click the red button, or Ctrl-W |
 | Fill the screen, or go back | Click the green button |
 | Switch windows | Click one, or Ctrl-Tab |
+| Change the screen's resolution | Click Displays at the top right, and pick one |
 | Make the text bigger or smaller | Ctrl-plus or Ctrl-minus. Ctrl-0 goes back to the usual size |
+
+The screen can be from 1024 by 768 up to 3840 by 2160. Windows that no longer fit move back onto it. BloodOS
+doesn't remember the resolution after it's switched off, and can't change it without a virtio graphics card.
+
+The date and time at the top right are local time, in the Mac's time zone when you built BloodOS. Until BloodOS
+knows the time, its name is there instead.
 
 The Command key works like Ctrl for these, if your Mac lets it through. The first terminal is also the
 serial port, so it carries on when you close its window, and the next one you open brings it back.
@@ -332,6 +340,6 @@ programs, which use handles instead. `docs/userland.md` has the plan for what co
 - If the whole machine stops because of a CPU fault, only the serial port says why.
 - Only tested in QEMU's `virt` machine and in Parallels Desktop 27 on Apple Silicon, not on a real board.
 - USB works only when started through UEFI, so not with plain `./run.sh`, and not for devices behind a hub. Keyboards are treated as US ones.
-- It uses at most 63 GB of memory, one network card and one screen of up to 2560 by 1600, and there can be six terminals.
+- It uses at most 63 GB of memory, one network card and one screen of up to 3840 by 2160, and there can be six terminals.
 - It doesn't look for devices behind PCI bridges, which real computers have.
 - Blood doesn't support bare metal, so a new Blood version may need new stand-ins in `kernel/runtime/system.blood` and `programs/program.ld`.

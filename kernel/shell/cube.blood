@@ -20,12 +20,10 @@ const CUBE_PIXEL_SHADER: str = "FRAG\nDCL IN[0], GENERIC[0], PERSPECTIVE\nDCL OU
 
 @export("blood_cube")
 pub fn blood_cube(_unused: u64) needs { Cpu, Place } {
-    let width = machine(SCREEN_WIDTH)
-    let height = machine(SCREEN_HEIGHT)
     if !want_screen() { print("A program in another window is drawing in 3D already.\n"); return }
     show_this_window()
     while !take_screen(DRAWN_BY_PROGRAM) { sleep_ms(1) }
-    let good = create_3d_resource(SCREEN_CONTEXT, CUBE_DEPTH, KIND_PICTURE, FORMAT_DEPTH, FOR_DEPTH, width, height) &&
+    let good = create_cube_depth() &&
         create_3d_resource(SCREEN_CONTEXT, CUBE_POINTS, KIND_BUFFER, 0x40, FOR_POINTS, POINT_COUNT * POINT_FLOATS * 4, 1) &&
         run_3d(SCREEN_CONTEXT, set_up_cube())
     if good { spin_cube() } else { print("The graphics card refused.\n") }
@@ -38,11 +36,24 @@ pub fn blood_cube(_unused: u64) needs { Cpu, Place } {
     for number: u64 in CUBE_DEPTH..CUBE_POINTS + 1 { let _ = card_command(card, REMOVE_RESOURCE, 0, 0, [number, 0]) }
 }
 
+/// As big as the screen.
+fn create_cube_depth() -> bool needs { Cpu, Place } {
+    let list: Vec<u64> = []
+    add_3d(mut list, CREATE_OBJECT, SURFACE, [CUBE_DEPTH_SURFACE, CUBE_DEPTH, FORMAT_DEPTH, 0, 0])
+    create_3d_resource(SCREEN_CONTEXT, CUBE_DEPTH, KIND_PICTURE, FORMAT_DEPTH, FOR_DEPTH, machine(SCREEN_WIDTH), machine(SCREEN_HEIGHT)) &&
+        run_3d(SCREEN_CONTEXT, list)
+}
+
+/// For when the resolution changes.
+fn replace_cube_depth() -> bool needs { Cpu, Place } {
+    let list: Vec<u64> = []
+    add_3d(mut list, REMOVE_OBJECT, SURFACE, [CUBE_DEPTH_SURFACE])
+    run_3d(SCREEN_CONTEXT, list) && card_command(machine(CARD), REMOVE_RESOURCE, 0, 0, [CUBE_DEPTH, 0]) && create_cube_depth()
+}
+
 /// Everything that stays the same from one frame to the next.
 fn set_up_cube() -> Vec<u64> {
     let list: Vec<u64> = []
-    add_3d(mut list, CREATE_OBJECT, SURFACE, [CUBE_DEPTH_SURFACE, CUBE_DEPTH, FORMAT_DEPTH, 0, 0])
-
     add_object(mut list, BLEND, CUBE_STYLE.blend, [0, 0, 0xf << 27, 0, 0, 0, 0, 0, 0, 0]) // just replace what was there
     add_object(mut list, RASTERIZER, CUBE_STYLE.rasterizer, [1 << 1 | 1 << 29, bits(1.0), 0, 0, bits(1.0), 0, 0, 0])
     add_object(mut list, DEPTH_TEST, CUBE_STYLE.depth_test, [1 | 1 << 1 | 1 << 2, 0, 0, 0]) // draw what is nearer, and remember that
@@ -105,6 +116,7 @@ fn spin_cube() needs { Cpu, Place } {
     let start = Cpu.clock()
     let last = start
     let good = true
+    let pictures = machine(PICTURE_SET)
     while good && !key_is_waiting() {
         // Turn by how much time has passed, so an uneven frame doesn't change the speed.
         let now = Cpu.clock()
@@ -115,7 +127,10 @@ fn spin_cube() needs { Cpu, Place } {
         over = turn_by(over.0, over.1, seconds * 0.75)
 
         let frame = begin_frame(this_terminal())
+        let is_new_size = machine(PICTURE_SET) != pictures
+        pictures = machine(PICTURE_SET)
         good = frame.good &&
+            (!is_new_size || replace_cube_depth()) &&
             (frame.width == 0 || run_3d(SCREEN_CONTEXT, draw_cube(frame, around.0, around.1, over.0, over.1))) &&
             end_frame(frame, false)
         frames += 1
@@ -127,7 +142,9 @@ fn spin_cube() needs { Cpu, Place } {
     put_decimal(frames)
     put_text(" frames in ")
     put_decimal(took)
-    put_text(" ms, the slowest in ")
+    put_text(" ms, or ")
+    put_decimal((frames * 1000 + took / 2) / larger(took, 1))
+    put_text(" a second, the slowest in ")
     put_decimal(slowest * 1000 / speed)
     put_text(" ms\n")
     end_print(saved)

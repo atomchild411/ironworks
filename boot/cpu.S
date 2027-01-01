@@ -366,7 +366,7 @@ cpu_files:          .skip 192
 
 // The desktop, then the terminals. See desktop.blood and terminal.blood in kernel/windows.
 .global cpu_screen
-cpu_screen:         .skip 256 + 6 * 13312
+cpu_screen:         .skip 256 + 6 * 44800
 .balign 64
 mmu_settings:       .skip 64
 
@@ -401,6 +401,7 @@ cpu_machine:
     .quad 0, 0, 0                   // no map of memory from firmware
     .quad 0                         // no list of cores
     .quad 1                         // how many cores are running
+    .quad 0                         // the first set of pictures on the graphics card
 
 // The list of environment variables: empty.
 .balign 8
