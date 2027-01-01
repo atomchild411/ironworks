@@ -10,7 +10,7 @@ fn start_screen() needs { Cpu, Place } {
     if machine(SCREEN) == 0 { return }
     for y: u64 in 0..machine(SCREEN_HEIGHT) {
         let line = machine(SCREEN) + y * machine(SCREEN_LINE)
-        for x: u64 in 0..machine(SCREEN_WIDTH) { Cpu.store32(line + x * 4, LOOKS[0].desk) }
+        for x: u64 in 0..machine(SCREEN_WIDTH) { Cpu.store32(line + x * 4, 0) }
     }
 }
 

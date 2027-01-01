@@ -16,6 +16,7 @@ const THREAD_INTERRUPTS: u64 = 56 // how many times it has been interrupted
 const THREAD_TERMINAL: u64 = 64 // where it prints, and gets its keys from
 const THREAD_OWNER: u64 = 72 // who has the turns and inboxes it takes: its terminal's number, or one of these:
 const OWNER_TIME: u64 = 100 // the threads that ask time servers
+const OWNER_SETTINGS: u64 = 101 // the ones that load and save settings
 const OWNER_PROGRAMS: u64 = 1000 // plus the program's number, for one that another program started
 const THREAD_PROGRAM: u64 = 80 // the program it is running outside the kernel, or 0
 const THREAD_VISIT: u64 = 88 // which of the program's threads it is running: see kernel/programs/program_threads.blood

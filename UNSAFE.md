@@ -62,6 +62,7 @@ as before.
 | `kernel/network/tcp.blood` | The network's record |
 | `kernel/network/packets.blood` | Hands a finished packet to the card |
 | `kernel/network/time_server.blood` | Says what its thread functions are |
+| `kernel/windows/settings.blood` | Says what its thread functions are |
 | `kernel/files/fat32.blood` | The record of the disk with files. The rest is checked |
 | `kernel/programs/program_memory.blood` | Page tables of programs, and finding their memory |
 | `kernel/programs/events.blood` | Keeps a program's registers when it comes back into the kernel |

@@ -33,6 +33,7 @@ the commands, `demo` for a tour, and `off` or Ctrl-C to quit. Backspace works, C
 | **`kernel/windows/`** | **Windows** |
 | `desktop.blood` | Opens, closes, moves and resizes windows |
 | `terminal.blood` | Each terminal's text and keys, and which threads belong to it |
+| `settings.blood` | Remembers the mode and resolution you picked |
 | `draw.blood` | What the desktop looks like: colours, shapes and the mouse pointer |
 | **`kernel/hardware/`** | **Devices and the CPU** |
 | `machine.blood` | Finds out what hardware there is |
@@ -123,15 +124,19 @@ The desktop starts empty. The icon at the top left, or Ctrl-N, opens a terminal,
 |---|---|
 | Move a window | Drag its title |
 | Resize it | Drag its bottom right corner |
-| Close it | Click the red button, or Ctrl-W |
-| Fill the screen, or go back | Click the green button |
+| Close it | Click the first circle, or Ctrl-W |
+| Fill the screen, or go back | Click the second circle |
 | Switch windows | Click one, or Ctrl-Tab |
 | Switch to dark, or another mode | Click Light at the top right, and pick one. Night is all red, so your eyes stay used to the dark |
 | Change the screen's resolution | Click Displays at the top right, and pick one |
 | Make the text bigger or smaller | Ctrl-plus or Ctrl-minus. Ctrl-0 goes back to the usual size |
 
-The screen can be from 1024 by 768 up to 3840 by 2160. Windows that no longer fit move back onto it. BloodOS
-doesn't remember the resolution after it's switched off, and can't change it without a virtio graphics card.
+The screen can be from 1024 by 768 up to 3840 by 2160. Windows that no longer fit move back onto it.
+Without a virtio graphics card, BloodOS can't change the resolution.
+
+BloodOS keeps the mode and resolution you pick in `settings.txt`, in the main folder of the disk with your files. If you
+ever pick a resolution that you can't use, type `rm /settings.txt` in the Mac terminal that you started BloodOS in, then
+restart it.
 
 The date and time at the top right are local time, in the Mac's time zone when you built BloodOS. Until BloodOS
 knows the time, its name is there instead.

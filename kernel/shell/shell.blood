@@ -177,6 +177,7 @@ fn run_command(line: Vec<u64>) needs { Cpu, Place, Command, DiskCommand, EditorT
     } else if is_word(line, start, end, "clear") {
         print("\x1b[2J\x1b[H")
     } else if is_word(line, start, end, "off") {
+        if desktop_is_ready() && settings_have_changed() { save_settings() } // you picked something just now
         exit()
     } else {
         run_program_command(RUN_UNKNOWN, line, start) // it may be a program

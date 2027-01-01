@@ -39,6 +39,10 @@ const MENU_OPEN: u64 = 136 // which list shows: see NO_MENU
 const RESOLUTION_WANTED: u64 = 144 // its place in RESOLUTIONS, plus 1, until whoever draws next has changed to it
 const MINUTE_SHOWN: u64 = 152 // the time in the panel, as minute_now() says it
 const MODE: u64 = 160 // its place in LOOKS
+const MODE_PICKED: u64 = 168 // its place in LOOKS plus 1, or 0 if nobody picked one. settings.blood saves these
+const RESOLUTION_PICKED: u64 = 176 // the same, for RESOLUTIONS
+const DESKTOP_READY: u64 = 184 // 1 once we know the settings. Before that, the screen stays black
+const SETTINGS_SAVED: u64 = 192 // what picked_settings() said when they were last loaded or saved
 const DESKTOP_SIZE: u64 = 256
 
 // The menus. Each starts where the word in the panel that opens it does, this far from the screen's right edge.
@@ -229,6 +233,20 @@ fn keep_inside(at: u64, width: u64, height: u64) needs { Cpu } {
     Cpu.store64(at + 24, down)
 }
 
+/// Changes the mode. The caller holds the lock.
+fn use_mode(mode: u64) needs { Cpu, Place } {
+    let desktop = Place.screen().raw()
+    Cpu.store64(desktop + MODE, mode)
+    Cpu.store64(desktop + MODE_PICKED, mode + 1)
+}
+
+/// Has the resolution changed soon, if the graphics card can. The caller holds the lock.
+fn use_resolution(number: u64) needs { Cpu, Place } {
+    let desktop = Place.screen().raw()
+    Cpu.store64(desktop + RESOLUTION_PICKED, number + 1)
+    if machine(CARD) != 0 { Cpu.store64(desktop + RESOLUTION_WANTED, number + 1) }
+}
+
 /// A mouse button went down.
 fn press(x: u64, y: u64) needs { Cpu, Place } {
     let desktop = Place.screen().raw()
@@ -236,7 +254,7 @@ fn press(x: u64, y: u64) needs { Cpu, Place } {
     if menu != NO_MENU { // a click outside just closes it
         let row = menu_row_at(menu, x, y)
         if row < menu_rows(menu) {
-            if menu == MODE_MENU { Cpu.store64(desktop + MODE, row) } else { Cpu.store64(desktop + RESOLUTION_WANTED, row + 1) }
+            if menu == MODE_MENU { use_mode(row) } else { use_resolution(row) }
         }
         Cpu.store64(desktop + MENU_OPEN, NO_MENU)
         return
@@ -383,10 +401,57 @@ fn take_wanted_resolution() -> Resolution needs { Cpu, Place } {
     if wanted == 0 { Resolution { width: 0, height: 0 } } else { Resolution { width: RESOLUTIONS[wanted - 1].width, height: RESOLUTIONS[wanted - 1].height } }
 }
 
+// For settings.blood.
+
+fn pick_mode(mode: u64) needs { Cpu, Place } {
+    let saved = begin_print()
+    use_mode(mode)
+    changed()
+    end_print(saved)
+}
+
+fn pick_resolution(number: u64) needs { Cpu, Place } {
+    let saved = begin_print()
+    use_resolution(number)
+    changed()
+    end_print(saved)
+}
+
+/// What you picked, in one number: the mode, plus 256 times the resolution.
+fn picked_settings() -> u64 needs { Cpu, Place } {
+    let desktop = Place.screen().raw()
+    let saved = begin_print()
+    let picked = Cpu.load64(desktop + MODE_PICKED) + Cpu.load64(desktop + RESOLUTION_PICKED) * 256
+    end_print(saved)
+    picked
+}
+
+/// Whether you've picked something since the last time this was asked.
+fn settings_have_changed() -> bool needs { Cpu, Place } {
+    let desktop = Place.screen().raw()
+    let picked = picked_settings()
+    let saved = begin_print()
+    let changed = Cpu.load64(desktop + SETTINGS_SAVED) != picked
+    Cpu.store64(desktop + SETTINGS_SAVED, picked)
+    end_print(saved)
+    changed
+}
+
+/// Whether we know the settings.
+fn desktop_is_ready() -> bool needs { Cpu, Place } { Cpu.load64(Place.screen().raw() + DESKTOP_READY) == 1 }
+
+fn show_desktop_now() needs { Cpu, Place } {
+    let saved = begin_print()
+    Cpu.store64(Place.screen().raw() + DESKTOP_READY, 1)
+    changed()
+    end_print(saved)
+}
+
 /// Whether the screen has changed since it was last drawn.
 fn screen_has_changed() -> bool needs { Cpu, Place } {
     let desktop = Place.screen().raw()
-    Cpu.load64(desktop + SCREEN_CHANGED) == 1 || Cpu.load64(desktop + MINUTE_SHOWN) != minute_now()
+    desktop_is_ready() &&
+        (Cpu.load64(desktop + SCREEN_CHANGED) == 1 || Cpu.load64(desktop + MINUTE_SHOWN) != minute_now())
 }
 
 /// Minutes of local time since 1970, or 0 if we don't know the time.

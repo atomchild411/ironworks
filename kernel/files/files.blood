@@ -52,7 +52,7 @@ fn end_files() needs { Cpu, Place } {
 
 /// For after a command, in case it crashed during its turn.
 fn clean_up_files() needs { Cpu, Place } {
-    if fact(FILES_TURN) != this_terminal() + 1 { return }
+    if fact(FILES_TURN) != this_owner() + 1 { return }
     set_fact(FILES_FAILED, 1)
     end_files()
 }
