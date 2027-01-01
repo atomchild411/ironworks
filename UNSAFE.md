@@ -74,6 +74,7 @@ as before.
 | `kernel/programs/children.blood` | Records of programs that programs start, which both of their threads use |
 | `kernel/programs/full_screen.blood` | The terminal's record, which every core and the scheduler use |
 | `kernel/programs/connections.blood` | The program's and the network's records. Its own are checked |
+| `kernel/programs/login.blood` | The records of programs, terminals and the network card, and its own lock. Names and passwords from programs go through checked memory |
 | `kernel/programs/people.blood` | The records of programs and terminals, for who they belong to. What's copied between them is checked memory |
 | `kernel/programs/grants.blood` | The program's record, to note what it wanted |
 | `kernel/programs/handles.blood` | The program's record. The handles themselves are checked |

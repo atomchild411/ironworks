@@ -138,8 +138,10 @@ fn place_window(t: u64) needs { Cpu, Place } {
     Cpu.store64(t + T_ZOOMED, 0)
 }
 
-/// Opens a window with a new terminal.
-fn open_window() needs { Cpu, Place } {
+/// Opens a window with a new terminal, unless somebody has to log in first.
+fn open_window() needs { Cpu, Place } { if !has_to_log_in() { open_new_window() } }
+
+fn open_new_window() needs { Cpu, Place } {
     for number: u64 in 1..MOST_TERMINALS {
         let t = terminal_at(number)
         if Cpu.load64(t + T_STATE) != T_FREE { continue }
@@ -159,7 +161,8 @@ fn start_terminal(t: u64) needs { Cpu, Place } {
     Cpu.store64(t + T_FOLDER_LENGTH, 0)
     Cpu.store64(t + T_KEYS_TAKEN, Cpu.load64(t + T_KEYS_ADDED))
     Cpu.store64(t + T_CLOSING, 0)
-    set_person_of(t, bytes_of(SUPERVISOR)) // until there's a login
+    Cpu.store64(t + T_KERNEL_PROMPT, 0)
+    set_person_of(t, []) // look_after_window knows who
     Cpu.store64(t + T_STATE, T_OPENING)
 }
 
@@ -340,11 +343,12 @@ fn drag(x: u64, y: u64) needs { Cpu, Place } {
 fn start_desktop() needs { Cpu, Place } {
     start_pictures()
     start_history()
+    start_login()
     let t = terminal_at(0)
     place_window(t)
     clear_terminal(t)
     fit_text(t)
-    set_person_of(t, bytes_of(SUPERVISOR)) // until there's a login
+    set_person_of(t, bytes_of(SUPERVISOR)) // whoever reaches the serial port
     Cpu.store64(t + T_STATE, T_OPENING)
     changed()
 }

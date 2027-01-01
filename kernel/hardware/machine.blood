@@ -46,6 +46,7 @@ const RANDOM: u64 = 264 // the record in random.blood; 0 until we have random nu
 const CONNECTIONS: u64 = 272 // the list in kernel/programs/connections.blood, once there's a network
 const PICTURES: u64 = 280 // the records in kernel/windows/pictures.blood
 const HISTORY: u64 = 288 // the rows in kernel/windows/history.blood
+const LOGIN: u64 = 296 // the record in kernel/programs/login.blood
 
 const ACPI_CORE: u64 = 11 // an entry about a core
 

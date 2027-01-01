@@ -26,9 +26,17 @@ extern service Command {
 
 @export("blood_shell")
 pub fn blood_shell(_unused: u64) needs { Cpu, Place, Command, DiskCommand, EditorThread, ProgramThread } {
-    end_turn(testing_disks()) // these two are in case an earlier prompt here crashed
+    end_turn(testing_disks()) // these are in case an earlier prompt here crashed
     clean_up_files()
-    if this_terminal() == 1 { print("Welcome to Ironworks! Type help for a list of commands.\n") } // the first window
+    Cpu.store64(terminal_at(this_terminal()) + T_AT_PROMPT, 0)
+    if this_terminal() == 0 { kernel_prompt(false) } else { look_after_window() }
+}
+
+/// Until the window is closed, or you type exit, if there's something to go back to.
+fn kernel_prompt(can_leave: bool) needs { Cpu, Place, Command, DiskCommand, EditorThread, ProgramThread } {
+    let t = terminal_at(this_terminal())
+    Cpu.store64(t + T_AT_PROMPT, 1)
+    if this_terminal() == 1 && !can_leave { print("Welcome to Ironworks! Type help for a list of commands.\n") } // the first window
     let last: Vec<u64> = []
     while !is_closing() {
         // The folder is in front, unless it's the main one.
@@ -43,10 +51,12 @@ pub fn blood_shell(_unused: u64) needs { Cpu, Place, Command, DiskCommand, Edito
         end_print(saved)
         let line = read_line(last)
         if line.len() > 0 {
+            if can_leave && is_word(line, 0, line.len(), "exit") { break }
             run_command(line)
             last = line.clone()
         }
     }
+    Cpu.store64(t + T_AT_PROMPT, 0)
 }
 
 /// Reads a line, showing it as it's typed. The up arrow brings back `last`.
@@ -189,9 +199,7 @@ fn run_command(line: Vec<u64>) needs { Cpu, Place, Command, DiskCommand, EditorT
     } else if is_word(line, start, end, "clear") {
         print("\x1b[2J\x1b[H")
     } else if is_word(line, start, end, "off") {
-        if desktop_is_ready() && settings_have_changed() { save_settings() } // you picked something just now
-        write_held_files() // a program in another window may have saved something
-        exit()
+        switch_off()
     } else {
         run_program_command(RUN_UNKNOWN, line, start) // it may be a program
     }

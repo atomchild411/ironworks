@@ -73,7 +73,7 @@ grow() {
   echo "Ironworks's disk is $size GB now, with the same files. The old one is $kept; delete it when you're happy"
 }
 
-# Puts an access token on the disk, where Ironworks's git looks for it. Never shows it.
+# Puts an access token on the disk for atom, where Ironworks's git looks for it. Never shows it.
 keep_token() {
   local file=${1:-} host=${2:-github.com} token place
   [ -f "$file" ] || { echo "say which file the token is in, such as: parallels.sh token ~/token" >&2; exit 2; }
@@ -84,9 +84,9 @@ keep_token() {
   refuse_if_open
   place=$(mount_image "$(data_image)")
   [ -n "$place" ] || { echo "the Mac can't read that disk; format it in Ironworks first" >&2; exit 1; }
-  if mkdir -p "$place/bin/library" && printf '%s %s\n' "$host" "$token" > "$place/bin/library/token.txt"; then
+  if mkdir -p "$place/home/atom" && printf '%s %s\n' "$host" "$token" > "$place/home/atom/token.txt"; then
     hdiutil detach -quiet "$place"
-    echo "git push in Ironworks uses that token for $host now. You can delete $file"
+    echo "atom's git push in Ironworks uses that token for $host now. You can delete $file"
   else
     hdiutil detach -quiet "$place"; echo "the token couldn't be saved on that disk" >&2; exit 1
   fi

@@ -1,0 +1,29 @@
+/// Checks that another computer answers: ping 1.1.1.1, or a name. Four times, or until Ctrl-C.
+namespace programs
+
+@export("program_ping")
+pub fn ping_program(terminal: u64, _folder: u64, words: u64, words_size: u64) needs { System } {
+    let names = words_from(words, words_size)
+    if names.len() != 1 { print(errors_to(), "Give an address or a name, such as: ping 1.1.1.1\n"); exit(1); return }
+    let memory = memory_with(names[0].clone())
+    let problem = System.call(CALL_LOOK_UP, THE_NETWORK, memory, names[0].len(), 0)
+    let address = System.result()
+    release(memory)
+    if problem != 0 {
+        print_bytes(errors_to(), names[0].clone())
+        print(errors_to(), ": ${if problem == NOT_ALLOWED { "you may not use the network" } else { network_problem_text(problem) }}.\n")
+        exit(1)
+        return
+    }
+    let answers: u64 = 0
+    for i: u64 in 0..4 {
+        let problem = System.call(CALL_PING, THE_NETWORK, address, 0, 0)
+        let took = System.result()
+        if problem != 0 && problem != NO_REPLY { print(errors_to(), if problem == NO_NETWORK { "There's no network, or Ironworks has no address on it yet.\n" } else { "That isn't an address Ironworks can reach.\n" }); exit(1); return }
+        if problem == 0 && took == 0 { print(terminal, "That's this computer.\n"); return }
+        if problem == 0 { answers += 1 }
+        print(terminal, if problem != 0 { "${address_text(address)} didn't answer\n" } else { "${address_text(address)} answered within ${took / 1000000 + 1} ms\n" })
+        if i < 3 { let _ = System.call(CALL_WAIT, 0, 0, 250000000, 0) }
+    }
+    if answers == 0 { exit(1) }
+}

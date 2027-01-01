@@ -14,7 +14,8 @@
 namespace ironworks
 
 const RIGHTS_FILE: str = "/rights.txt"
-const TOKEN_PLACE: str = "/bin/library/token.txt"
+const TOKEN_NAME: str = "token.txt" // in /home/atom for atom, and so on
+const OLD_TOKEN_PLACE: str = "/bin/library/token.txt" // where it was before there were people
 const LONGEST_RIGHTS: u64 = 65536
 
 const GRANT_FOLDER: u64 = 1 // all that's in the folder you're in, to read and change
@@ -25,22 +26,29 @@ const GRANT_TOKEN: u64 = 16 // reading the token that `git push` uses
 const GRANT_FILTER: u64 = 32
 const GRANT_SHELL: u64 = 64 // acting for you: the whole disk, and Ctrl-C only stops what it started
 const GRANT_NAMES_TO_READ: u64 = 128 // the other way round: the files you name are only to read
-const GRANT_WORDS: [str; 8] = ["folder", "folder:read", "network", "window", "token", "filter", "shell", "names:read"]
-const GRANT_FIRST_HAND: u64 = 256 // this is what it was handed when it started, and not something it opened
+const GRANT_LOGIN: u64 = 256 // checking passwords, and saying who is at the screen: see login.blood
+const GRANT_OFF: u64 = 512 // switching the machine off
+const GRANT_WORDS: [str; 10] = ["folder", "folder:read", "network", "window", "token", "filter", "shell", "names:read", "login", "off"]
+const GRANT_FIRST_HAND: u64 = 1 << 16 // this is what it was handed when it started, and not something it opened
 const WANTED_KEPT: u64 = 32 // only for P_WANTED: it wanted to change what no program may
 
-const GRANTED: [str; 16] = [
+const GRANTED: [str; 21] = [
     "/bin/blood folder",
     "/bin/browse network",
     "/bin/browser network window",
     "/bin/builder folder",
     "/bin/cat names:read",
+    "/bin/cube window",
     "/bin/get network",
     "/bin/git folder network token",
     "/bin/grep names:read",
     "/bin/head names:read",
+    "/bin/login login",
     "/bin/ls folder:read names:read",
-    "/bin/sh network window token shell",
+    "/bin/network network",
+    "/bin/off off",
+    "/bin/ping network",
+    "/bin/sh network window token shell off",
     "/bin/sort names:read",
     "/bin/tail names:read",
     "/bin/time folder network window",
@@ -148,7 +156,7 @@ fn add_person_line(mut lines: Vec<RightsLine>, words: Vec<Vec<u8>>, is_ours: boo
     lines.push(RightsLine { path: place_called(words[0]), grants: filter, is_ours: is_ours, text: text })
 }
 
-const GRANTS_THERE_ARE: str = ". These are fine: folder, folder:read, network, window, token, filter, shell, names:read.\n"
+const GRANTS_THERE_ARE: str = ". These are fine: folder, folder:read, network, window, token, filter, shell, names:read, login, off.\n"
 
 fn grant_called(word: Vec<u8>) -> u64 {
     for i: u64 in 0..GRANT_WORDS.len() { if is_same_name(word, bytes_of(GRANT_WORDS[i])) { return 1 << i } }
@@ -244,15 +252,44 @@ fn kept_from(program: u64, folder: Memory, path: Vec<u8>, changes: bool) -> u64 
     // A file has two names on FAT32, and the other one has a ~ in it. These places could be meant by that.
     let real = path.clone()
     for b in path { if b == 126 { let looked = look_at_file(path); if looked.problem.len() == 0 { real = looked.path.clone() }; break } }
-    if (get64(folder, THING_GRANTS) & GRANT_TOKEN == 0 || !person_has(program, GRANT_TOKEN)) && is_same_name(real, bytes_of(TOKEN_PLACE)) { return GRANT_TOKEN }
+    if (get64(folder, THING_GRANTS) & GRANT_TOKEN == 0 || !person_has(program, GRANT_TOKEN)) && is_token_place(real) { return GRANT_TOKEN }
+    if is_same_name(real, bytes_of(USERS_FILE)) { return WANTED_KEPT } // passwords are only for the kernel
     if changes && (is_at_or_below(real, bytes_of("/bin")) || is_same_name(real, bytes_of(RIGHTS_FILE))) { return WANTED_KEPT }
     0
+}
+
+fn is_token_place(path: Vec<u8>) -> bool {
+    if is_same_name(path, bytes_of(OLD_TOKEN_PLACE)) { return true }
+    let folder = person_folder([])
+    if !is_at_or_below(path, folder) || path.len() < folder.len() + 2 { return false }
+    let name: Vec<u8> = [] // what comes after the person's own folder
+    let slashes: u64 = 0
+    for i: u64 in folder.len()..path.len() { if slashes >= 2 { name.push(path[i]) }; if path[i] == 47 { slashes += 1 } }
+    is_same_name(name, bytes_of(TOKEN_NAME))
+}
+
+/// Where a person's own things are, or for nobody the folder that all of those are in.
+fn person_folder(name: Vec<u8>) -> Vec<u8> {
+    let path = bytes_of("/home")
+    if name.len() > 0 { path.push(47) }
+    for b in name { path.push(b) }
+    path
+}
+
+/// /home, or a person's folder in it. No program may move or delete those, because where the token is goes by the path.
+fn is_home(path: Vec<u8>) -> bool {
+    let home = person_folder([])
+    if !is_at_or_below(path, home) { return false }
+    let slashes: u64 = 0
+    for b in path { if b == 47 { slashes += 1 } }
+    slashes <= 2
 }
 
 /// Only what's granted, by the folder it's in or by its name.
 fn allows_path(folder: Memory, path: Vec<u8>, changes: bool) -> bool needs { Cpu } {
     let grants = get64(folder, THING_GRANTS)
     if grants & GRANT_SHELL != 0 { return true }
+    if grants & GRANT_TOKEN != 0 && !changes && is_token_place(path) { return true } // it's this person's, or may_use_path says no
     if (grants & GRANT_FOLDER != 0 || grants & GRANT_READ_FOLDER != 0 && !changes) && is_at_or_below(path, start_of(folder)) { return true }
     if changes && grants & GRANT_NAMES_TO_READ != 0 { return false }
     let name: Vec<u8> = []
@@ -314,7 +351,7 @@ fn show_wanted(program: u64) needs { Cpu, Place } {
     for i: u64 in 0..5 { if Cpu.load64(program + P_WANTED + i * 8) == 1 { wanted = wanted | 1 << i } }
     missing = wanted & ~grants
     let saved = begin_print()
-    if Cpu.load64(program + P_WANTED + 5 * 8) == 1 { put_text("It wanted to change something in /bin, or /rights.txt. Programs can't.\n") }
+    if Cpu.load64(program + P_WANTED + 5 * 8) == 1 { put_text("It wanted what no program may have: the passwords, or a change in /bin or /rights.txt.\n") }
     if Cpu.load64(program + P_NOT_FOR_PERSON) == 1 && name_of_person(program).len() > 0 {
         put_text("It wanted something that ")
         for b in name_of_person(program) { put_byte(b.to_u64()) }

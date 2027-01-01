@@ -1,5 +1,5 @@
 #!/bin/bash
-# Makes the programs for Ironworks that use secure connections, in build/secure: get.elf, git.elf, and library/certificates.pem.
+# Makes the programs for Ironworks that use secure connections or passwords, in build/secure: get.elf, git.elf, login.elf, and library/certificates.pem.
 # AWS-LC, which does the cryptography, comes ready-made from the makers of Blood. It's in C, so this needs clang. Set CLANG to
 # where it is, and AWSLC to the folder with AWS-LC's `include` and `lib`.
 set -euo pipefail
@@ -30,7 +30,7 @@ for package in git diff walk; do rsync -a --delete --exclude '*_tests.blood' "$S
 rsync -a --delete tools/git/ "$OUT/gittool/"
 rsync -a --delete programs/runtime "$OUT/programs/"
 cp programs/system.blood tools/on-ironworks/{files,sockets,keep_files,arguments}.blood $HERE/links.blood "$OUT/programs/"
-echo 'Package { name: "programs", caps: [.Env, .Fs, .Random, .Scheduler, .Clock], deps: [Dep { name: "gittool", caps: [.Env, .Fs], allow_ffi: true }, Dep { name: "tls", caps: [.Fs] }, Dep { name: "tls.awslc", allow_ffi: true, caps: [.Fs, .Random] }], ffi: Ffi { symbols: ["system_*", "program_*", "blood_*", "memcpy", "memset"] } }' > "$OUT/programs/package.blood"
+echo 'Package { name: "programs", caps: [.Env, .Fs, .Random, .Scheduler, .Clock], deps: [Dep { name: "gittool", caps: [.Env, .Fs], allow_ffi: true }, Dep { name: "tls", caps: [.Fs] }, Dep { name: "tls.awslc", allow_ffi: true, caps: [.Fs, .Random] }], ffi: Ffi { symbols: ["anomaly_awslc_EVP_PBE_scrypt", "system_*", "program_*", "blood_*", "memcpy", "memset"] } }' > "$OUT/programs/package.blood"
 echo 'Workspace { members: ["std", "pkg/**", "gittool", "programs"] }' > "$OUT/workspace.blood"
 
 # Mozilla's list of the companies that say who a computer belongs to, as curl's makers publish it. Or set CERTIFICATES to a file.
@@ -38,7 +38,7 @@ CERTIFICATES=${CERTIFICATES:-/opt/homebrew/etc/ca-certificates/cert.pem}
 [ -f "$CERTIFICATES" ] || { echo "set CERTIFICATES to a file with trusted certificates, such as cacert.pem from https://curl.se/docs/caextract.html" >&2; exit 1; }
 cp "$CERTIFICATES" "$OUT/library/certificates.pem"
 
-for name in ${*:-get git}; do
+for name in ${*:-get git login}; do
     cp $HERE/"$name".blood "$OUT/programs/main.blood"
     (cd "$OUT" && "$BLOOD" build programs.main --emit staticlib --target aarch64-unknown-linux-musl -o "$OUT/$name.a")
     "$BUILDER" program "$UNIX/unix.ld" "$OUT/$name.elf" "$UNIX/start.o" "$UNIX/memory.o" "$UNIX/unix.o" "$OUT/c_functions.o" "$OUT/tls_shim.o" \

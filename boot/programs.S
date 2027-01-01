@@ -39,4 +39,9 @@ program sort
 program sleep
 program date
 program vi
+program off
+program memory
+program network
+program ping
+program cube
     .skip   48                      // no more

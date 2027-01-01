@@ -1,0 +1,321 @@
+/// Logging in: who is at the screen, and the passwords.
+///
+/// The program /bin/login asks for passwords and checks them, so that the cryptography stays out of the kernel. It's the only one
+/// that's granted `login`, which is what the calls in here need. It gets what's known about a password from the kernel, and not
+/// from a folder, because whoever starts a program picks its folders and could show it another file.
+///
+/// That's kept in /users.txt: a name on each line, and after it whatever login made of the password. No program can reach
+/// that file. If it's there, or login is, Ironworks starts by asking who you are. Without either, every window has the
+/// kernel's prompt, as before there were people. If you can't log in, the kernel's prompt on the serial port helps.
+///
+/// One person is at the screen at a time. The console's lock protects who that is, and a turn protects the file and the
+/// count of wrong tries.
+namespace ironworks
+
+const USERS_FILE: str = "/users.txt"
+const LOGIN_PROGRAM: str = "/bin/login"
+const SHELL_PROGRAM: str = "/bin/sh"
+const LONGEST_USERS: u64 = 65536
+const LONGEST_SECRET: u64 = 512 // what's after a name in the file
+
+// The record that LOGIN in the machine's list leads to.
+const LOGIN_STATE: u64 = 0
+const LOGIN_NAME_SIZE: u64 = 8 // who is at the screen. 0 if nobody
+const LOGIN_NAME: u64 = 16
+const LOGIN_TURN: u64 = 48
+const LOGIN_TRIES: u64 = 56 // how often someone asked about a password since one was last right
+const LOGIN_RECORD_SIZE: u64 = 64
+
+// For LOGIN_STATE. Until we know, no window opens.
+const LOGIN_UNKNOWN: u64 = 0
+const LOGIN_OFF: u64 = 1
+const LOGIN_ON: u64 = 2
+
+const FREE_TRIES: u64 = 3 // after that, each one waits twice as long
+const LONGEST_DELAY: u64 = 30 // seconds
+
+// For CALL_LOG_IN.
+const LOG_IN_AT_SCREEN: u64 = 1
+const OPEN_KERNEL_PROMPT: u64 = 2
+
+const FROM_KERNEL_PROMPT: u64 = 1 << 32 // added to what CALL_WHO gives back
+const NOBODY_IS_HERE: u64 = 1 << 33
+
+fn start_login() needs { Cpu, Place } { set_machine(LOGIN, shared_memory(LOGIN_RECORD_SIZE).start) }
+fn login_record() -> Memory needs { Cpu, Place } { Memory { start: machine(LOGIN), size: if machine(LOGIN) == 0 { 0 } else { LOGIN_RECORD_SIZE } } }
+
+/// Decides whether people have to log in. If we can't tell, they have to.
+fn decide_login() needs { Cpu, Place } {
+    let users = look_at_file(bytes_of(USERS_FILE)).problem
+    let program = look_at_file(bytes_of(LOGIN_PROGRAM)).problem
+    let is_missing = is_not_there(users) && is_not_there(program)
+    set64(login_record(), LOGIN_STATE, if is_missing { LOGIN_OFF } else { LOGIN_ON })
+}
+fn is_not_there(problem: str) -> bool { problem == FILE_NOT_FOUND || problem == FOLDER_NOT_FOUND || problem == NO_DISK_YET }
+
+fn login_state() -> u64 needs { Cpu, Place } { get64(login_record(), LOGIN_STATE) }
+
+/// Who is at the screen, or nothing.
+fn person_at_screen() -> Vec<u8> needs { Cpu, Place } {
+    let saved = begin_print()
+    let record = login_record()
+    let name = list_from(part_of(record, LOGIN_NAME, smaller(get64(record, LOGIN_NAME_SIZE), LONGEST_PERSON)))
+    end_print(saved)
+    name
+}
+/// The caller holds the console.
+fn has_to_log_in() -> bool needs { Cpu, Place } { login_state() != LOGIN_OFF && get64(login_record(), LOGIN_NAME_SIZE) == 0 }
+
+
+// ---- What a window does ----
+
+/// The first thread asks this all the time: once nobody is at the screen and the old windows are gone, this opens one to log in.
+fn offer_login() needs { Cpu, Place } {
+    if machine(SCREEN) == 0 || !desktop_is_ready() { return }
+    let saved = begin_print()
+    let is_needed = login_state() == LOGIN_ON && has_to_log_in()
+    for number: u64 in 1..MOST_TERMINALS { if Cpu.load64(terminal_at(number) + T_STATE) != T_FREE { is_needed = false } }
+    if is_needed { open_new_window() }
+    end_print(saved)
+}
+
+/// What runs in each window: logging in if that's needed, and then that person's shell. When the shell ends, the window closes.
+fn look_after_window() needs { Cpu, Place, Command, DiskCommand, EditorThread, ProgramThread } {
+    let t = terminal_at(this_terminal())
+    if login_state() == LOGIN_OFF { set_person_of(t, bytes_of(SUPERVISOR)); kernel_prompt(false); return }
+    while !is_closing() {
+        let name = person_at_screen()
+        if name.len() == 0 {
+            set_person_of(t, []) // login needs no rights but its own
+            if serial_is_on() { print("The serial port has the kernel's prompt, and asks for no password.\nTo close it, type serial off at the kernel's prompt.\n\n") }
+            run_program_command(RUN_PROGRAM, line_of_text(LOGIN_PROGRAM), 0)
+            if person_at_screen().len() > 0 {
+                let saved = begin_print()
+                clear_terminal(t)
+                changed()
+                end_print(saved)
+            } else if !is_closing() {
+                print("\nIf you can't log in, the kernel's prompt on the serial port can help.\nPress Enter to try again.\n")
+                let _ = read_line([])
+            }
+            continue
+        }
+        set_person_of(t, name)
+        if Cpu.load64(t + T_KERNEL_PROMPT) == 1 {
+            Cpu.store64(t + T_KERNEL_PROMPT, 0)
+            set_person_of(t, bytes_of(SUPERVISOR))
+            print("This is the kernel's prompt. It can do everything. Type exit to go back.\n")
+            kernel_prompt(true)
+            continue
+        }
+        let problem = go_home(person_called(name), name)
+        if problem.len() > 0 { print(problem) }
+        if look_at_file(bytes_of(SHELL_PROGRAM)).problem.len() > 0 {
+            print("There's no shell on the disk. At the kernel's prompt on the serial port, install puts it back.\nPress Enter to close this window.\n")
+            let _ = read_line([])
+            break
+        }
+        run_program_command(RUN_PROGRAM, line_of_text(SHELL_PROGRAM), 0)
+        if Cpu.load64(t + T_KERNEL_PROMPT) == 0 { break }
+    }
+    let saved = begin_print()
+    if !is_closing() { close_window(this_terminal()) }
+    end_print(saved)
+}
+
+fn line_of_text(text: str) -> Vec<u64> {
+    let line: Vec<u64> = []
+    for i: u64 in 0..text.len() { line.push(text.byte(i).to_u64()) }
+    line
+}
+
+
+// ---- The calls ----
+
+fn may_log_in(program: u64) -> bool needs { Cpu } { Cpu.load64(program + P_GRANTS) & GRANT_LOGIN != 0 }
+
+/// Who the program is for. Any program may ask. The result is the name's size, and the two facts above.
+fn who_for_program(program: u64, address: u64, room: u64) -> Answer needs { Cpu, Place } {
+    let name = name_of_person(program)
+    if name.len() > room { return refuse(ANSWER_TOO_BIG) }
+    if name.len() > 0 && !copy_list_to_program(program, address, name) { return refuse(ANSWER_BAD_MEMORY) }
+    let number = this_terminal()
+    let is_first = Cpu.load64(program + P_STARTED_BY) == 0
+    let at_prompt = is_first && Cpu.load64(terminal_at(number) + T_AT_PROMPT) == 1
+    let nobody = is_first && number != 0 && !at_prompt && person_at_screen().len() == 0
+    fine(name.len() | (if at_prompt { FROM_KERNEL_PROMPT } else { 0 }) | (if nobody { NOBODY_IS_HERE } else { 0 }))
+}
+
+/// A name from a program, if it's one that a person can have. Otherwise nothing.
+fn name_from_program(program: u64, address: u64, size: u64) -> Vec<u8> needs { Cpu, Place } {
+    if size == 0 || size > LONGEST_PERSON { return [] }
+    let memory = take_memory(size)
+    if memory.size == 0 { return [] }
+    let name: Vec<u8> = if copy_from_program(program, address, memory) { list_from(memory) } else { [] }
+    return_memory(memory)
+    for b in name { if b <= 32 || b > 126 || b == 47 || b == 35 { return [] } }
+    name
+}
+
+/// What the file says about somebody's password. Each time makes the next one wait longer, until one is right. It waits here,
+/// with the turn, so starting login again or twice at the same time doesn't help.
+fn password_for_program(program: u64, address: u64, size: u64, to: u64) -> Answer needs { Cpu, Place } {
+    if !may_log_in(program) { return refuse(ANSWER_NOT_ALLOWED) }
+    let name = name_from_program(program, address, size)
+    if name.len() == 0 { return refuse(ANSWER_BAD_NAME) }
+    let record = login_record()
+    if record.size == 0 { return refuse(ANSWER_FAILED) }
+    take_turn(record.start + LOGIN_TURN)
+    let tries = get64(record, LOGIN_TRIES)
+    set64(record, LOGIN_TRIES, tries + 1)
+    if tries >= FREE_TRIES {
+        let seconds = smaller(1 << smaller(tries - FREE_TRIES, 10), LONGEST_DELAY)
+        let start = Cpu.clock()
+        while ms_since(start) < seconds * 1000 && !is_program_ending(Cpu.this_thread()) && !is_closing() { sleep_ms(20) }
+    }
+    let answer = refuse(ANSWER_NOT_FOUND)
+    let file = read_users()
+    if file.problem.len() > 0 { answer = refuse(ANSWER_FAILED) }
+    for text in lines_of(file.data) {
+        if !is_same_name(name_on_line(text), name) { continue }
+        let secret: Vec<u8> = []
+        for i: u64 in name.len() + 1..text.len() { secret.push(text[i]) }
+        answer = if secret.len() > LONGEST_SECRET { refuse(ANSWER_FAILED) } else if copy_list_to_program(program, to, secret) { fine(secret.len()) } else { refuse(ANSWER_BAD_MEMORY) }
+        break
+    }
+    end_turn(record.start + LOGIN_TURN)
+    answer
+}
+
+/// Keeps what login made of a new password.
+fn set_password_for_program(program: u64, address: u64, size: u64, secret_size: u64) -> Answer needs { Cpu, Place } {
+    if !may_log_in(program) { return refuse(ANSWER_NOT_ALLOWED) }
+    let name = name_from_program(program, address, size)
+    if name.len() == 0 || !person_called(name).is_there { return refuse(ANSWER_BAD_NAME) }
+    if secret_size == 0 || secret_size > LONGEST_SECRET { return refuse(ANSWER_TOO_BIG) }
+    let memory = take_memory(secret_size)
+    if memory.size == 0 { return refuse(ANSWER_FAILED) }
+    let secret: Vec<u8> = if copy_from_program(program, address + size, memory) { list_from(memory) } else { [] }
+    return_memory(memory)
+    if secret.len() == 0 { return refuse(ANSWER_BAD_MEMORY) }
+    for b in secret { if b < 32 || b > 126 { return refuse(ANSWER_BAD_NAME) } }
+
+    let record = login_record()
+    if record.size == 0 { return refuse(ANSWER_FAILED) }
+    take_turn(record.start + LOGIN_TURN)
+    let file = read_users()
+    let problem = file.problem
+    if problem.len() == 0 {
+        let data: Vec<u8> = []
+        for text in lines_of(file.data) { if !is_same_name(name_on_line(text), name) { for b in text { data.push(b) }; data.push(10) } }
+        for b in name { data.push(b) }
+        data.push(32)
+        for b in secret { data.push(b) }
+        data.push(10)
+        problem = save_file(bytes_of(USERS_FILE), data)
+        if problem.len() == 0 { write_held_files(); set64(record, LOGIN_TRIES, 0) }
+    }
+    end_turn(record.start + LOGIN_TURN)
+    fine_unless(problem)
+}
+
+/// Login says that this person gave the right password.
+fn log_in_for_program(program: u64, address: u64, size: u64, what: u64) -> Answer needs { Cpu, Place } {
+    if !may_log_in(program) { return refuse(ANSWER_NOT_ALLOWED) }
+    let name = name_from_program(program, address, size)
+    let number = this_terminal()
+    if name.len() == 0 { return refuse(ANSWER_BAD_NAME) }
+    let person = person_called(name)
+    if !person.is_there { return refuse(ANSWER_BAD_NAME) }
+    let record = login_record()
+    if number == 0 || record.size == 0 { return refuse(ANSWER_NOT_ALLOWED) }
+    if what == OPEN_KERNEL_PROMPT {
+        // Only from the window's own shell. In one that another started, the prompt would open much later, maybe for somebody else.
+        let shell = Cpu.load64(program + P_STARTED_BY)
+        if person.grants & MAY_ALL == 0 || login_state() != LOGIN_ON || shell == 0 || Cpu.load64(shell + P_STARTED_BY) != 0 { return refuse(ANSWER_NOT_ALLOWED) }
+        Cpu.store64(terminal_at(number) + T_KERNEL_PROMPT, 1) // once its shell has ended
+    } else {
+        if what != LOG_IN_AT_SCREEN || Cpu.load64(program + P_STARTED_BY) != 0 { return refuse(ANSWER_NOT_ALLOWED) }
+        let saved = begin_print()
+        let is_free = login_state() == LOGIN_ON && has_to_log_in()
+        if is_free {
+            for i: u64 in 0..name.len() { set8(record, LOGIN_NAME + i, name[i].to_u64()) }
+            set64(record, LOGIN_NAME_SIZE, name.len())
+        }
+        end_print(saved)
+        if !is_free { return refuse(ANSWER_NOT_ALLOWED) }
+    }
+    take_turn(record.start + LOGIN_TURN)
+    set64(record, LOGIN_TRIES, 0)
+    end_turn(record.start + LOGIN_TURN)
+    fine(0)
+}
+
+/// Closes all windows and asks who is there. Only for a shell, in a window.
+fn log_out_for_program(program: u64) -> Answer needs { Cpu, Place } {
+    if Cpu.load64(program + P_GRANTS) & GRANT_SHELL == 0 || this_terminal() == 0 || login_state() != LOGIN_ON { return refuse(ANSWER_NOT_ALLOWED) }
+    let saved = begin_print()
+    set64(login_record(), LOGIN_NAME_SIZE, 0)
+    for number: u64 in 1..MOST_TERMINALS { if Cpu.load64(terminal_at(number) + T_STATE) != T_FREE && Cpu.load64(terminal_at(number) + T_CLOSING) == 0 { close_window(number) } }
+    end_print(saved)
+    fine(0)
+}
+
+/// It's fine if there's no such file yet.
+fn read_users() -> Contents needs { Cpu, Place } {
+    let looked = look_at_file(bytes_of(USERS_FILE))
+    if looked.problem == FILE_NOT_FOUND { return Contents { problem: "", data: [] } }
+    if looked.problem.len() > 0 { return Contents { problem: looked.problem, data: [] } }
+    if looked.is_folder || looked.size > LONGEST_USERS { return Contents { problem: "It's too big, or a folder.\n", data: [] } }
+    read_file(bytes_of(USERS_FILE))
+}
+
+fn name_on_line(text: Vec<u8>) -> Vec<u8> {
+    let name: Vec<u8> = []
+    for b in text { if b == 32 { break }; name.push(b) }
+    name
+}
+
+
+// ---- The rest of what the kernel's prompt had to itself ----
+
+/// At the login screen anyone may. After that, a program needs the grant `off`, and so does its person.
+fn switch_off_for_program(program: u64, may: bool) -> Answer needs { Cpu, Place } {
+    let is_login = may_log_in(program) && this_terminal() != 0 && person_at_screen().len() == 0
+    if !may && !is_login { return refuse(ANSWER_NOT_ALLOWED) }
+    switch_off()
+    fine(0)
+}
+
+/// Writes what isn't on the disk yet, and switches the machine off.
+fn switch_off() needs { Cpu, Place } {
+    if desktop_is_ready() && settings_have_changed() { save_settings() } // you picked something just now
+    write_held_files() // a program in another window may have saved something
+    exit()
+}
+
+/// The card's address, ours, the mask, the router, the name server, the DHCP server, how many seconds the address is ours for, the
+/// time server, and how many frames were received and sent: 8 bytes each.
+fn network_for_program(program: u64, address: u64) -> Answer needs { Cpu, Place } {
+    let card = machine(NETWORK)
+    if card == 0 { return refuse(ANSWER_NO_NETWORK) }
+    let end = Cpu.load64(card + NET_LEASE_END)
+    let now = Cpu.clock()
+    let data: Vec<u8> = []
+    for n in [
+        Cpu.load64(card + NET_CARD_ADDRESS), Cpu.load64(card + NET_ADDRESS), Cpu.load64(card + NET_MASK), Cpu.load64(card + NET_ROUTER), Cpu.load64(card + NET_NAME_SERVER),
+        Cpu.load64(card + NET_DHCP_SERVER), if end > now { (end - now) / Cpu.clock_speed() } else { 0 }, Cpu.load64(card + NET_TIME_SERVER), Cpu.load64(card + NET_RECEIVED), Cpu.load64(card + NET_SENT),
+    ] { for i: u64 in 0..8 { data.push((n >> (i * 8) & 0xff).to_u8()) } }
+    if copy_list_to_program(program, address, data) { fine(0) } else { refuse(ANSWER_BAD_MEMORY) }
+}
+
+/// The result is how many nanoseconds the answer took, or 0 if that's our own address.
+fn ping_for_program(to: u64) -> Answer needs { Cpu, Place } {
+    let card = machine(NETWORK)
+    if card == 0 || Cpu.load64(card + NET_ADDRESS) == 0 { return refuse(ANSWER_NO_NETWORK) }
+    if to == Cpu.load64(card + NET_ADDRESS) { return fine(0) }
+    if !is_usable(to) { return refuse(ANSWER_BAD_NAME) }
+    let to_card = find_card(card, to)
+    let took = if to_card == 0 { 0 } else { ping(card, to_card, to) }
+    if took == 0 { refuse(ANSWER_NO_REPLY) } else { fine(took * 1000 / (Cpu.clock_speed() / 1000000) + 1) }
+}

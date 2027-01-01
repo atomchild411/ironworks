@@ -62,6 +62,8 @@ const T_CLOSE_BY: u64 = T_TAKER + 16 // when it has to have ended, once the wind
 // Who it belongs to: see people.blood.
 const T_PERSON_SIZE: u64 = T_TAKER + 24
 const T_PERSON: u64 = T_TAKER + 32 // up to LONGEST_PERSON bytes
+const T_KERNEL_PROMPT: u64 = T_PERSON + 32 // 1 if the supervisor asked for the kernel's prompt here: see login.blood
+const T_AT_PROMPT: u64 = T_KERNEL_PROMPT + 8 // 1 while that prompt runs here
 const TERMINAL_SIZE: u64 = 45056
 
 // States.
@@ -89,6 +91,7 @@ fn is_closing() -> bool needs { Cpu, Place } { Cpu.load64(terminal_at(this_termi
 /// Keeps a command prompt running in every terminal. The first thread does this from now on.
 fn look_after_terminals() needs { Cpu, Place, Shell } {
     while true {
+        offer_login()
         for number: u64 in 0..MOST_TERMINALS {
             if number == 0 && !desktop_is_ready() { continue } // the settings may say that the serial port is off
             let t = terminal_at(number)

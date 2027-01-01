@@ -25,7 +25,7 @@ struct Typed { words: Vec<Vec<u8>>, from: Vec<u8>, file: Vec<u8>, adds: bool, on
 @export("program_sh")
 pub fn sh(terminal: u64, folder: u64, _words: u64, _words_size: u64) needs { System } {
     if System.call(CALL_KEEP_GOING, 0, 0, 0, 0) != 0 { print(terminal, "A shell needs to be granted `shell`.\n"); return }
-    print(terminal, "The Ironworks shell. Type help, or exit to go back.\n")
+    print(terminal, "The Ironworks shell. Type help for the commands, or exit to leave.\n")
     let here = folder // names start from there
     let remembered: Vec<Vec<u8>> = []
     while true {
@@ -57,6 +57,23 @@ pub fn sh(terminal: u64, folder: u64, _words: u64, _words_size: u64) needs { Sys
             if together.len() == 1 {
                 let first = together[0].words[0].clone()
                 if is_text(first, "exit") { return }
+                if is_text(first, "logout") {
+                    if System.call(CALL_LOG_OUT, 0, 0, 0, 0) == 0 { return }
+                    print(terminal, "You can only log out in a window, after logging in. To leave this shell, type exit.\n")
+                    good = false
+                    continue
+                }
+                if is_text(first, "kernel") || is_text(first, "password") { // what login does when it's started like this
+                    let stopped_it = false
+                    let command = together[0].clone()
+                    let words: Vec<Vec<u8>> = []
+                    words.push(own_word("login"))
+                    for word in command.words { words.push(word.clone()) }
+                    command.words = words
+                    good = run_together(terminal, here, [command], mut stopped_it)
+                    if good && is_text(first, "kernel") { return } // this window has the kernel's prompt next
+                    continue
+                }
                 if is_text(first, "cd") { good = change_to(terminal, folder, mut here, together[0].clone()); continue }
             }
             let stopped = false
@@ -65,6 +82,8 @@ pub fn sh(terminal: u64, folder: u64, _words: u64, _words_size: u64) needs { Sys
         }
     }
 }
+
+fn own_word(text: str) -> Vec<u8> { let word: Vec<u8> = []; append_text(mut word, text); word }
 
 fn is_text(word: Vec<u8>, text: str) -> bool {
     if word.len() != text.len() { return false }
@@ -84,9 +103,10 @@ fn where_is(here: u64) -> Vec<u8> needs { System } {
 
 fn change_to(terminal: u64, first: u64, mut here: u64, command: Typed) -> bool needs { System } {
     if command.words.len() > 2 { print(terminal, "One folder, please. A name with spaces goes in quotes.\n"); return false }
-    let name: Vec<u8> = if command.words.len() == 2 { command.words[1].clone() } else { [47] }
+    let name: Vec<u8> = if command.words.len() == 2 { command.words[1].clone() } else { own_folder() }
     let problem = call_with_name(CALL_GO, here, name)
     let now = System.result()
+    if problem == NOT_FOUND && command.words.len() == 1 { name = [47]; problem = call_with_name(CALL_GO, here, name); now = System.result() } // they have none
     if problem != 0 {
         print_bytes(terminal, name)
         print(terminal, if problem == WRONG_KIND { ": that isn't a folder.\n" } else { ": ${problem_text(problem)}\n" })
@@ -172,7 +192,7 @@ fn commands_in(line: Vec<u8>, mut problem: str) -> Vec<Typed> {
 
         // A word ends here.
         if has_word {
-            if wants_file == 62 { now.file = without_wildcards(word) } else if wants_file == 60 { now.from = without_wildcards(word) } else { now.words.push(word) }
+            if wants_file == 62 { now.file = without_wildcards(word) } else if wants_file == 60 { now.from = without_wildcards(word) } else { now.words.push(word.clone()) }
             wants_file = 0
             word = []
             has_word = false
@@ -376,7 +396,7 @@ fn show_shell_help(output: u64) needs { System } {
     put_words_in(mut text, "Text:       vi  echo  head  tail  grep  sort  wc\n")
     put_words_in(mut text, "Internet:   get  browse  browser  git\n")
     put_words_in(mut text, "Other:      blood  time  date  sleep\n")
-    put_words_in(mut text, "The shell:  cd  pwd  help  exit\n")
+    put_words_in(mut text, "The shell:  cd  pwd  help  exit  logout  password  kernel\n")
     put_words_in(mut text, "Programs:   their name, or ./name for one in this folder\n\n")
     put_words_in(mut text, "ls > list.txt puts it in a file, and >> adds to one. *.txt is every name that ends in .txt\n")
     put_words_in(mut text, "a | b gives what a prints to b, such as: ls | grep blood\n")

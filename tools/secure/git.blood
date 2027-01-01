@@ -33,6 +33,16 @@ layer OverLinks: gittool.Web needs { System, tls.Tls } {
         print(THE_TERMINAL, "\n")
         text_of(typed)
     }
+    /// What's in /home/atom/token.txt for atom, or nothing. This goes past the names that git knows, which are all in the folder you're in.
+    fn kept_tokens() -> str {
+        let path = own_folder()
+        append_text(mut path, "/token.txt")
+        let file = open_in(THE_FOLDER, path, MAY_READ)
+        if file.problem != 0 { return "" }
+        let text = read_bytes(file.result, 0, 4096)
+        let _ = close_handle(file.result)
+        text_of(text.data)
+    }
     fn show(text: str) { print(THE_TERMINAL, text) }
     fn seconds() -> u64 { ask_machine(ASK_TIME) / 1000000 }
 }

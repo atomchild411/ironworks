@@ -28,6 +28,8 @@ struct Listing { problem: str, entries: Vec<Entry>, free: u64, disk: u64 }
 /// the way, and `full` their names.
 struct Path { problem: str, folder: u64, name: Vec<u8>, through: Vec<u64>, full: Vec<u8> }
 
+const NO_DISK_YET: str = "There's no disk with files yet. Type disks for a list, then format and a disk's number.\n"
+
 /// Takes a turn and makes sure there's a disk with files. If not, says so, and the turn is over.
 fn begin_files() -> str needs { Cpu, Place } {
     take_turn(Place.files().raw() + FILES_TURN)
@@ -42,7 +44,7 @@ fn begin_files() -> str needs { Cpu, Place } {
     let is_full = fact(FILES_NO_MEMORY) == 1
     end_files()
     if is_full { return "There isn't enough memory to use the disk with your files.\n" }
-    "There's no disk with files yet. Type disks for a list, then format and a disk's number.\n"
+    NO_DISK_YET
 }
 
 /// For after changing something: writes what's held if it's time to, and then ends the turn. Returns what went wrong.

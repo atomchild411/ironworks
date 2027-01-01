@@ -75,12 +75,21 @@ const CALL_WHERE: u64 = 35
 const CALL_MAKE_PIPE: u64 = 36
 const CALL_NEXT_KEY: u64 = 37 // takes the whole terminal: see kernel/programs/full_screen.blood
 const CALL_TERMINAL_SIZE: u64 = 38
+const CALL_WHO: u64 = 39
+const CALL_GET_PASSWORD: u64 = 40
+const CALL_SET_PASSWORD: u64 = 41
+const CALL_LOG_IN: u64 = 42
+const CALL_LOG_OUT: u64 = 43
+const CALL_SWITCH_OFF: u64 = 44
+const CALL_NETWORK_FACTS: u64 = 45
+const CALL_PING: u64 = 46
 const ASK_CLOCK: u64 = 0
 const ASK_TIME: u64 = 1
 const ASK_CORES: u64 = 2
 const ASK_MEMORY: u64 = 3
 const ASK_OWN_MEMORY: u64 = 4
 const ASK_ZONE: u64 = 5
+const ASK_FREE_MEMORY: u64 = 6
 const ANSWER_CHANGED: u64 = 11
 const ANSWER_TIME_UP: u64 = 12
 const LONGEST_COPY: u64 = 65536 // for one read or write
@@ -220,6 +229,33 @@ fn print_problem(terminal: u64, name: Vec<u8>, problem: u64) needs { System } {
     print_bytes(terminal, name)
     print(terminal, if problem == NOT_FOUND { ": there's nothing with that name.\n" } else if problem == BAD_NAME { ": that isn't a name this program can use.\n" } else if problem == WRONG_KIND { ": that's a folder.\n" } else if problem == NOT_ALLOWED { ": this program isn't allowed to do that.\n" } else if problem == TOO_BIG { ": there isn't enough memory for a file that big.\n" } else if problem == NOT_A_PROGRAM { ": that isn't a program for Ironworks.\n" } else if problem == TOO_MANY { ": there are too many programs or threads already.\n" } else { ": that didn't work.\n" })
 }
+
+// ---- People ----
+
+const MAY_SET_PASSWORDS: u64 = 1 << 32 // it was typed at the kernel's prompt
+const NOBODY_IS_HERE: u64 = 1 << 33 // at the screen
+
+struct Who { name: Vec<u8>, facts: u64 }
+
+/// Who this program is for.
+fn who_am_i() -> Who needs { System } {
+    let memory = allocate(64, HEADER, false)
+    let problem = System.call(CALL_WHO, memory, 64, 0, 0)
+    let result = if problem == 0 { System.result() } else { 0 }
+    let name = bytes_at(memory, result & 0xff)
+    release(memory)
+    Who { name: name, facts: result }
+}
+
+/// The folder with that person's own things. Add a name, such as /token.txt.
+fn own_folder() -> Vec<u8> needs { System } {
+    let path: Vec<u8> = []
+    append_text(mut path, "/home/")
+    for b in who_am_i().name { path.push(b) }
+    path
+}
+
+fn append_text(mut data: Vec<u8>, text: str) { for i: u64 in 0..text.len() { data.push(text.byte(i)) } }
 
 // ---- The network ----
 

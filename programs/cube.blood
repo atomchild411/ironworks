@@ -1,0 +1,156 @@
+/// A spinning cube in the window: cube. Any key stops it.
+///
+/// It draws its own pixels, and not with the graphics card, which only the kernel can use so far.
+namespace programs
+
+const CUBE_FRAME: u64 = 16666667 // nanoseconds: 60 frames a second
+
+/// The pixels, and the colours around them.
+struct CubeView { pixels: u64, width: u64, height: u64, paper: u64, ink: u64, one_colour: bool }
+
+@export("program_cube")
+pub fn cube_program(terminal: u64, _folder: u64, _words: u64, _words_size: u64) needs { System } {
+    let view = CubeView { pixels: 0, width: 0, height: 0, paper: 0, ink: 0, one_colour: false }
+    let around: (f32, f32) = (1.0, 0.0)
+    let over: (f32, f32) = (0.9, 0.43589)
+    set_window_title(terminal, "cube")
+    let start = ask_machine(ASK_CLOCK)
+    let last = start
+    let next = start
+    let slowest: u64 = 0
+    let frames: u64 = 0
+    let dirty = (0u64, 0u64) // the rows that the last cube is in
+    while true {
+        let now = ask_machine(ASK_CLOCK)
+        let events = next_window_events(terminal, if view.pixels == 0 { FOREVER } else if next > now { next - now } else { 0 })
+        let is_new = false
+        let is_over = events.len() == 0 && view.pixels == 0 // it can't draw here
+        for event in events {
+            if event.kind == EVENT_SIZE_CHANGED {
+                if view.pixels != 0 { release(view.pixels) }
+                view.width = event.a
+                view.height = event.b
+                view.pixels = allocate((event.a + 2) * (event.b + 1) * 4, HEADER, false)
+                if view.pixels == 0 { is_over = true }
+                is_new = true
+            }
+            if event.kind == EVENT_LOOK_CHANGED { view.paper = event.a; view.ink = event.b; view.one_colour = event.g & 2 != 0; is_new = true }
+            if event.kind == EVENT_KEY { is_over = true }
+        }
+        if is_over { break }
+        if view.width < 16 || view.height < 16 { continue }
+        if ask_machine(ASK_CLOCK) < next && !is_new { continue }
+
+        // Turn by how much time has passed, so an uneven frame doesn't change the speed.
+        let drawn = ask_machine(ASK_CLOCK)
+        if frames > 1 && drawn - last > slowest { slowest = drawn - last }
+        let passed = if drawn - last > 100000000 { 100000000 } else { drawn - last }
+        let seconds = (passed / 1000).to_f32() / 1000000.0
+        last = drawn
+        next = if next + CUBE_FRAME > drawn { next + CUBE_FRAME } else { drawn + CUBE_FRAME }
+        around = turn_a_bit(around.0, around.1, seconds * 1.2)
+        over = turn_a_bit(over.0, over.1, seconds * 0.75)
+
+        if is_new { dirty = (0, view.height) }
+        fill_rows(view, 0, view.width, dirty.0, dirty.1, view.paper)
+        let rows = draw_cube_in(view, around.0, around.1, over.0, over.1)
+        let top = if is_new || dirty.0 < rows.0 { dirty.0 } else { rows.0 }
+        let bottom = if is_new || dirty.1 > rows.1 { dirty.1 } else { rows.1 }
+        dirty = rows
+        let line = view.width * 4
+        if bottom > top && show_in_window(terminal, view.pixels + top * line, 0, top, view.width, bottom - top, line) != 0 { break }
+        frames += 1
+    }
+    if frames == 0 { print(errors_to(), "It can't draw here. That needs a window, and the right `window`.\n"); exit(1); return }
+    let took = (ask_machine(ASK_CLOCK) - start) / 1000000
+    print(terminal, "$frames frames in $took ms, or ${(frames * 1000 + took / 2) / (took + 1)} a second, the slowest in ${slowest / 1000000} ms\n")
+}
+
+/// Turns a direction, given as its cosine and sine, by a small angle. The last line keeps rounding errors from adding up.
+fn turn_a_bit(c: f32, s: f32, angle: f32) -> (f32, f32) {
+    let x = c - s * angle
+    let y = s + c * angle
+    let fix = 1.5 - (x * x + y * y) / 2.0
+    (x * fix, y * fix)
+}
+
+/// Fills columns left to right of the rows from top to bottom with one colour. `right` and `bottom` are just outside.
+fn fill_rows(view: CubeView, left: u64, right: u64, top: u64, bottom: u64, colour: u64) needs { System } {
+    if right <= left || bottom <= top || right > view.width || bottom > view.height { return }
+    let line = view.width * 4
+    let first = view.pixels + top * line + left * 4
+    for x: u64 in 0..right - left { System.store32(first + x * 4, colour) }
+    for y: u64 in 1..bottom - top { let _ = System.copy(first + y * line, first, (right - left) * 4) }
+}
+
+/// Draws the sides that face us. They can't hide each other. Returns which rows it used, the last one just outside.
+fn draw_cube_in(view: CubeView, c1: f32, s1: f32, c2: f32, s2: f32) -> (u64, u64) needs { System } {
+    let colours: [f32; 18] = [0.86, 0.14, 0.22, 0.58, 0.55, 0.5, 0.88, 0.84, 0.77, 0.42, 0.4, 0.37, 0.72, 0.68, 0.61, 0.66, 0.1, 0.17]
+    // Turn around the vertical direction, then the horizontal one. Each row makes one of x, y and z.
+    let turn: [f32; 9] = [c1, 0.0, s1, s1 * s2, c2, 0.0 - c1 * s2, 0.0 - s1 * c2, s2, c1 * c2]
+    let across: [f32; 4] = [-1.0, 1.0, 1.0, -1.0]
+    let up: [f32; 4] = [-1.0, -1.0, 1.0, 1.0]
+    let middle_x = view.width.to_f32() / 2.0
+    let middle_y = view.height.to_f32() / 2.0
+    let zoom = middle_y * 2.2
+    let first_row = view.height
+    let last_row: u64 = 0
+    for side: u64 in 0..6 {
+        let direction = side / 2
+        let way: f32 = if side % 2 == 0 { 1.0 } else { -1.0 }
+        let facing: [f32; 3] = [turn[direction] * way, turn[3 + direction] * way, turn[6 + direction] * way]
+        // We're at 0, 0, 5. This side faces us if we're in front of it.
+        if facing[2] * 5.0 <= 1.0 { continue }
+
+        let xs: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+        let ys: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+        for corner: u64 in 0..4 {
+            let x: f32 = 0.0
+            let y: f32 = 0.0
+            let z: f32 = 0.0
+            for i: u64 in 0..3 {
+                let at = if i == direction { way } else if i == (direction + 1) % 3 { across[corner] } else { up[corner] }
+                x += turn[i] * at
+                y += turn[3 + i] * at
+                z += turn[6 + i] * at
+            }
+            xs[corner] = middle_x + x * zoom / (5.0 - z)
+            ys[corner] = middle_y - y * zoom / (5.0 - z)
+        }
+
+        let towards_light = facing[0] * 0.4 + facing[1] * 0.6 + facing[2] * 0.7 // from the right, above and in front
+        let light = 0.2 + if towards_light > 0.0 { towards_light * 0.8 } else { 0.0 }
+        let colour: u64 = 0
+        for i: u64 in 0..3 {
+            let own = if view.one_colour { 0.35 * (view.ink >> (16 - i * 8) & 255).to_f32() * (colours[side * 3] + colours[side * 3 + 1] + colours[side * 3 + 2]) } else { colours[side * 3 + i] * 255.0 }
+            let part = (own * light).to_u64()
+            colour = colour << 8 | if part > 255 { 255 } else { part }
+        }
+
+        let top = ys[0]
+        let bottom = ys[0]
+        for y in ys { if y < top { top = y }; if y > bottom { bottom = y } }
+        let row = on_screen(top, view.height)
+        let end = on_screen(bottom, view.height)
+        if row < first_row { first_row = row }
+        if end > last_row { last_row = end }
+        while row < end {
+            // From the first edge that this row crosses to the last one.
+            let y = row.to_f32() + 0.5
+            let left: f32 = 1000000.0
+            let right: f32 = 0.0
+            for i: u64 in 0..4 {
+                let j = (i + 1) % 4
+                if (ys[i] <= y) == (ys[j] <= y) { continue }
+                let x = xs[i] + (xs[j] - xs[i]) * (y - ys[i]) / (ys[j] - ys[i])
+                if x < left { left = x }
+                if x > right { right = x }
+            }
+            fill_rows(view, on_screen(left, view.width), on_screen(right, view.width), row, row + 1, colour)
+            row += 1
+        }
+    }
+    (if first_row > last_row { last_row } else { first_row }, last_row)
+}
+
+fn on_screen(n: f32, most: u64) -> u64 { if n <= 0.0 { 0 } else if n >= most.to_f32() { most } else { (n + 0.5).to_u64() } }

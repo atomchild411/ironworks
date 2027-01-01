@@ -8,6 +8,7 @@ pub service Web {
     fn ask(address: str, extra: str, body: Vec<u8>) -> Vec<u8> fails { Stop }
     /// Asks the person something without showing what they type.
     fn ask_secret(question: str) -> str fails { Stop }
+    fn kept_tokens() -> str
     fn show(text: str)
     fn seconds() -> u64
 }
@@ -182,17 +183,37 @@ priv fn gather(mut store: git.object.Store, tree: git.Oid, mut known: std.Map<gi
     }
 }
 
-const TOKEN_FILE: str = "/bin/library/token.txt"
-
-/// The token kept on the disk for the place that `address` is in, or nothing. Each line of the file has a place, a space and
+/// The token that this person keeps on the disk for the place that `address` is in, or nothing. Each line of the file has a place, a space and
 /// a token. It has to be exactly that place, over a secure connection, so that the token goes nowhere else.
-priv fn kept_token(address: str) -> str needs { std.sys.Fs } fails { Stop } {
-    if !is_there(TOKEN_FILE) { return "" }
-    for line in lines_of(std.text.from_utf8_lossy(read_file(TOKEN_FILE)?.view_of())) {
+priv fn kept_token(address: str) -> str needs { Web } {
+    for line in lines_of(Web.kept_tokens()) {
         let w = words_of(trimmed(line))
         if w.len() == 2 && small(address).starts_with("https://${small(w[0])}/") { return w[1].clone() }
     }
     ""
+}
+
+/// All of them, to keep them out of what's added.
+priv fn all_kept_tokens() -> Vec<Vec<u8>> needs { Web } {
+    let tokens: Vec<Vec<u8>> = []
+    for line in lines_of(Web.kept_tokens()) {
+        let w = words_of(trimmed(line))
+        if w.len() == 2 && w[1].len() >= 16 { tokens.push(bytes_of(w[1].clone())) }
+    }
+    tokens
+}
+
+priv fn has_token(data: Vec<u8>, tokens: Vec<Vec<u8>>) -> bool {
+    for token in tokens {
+        for from in 0..data.len() {
+            if data.len() - from < token.len() { break }
+            if data[from] != token[0] { continue }
+            let same: u64 = 1
+            while same < token.len() && data[from + same] == token[same] { same += 1 }
+            if same == token.len() { return true }
+        }
+    }
+    false
 }
 
 priv fn push_command() needs { std.sys.Fs, Web } fails { Stop } {
@@ -201,8 +222,8 @@ priv fn push_command() needs { std.sys.Fs, Web } fails { Stop } {
     let address = origin(repo)?
     let mine = match commit_of(repo, "refs/heads/$branch")? { .Some(m) => m, .None => fail Stop { why: "there's no commit to send yet" } }
     if small(address).starts_with("http://") { fail Stop { why: "${address} isn't secure, and anyone in between could read your token. Use one that starts with https://" } }
-    let token = kept_token(address)?
-    if token.len() == 0 { token = Web.ask_secret("Paste your access token for ${address}, and press Enter. It won't show: ")? } else { say("Using the token in $TOKEN_FILE.") }
+    let token = kept_token(address)
+    if token.len() == 0 { token = Web.ask_secret("Paste your access token for ${address}, and press Enter. It won't show: ")? } else { say("Using the token in your folder.") }
     if token.len() == 0 { fail Stop { why: "without a token they won't accept anything. On GitHub, make one under Settings, Developer settings" } }
     for c in std.bytes.of_str(token) { if c <= 32 || c > 126 { fail Stop { why: "that isn't a token" } } }
     let who = "Authorization: Basic ${std.enc.base64_str(bytes_of("x-access-token:$token").view_of(), std.enc.Base64.Standard)}\r\n"

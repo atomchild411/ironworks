@@ -39,6 +39,7 @@ pub fn blood_settings(_unused: u64) needs { Cpu, Place, SettingsThread } {
 @export("blood_load_settings")
 pub fn blood_load_settings(_unused: u64) needs { Cpu, Place } {
     set_owner(OWNER_SETTINGS)
+    decide_login() // first, so that nothing in the settings can get in the way
     let path = bytes_of(SETTINGS_FILE)
     let looked = look_at_file(path)
     if looked.problem.len() > 0 || looked.is_folder || looked.size == 0 || looked.size > LONGEST_SETTINGS { return }

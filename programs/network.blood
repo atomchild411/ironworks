@@ -1,0 +1,29 @@
+/// Shows the network address, and what else is known about the network.
+namespace programs
+
+@export("program_network")
+pub fn network_program(terminal: u64, _folder: u64, _words: u64, _words_size: u64) needs { System } {
+    let memory = allocate(80, HEADER, false)
+    let problem = System.call(CALL_NETWORK_FACTS, THE_NETWORK, memory, 0, 0)
+    if problem != 0 { print(errors_to(), if problem == NO_NETWORK { "There's no network card that Ironworks can use.\n" } else { "You may not use the network.\n" }); exit(1); return }
+    let facts: Vec<u64> = []
+    for i: u64 in 0..10 { facts.push(System.load64(memory + i * 8)) }
+    release(memory)
+    let card = ""
+    for i: u64 in 0..6 { card = "$card${if i > 0 { ":" } else { "" }}${hex_letter(facts[0] >> (44 - i * 8) & 15)}${hex_letter(facts[0] >> (40 - i * 8) & 15)}" }
+    print(terminal, "card: $card\n")
+    if facts[1] == 0 { print(terminal, "address: none yet, still asking for one\n") } else {
+        let names = ["address", "mask", "router", "name server", "DHCP server"]
+        for i: u64 in 0..5 { print(terminal, "${names[i]}: ${address_text(facts[i + 1])}\n") }
+        print(terminal, "the address is ours for another ${facts[6]} seconds, then it's extended\n")
+    }
+    if facts[7] != 0 { print(terminal, "time server: ${address_text(facts[7])}\n") }
+    print(terminal, "frames received: ${facts[8]}, sent: ${facts[9]}\n")
+}
+
+fn hex_letter(n: u64) -> str {
+    let digits = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"]
+    digits[n].clone()
+}
+
+fn address_text(address: u64) -> str { if address == 0 { "none" } else { "${address >> 24 & 255}.${address >> 16 & 255}.${address >> 8 & 255}.${address & 255}" } }

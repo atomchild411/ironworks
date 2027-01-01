@@ -62,12 +62,24 @@ const CALL_MAKE_PIPE: u64 = 36 // the result is the handle for reading. The one 
 const CALL_NEXT_KEY: u64 = 37 // the terminal's handle, for how many nanoseconds to wait at most. Takes the whole terminal: see full_screen.blood
 const CALL_TERMINAL_SIZE: u64 = 38 // the terminal's handle. The result is the columns, and the rows from bit 16 on
 
+// Logging in: see login.blood. The next three are only for /bin/login.
+const CALL_WHO: u64 = 39 // address and size of some room. The result is the size of the name of who the program is for, and some facts
+const CALL_GET_PASSWORD: u64 = 40 // address and size of a name, address of LONGEST_SECRET bytes of room. The result is the size of what was kept for that person
+const CALL_SET_PASSWORD: u64 = 41 // address of a name with what to keep right after it, then the size of each
+const CALL_LOG_IN: u64 = 42 // address and size of a name, what for
+const CALL_LOG_OUT: u64 = 43 // only for a shell
+
+const CALL_SWITCH_OFF: u64 = 44 // the terminal's handle
+const CALL_NETWORK_FACTS: u64 = 45 // the network's handle, address of 80 bytes of room: see login.blood
+const CALL_PING: u64 = 46 // the network's handle, an internet address as one number. The result is how long it took, in nanoseconds
+
 const ASK_CLOCK: u64 = 0 // nanoseconds, from any moment. Only differences mean something
 const ASK_TIME: u64 = 1 // microseconds since 1970, or 0 if we don't know
 const ASK_CORES: u64 = 2
 const ASK_MEMORY: u64 = 3 // in bytes, for the whole machine
 const ASK_OWN_MEMORY: u64 = 4 // how much of it is in use for what this program asked for, and its first stack
 const ASK_ZONE: u64 = 5 // minutes to add to UTC for local time, plus a day's worth so that it's never negative
+const ASK_FREE_MEMORY: u64 = 6 // in bytes
 
 const OPEN_NEW: u64 = 4 // for CALL_OPEN, with MAY_WRITE: start with an empty file, whether it exists or not
 const LONGEST_COPY: u64 = 65536 // for one read or write
@@ -122,7 +134,12 @@ fn answer_call(program: u64, number: u64, a: u64, b: u64, c: u64, d: u64) -> Ans
         return fine(0)
     }
     if number == CALL_RANDOM { return random_for_program(program, a, b) }
-    if number == 0 || number > CALL_TERMINAL_SIZE || number == CALL_KEEP_GOING || number > CALL_DELETE && number < CALL_START_PROGRAM { return refuse(ANSWER_NO_SUCH_CALL) }
+    if number == CALL_WHO { return who_for_program(program, a, b) }
+    if number == CALL_GET_PASSWORD { return password_for_program(program, a, b, c) }
+    if number == CALL_SET_PASSWORD { return set_password_for_program(program, a, b, c) }
+    if number == CALL_LOG_IN { return log_in_for_program(program, a, b, c) }
+    if number == CALL_LOG_OUT { return log_out_for_program(program) }
+    if number == 0 || number > CALL_PING || number == CALL_KEEP_GOING || number > CALL_DELETE && number < CALL_START_PROGRAM { return refuse(ANSWER_NO_SUCH_CALL) }
 
     if number == CALL_MAKE_PIPE {
         take_program_turn(program, P_FILES_TURN)
@@ -136,10 +153,12 @@ fn answer_call(program: u64, number: u64, a: u64, b: u64, c: u64, d: u64) -> Ans
     let at = find_handle(program, a)
     let allows = if at == NO_HANDLE { 0 } else { get64(handle_at(program, at), HANDLE_ALLOWS) }
     let place = if at == NO_HANDLE { 0 } else { get64(handle_at(program, at), HANDLE_THING) }
-    if at != NO_HANDLE && get64(thing_at(program, place), THING_KIND) == A_TERMINAL && (number == CALL_WRITE || number == CALL_READ || number == CALL_NEXT_KEY || number == CALL_TERMINAL_SIZE || is_about_window(number)) {
+    if at != NO_HANDLE && get64(thing_at(program, place), THING_KIND) == A_TERMINAL && (number == CALL_WRITE || number == CALL_READ || number == CALL_NEXT_KEY || number == CALL_SWITCH_OFF || number == CALL_TERMINAL_SIZE || is_about_window(number)) {
         let may_draw = number != CALL_SHOW_PICTURE || has_grant(program, thing_at(program, place), GRANT_WINDOW)
+        let may_switch_off = number == CALL_SWITCH_OFF && has_grant(program, thing_at(program, place), GRANT_OFF)
         // Terminals can take as long as they like, so don't keep other threads from their files.
         end_program_turn(program, P_FILES_TURN)
+        if number == CALL_SWITCH_OFF { return switch_off_for_program(program, may_switch_off) }
         if is_about_window(number) {
             if allows & (MAY_READ | MAY_WRITE) != MAY_READ | MAY_WRITE { return refuse(ANSWER_NOT_ALLOWED) }
             if number == CALL_SHOW_PICTURE && !may_draw { return refuse(ANSWER_NOT_ALLOWED) }
@@ -150,12 +169,12 @@ fn answer_call(program: u64, number: u64, a: u64, b: u64, c: u64, d: u64) -> Ans
         if number == CALL_NEXT_KEY { return next_key_for_program(program, b) }
         return if number == CALL_WRITE { print_from_program(program, b, c) } else { read_a_key(program, b, c) }
     }
-    if at != NO_HANDLE && (number == CALL_WRITE || number == CALL_READ || number == CALL_WAIT_FOR_CONNECTION || number == CALL_LOOK_UP) {
+    if at != NO_HANDLE && (number == CALL_WRITE || number == CALL_READ || number == CALL_WAIT_FOR_CONNECTION || number == CALL_LOOK_UP || number == CALL_NETWORK_FACTS || number == CALL_PING) {
         let kind = get64(thing_at(program, place), THING_KIND)
         if kind == A_CONNECTION || kind == A_NETWORK { return answer_about_network(program, number, kind, allows, place, b, c, d) }
         if (kind == A_PIPE_TO_READ || kind == A_PIPE_TO_WRITE) && (number == CALL_WRITE || number == CALL_READ) { return answer_about_pipe(program, number, kind, allows, a == 1, place, b, c) }
     }
-    let answer = if at == NO_HANDLE { refuse(ANSWER_NOT_YOURS) } else { answer_about_handle(program, number, at, allows, place, b, c, d) }
+    let answer = if at == NO_HANDLE { refuse(ANSWER_NOT_YOURS) } else if number >= CALL_WHO { refuse(ANSWER_WRONG_KIND) } else { answer_about_handle(program, number, at, allows, place, b, c, d) }
     end_program_turn(program, P_FILES_TURN)
     answer
 }
@@ -274,7 +293,9 @@ fn answer_about_handle(program: u64, number: u64, at: u64, allows: u64, place: u
     let changes = number == CALL_MAKE_FOLDER || number == CALL_DELETE
     if !inside.is_good || path.len() == 0 && changes { return refuse(ANSWER_BAD_NAME) }
     let is_on_the_way = (number == CALL_MAKE_FOLDER || number == CALL_LOOK) && leads_to_named(thing, path) && kept_from(program, thing, path, changes) == 0 && (person_may_use(program, path, changes) || !changes && is_above_a_place(program, path))
-    if !is_on_the_way && !may_use_path(program, thing, path, changes) {
+    // Whoever can see the token's name may see its size and date too, so that ls needs no warning. Reading it is another matter.
+    let only_looks = number == CALL_LOOK && is_token_place(path) && person_may_use(program, path, false) && allows_path(thing, path, false)
+    if !is_on_the_way && !only_looks && !may_use_path(program, thing, path, changes) {
         if number == CALL_OPEN && d & MAY_WRITE != 0 { note_wanted(program, GRANT_FOLDER) } // reading it wouldn't be enough
         return refuse(ANSWER_NOT_ALLOWED)
     }
@@ -283,6 +304,7 @@ fn answer_about_handle(program: u64, number: u64, at: u64, allows: u64, place: u
     if number == CALL_LOOK { return if allows & MAY_READ == 0 { refuse(ANSWER_NOT_ALLOWED) } else { look_for_program(program, path, d) } }
     if allows & MAY_WRITE == 0 { return refuse(ANSWER_NOT_ALLOWED) }
     if number == CALL_MAKE_FOLDER { return fine_unless(make_folder(path)) }
+    if number == CALL_DELETE && is_home(path) { note_wanted(program, WANTED_KEPT); return refuse(ANSWER_NOT_ALLOWED) }
     if is_place_of_person(program, path) && !person_may_all(program) { note_not_for_person(program); return refuse(ANSWER_NOT_ALLOWED) }
     let found = look_at_file(path)
     if find_open_file(program, path) != NO_HANDLE || find_open_file(program, found.path) != NO_HANDLE { return refuse(ANSWER_FAILED) } // close it first
@@ -291,12 +313,14 @@ fn answer_about_handle(program: u64, number: u64, at: u64, allows: u64, place: u
 
 /// These can take a while, so other threads may use their handles meanwhile. Takes over the files turn.
 fn answer_about_network(program: u64, number: u64, kind: u64, allows: u64, place: u64, b: u64, c: u64, d: u64) -> Answer needs { Cpu, Place, VisitThread } {
-    let problem = if kind == A_NETWORK && number != CALL_LOOK_UP && number != CALL_WAIT_FOR_CONNECTION || kind == A_CONNECTION && number == CALL_LOOK_UP { ANSWER_WRONG_KIND } else if allows & (if number == CALL_WRITE { MAY_WRITE } else { MAY_READ }) == 0 { ANSWER_NOT_ALLOWED } else { ANSWER_FINE }
+    let problem = if kind == A_NETWORK && number != CALL_LOOK_UP && number != CALL_NETWORK_FACTS && number != CALL_PING && number != CALL_WAIT_FOR_CONNECTION || kind == A_CONNECTION && (number == CALL_LOOK_UP || number == CALL_NETWORK_FACTS || number == CALL_PING) { ANSWER_WRONG_KIND } else if allows & (if number == CALL_WRITE { MAY_WRITE } else { MAY_READ }) == 0 { ANSWER_NOT_ALLOWED } else { ANSWER_FINE }
     if problem != ANSWER_FINE { end_program_turn(program, P_FILES_TURN); return refuse(problem) }
-    if number == CALL_LOOK_UP {
+    if number == CALL_LOOK_UP || number == CALL_NETWORK_FACTS || number == CALL_PING {
         let may_ask = has_grant(program, thing_at(program, place), GRANT_NETWORK)
         end_program_turn(program, P_FILES_TURN)
         if !may_ask { return refuse(ANSWER_NOT_ALLOWED) }
+        if number == CALL_NETWORK_FACTS { return network_for_program(program, b) }
+        if number == CALL_PING { return ping_for_program(b) }
         if c == 0 || c > LONGEST_HOST { return refuse(ANSWER_BAD_NAME) }
         let name = take_memory(c)
         if name.size == 0 { return refuse(ANSWER_FAILED) }
@@ -335,6 +359,7 @@ fn answer_about_machine(which: u64) -> Answer needs { Cpu, Place } {
     if which == ASK_CORES { return fine(machine(CORE_COUNT)) }
     if which == ASK_ZONE { return fine(machine(ZONE)) }
     if which == ASK_MEMORY { return fine(memory_size()) }
+    if which == ASK_FREE_MEMORY { return fine(memory_left()) }
     refuse(ANSWER_NO_SUCH_CALL)
 }
 

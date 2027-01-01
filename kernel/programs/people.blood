@@ -18,14 +18,14 @@ const LONGEST_PERSON: u64 = 32
 
 const OUR_PEOPLE: [str; 2] = [
     "/people/supervisor everything",
-    "/people/atom /home/atom=folder /shared=folder network window",
+    "/people/atom /home/atom=folder /shared=folder network window token off",
 ]
 const EVERYTHING: str = "everything"
-const PERSON_WORDS: str = ". For people, these are fine: everything, network, window, token, and folders such as /shared=folder or /shared=folder:read.\n"
+const PERSON_WORDS: str = ". For people, these are fine: everything, network, window, token, off, and folders such as /shared=folder or /shared=folder:read.\n"
 
-// In P_PERSON_GRANTS, next to the network, the window and the token.
-const MAY_ALL: u64 = 512
-const PERSON_GRANTS: u64 = GRANT_NETWORK | GRANT_WINDOW | GRANT_TOKEN
+// In PERSON_MAY, next to PERSON_GRANTS.
+const MAY_ALL: u64 = 1 << 17
+const PERSON_GRANTS: u64 = GRANT_NETWORK | GRANT_WINDOW | GRANT_TOKEN | GRANT_OFF
 
 // The folders a person may use, in the program's record. Each has one of these, its path and a 0. A 0 ends the list.
 const PLACE_TO_READ: u64 = 1
@@ -112,7 +112,14 @@ fn as_command(line: Vec<u64>) needs { Cpu, Place } {
     if person.problem.len() > 0 { print("/rights.txt can't be read, so nobody may do anything. "); print(person.problem); return }
     if !person.is_there { show_name("There's nobody called ", name, ". Type rights to see who there is.\n"); return }
 
-    // Make the folders they may change, if they aren't there yet.
+    print(go_home(person, name))
+    show_name("From now on, programs you start in this window are for ", name, ".")
+    print(" This prompt itself can still do everything.\n")
+}
+
+/// Makes this window that person's. Makes the folders they may change if they aren't there yet, and goes to their own.
+fn go_home(person: Person, name: Vec<u8>) -> str needs { Cpu, Place } {
+    let all_good = ""
     let kind: u64 = 0
     let place: Vec<u8> = []
     for b in person.places {
@@ -120,17 +127,15 @@ fn as_command(line: Vec<u64>) needs { Cpu, Place } {
         if b != 0 { place.push(b); continue }
         if kind == PLACE_TO_CHANGE && place.len() > 0 {
             let problem = make_folders_to(place)
-            if problem.len() > 0 { print(problem) }
+            if problem.len() > 0 { all_good = problem }
         }
         kind = 0
         place = []
     }
     set_person_of(terminal_at(this_terminal()), name)
-    let home = bytes_of("/home/")
-    for b in name { home.push(b) }
-    if look_at_file(home).is_folder { let _ = set_current_folder(home) }
-    show_name("From now on, programs you start in this window are for ", name, ".")
-    print(" This prompt itself can still do everything.\n")
+    let home = person_folder(name)
+    let _ = set_current_folder(if look_at_file(home).is_folder { home } else { [] })
+    all_good
 }
 
 /// Makes a folder, and the ones above it. It's fine if they're there.
@@ -157,6 +162,7 @@ fn note_person(program: u64) needs { Cpu, Place } {
         return
     }
     let name = person_here()
+    if name.len() == 0 { return } // nobody has logged in
     let person = person_called(name)
     if person.problem.len() > 0 { return } // no rights at all. grants_for says why
     let record = Memory { start: program + P_PERSON, size: PERSON_SIZE }

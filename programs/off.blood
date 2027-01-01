@@ -1,0 +1,9 @@
+/// Switches the machine off.
+namespace programs
+
+@export("program_off")
+pub fn off_program(terminal: u64, _folder: u64, _words: u64, _words_size: u64) needs { System } {
+    let _ = System.call(CALL_SWITCH_OFF, terminal, 0, 0, 0)
+    print(errors_to(), "You may not switch the machine off. That takes the right `off`, for you and for the program.\n") // we're still here
+    exit(1)
+}

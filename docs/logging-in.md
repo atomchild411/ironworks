@@ -1,11 +1,11 @@
-# Users and logging in: the plan
+# Users and logging in
 
-**The seven decisions below are made: each is the one marked as chosen.** "Order" says what's built. This is step 5 of `users-and-rights.md`, which has the reasons
+**All of this is built.** It was the plan, and the seven decisions say why it is as it is: each is the one marked as chosen. This is step 5 of `users-and-rights.md`, which has the reasons
 behind it.
 
 ## What you'd notice
 
-1. Ironworks starts with a login screen: your name, then your password.
+1. Ironworks starts with a window that asks who you are: your name, then your password.
 2. Every window you open then has the shell, in your own folder. `exit` closes the window.
 3. As `atom` you can change what's in your folder, read the programs, and use the network. The rest of the disk says no.
 4. To look after the machine, type `kernel`. It asks for the supervisor's password, and opens today's prompt in that window.
@@ -70,10 +70,10 @@ may have. The kernel works that out where it already limits what a program is ha
 
 ## What changes for what you have
 
-- **Files in the main folder stay where they are,** and belong to the supervisor. Nothing is moved without asking. Your copy of the source would
-  have to move to `/home/atom` before `atom` can work on it: `mv` in the kernel's prompt does that.
-- **The token for `git push`** is one for everybody now. It moves to `/home/atom`, where still only `git` may read it. `./parallels.sh token`
-  has to put it there.
+- **Files in the main folder stay where they are,** and belong to the supervisor. Nothing is moved without asking. Your copy of the source has
+  to move to `/home/atom` before `atom` can work on it: `mv` in the kernel's prompt does that.
+- **The token for `git push`** was one for everybody, in `/bin/library`. Now each person has their own, in `/home/atom` for atom, where still only `git` may
+  read it. `./parallels.sh token` puts it there. An old one has to be moved: `mv /bin/library/token.txt /home/atom/token.txt` at the kernel's prompt.
 - **Kernel commands that everyone needs become programs**: `off`, `memory`, `network`, `ping` and `cube`. `off` needs a right, and `atom` gets it.
   `format`, `write`, `install`, `rights` and `trace` stay with the kernel's prompt.
 - **Colours and resolution** stay one setting for the machine. Each person having their own can come later.
@@ -90,11 +90,25 @@ Each step works by itself, and can be tried before the next.
 1. **Windows that belong to somebody.** The kernel limits programs by person too. Every window starts as the supervisor's, so nothing
    changes yet. *Done.*
 2. **People in `/rights.txt`**, and `rights atom` to see them. `as atom` at the kernel's prompt makes a window atom's, to try it. *Done.*
-3. **The everyday kernel commands as programs**, so `atom` can do without the prompt.
-4. **`login`, passwords and the first start**, with the serial port as the way back in.
-5. **The screen starts with it**, and windows open the shell.
+3. **The everyday kernel commands as programs**, so `atom` can do without the prompt. *Done.*
+4. **`login`, passwords and the first start**, with the serial port as the way back in. *Done.*
+5. **The screen starts with it**, and windows open the shell. *Done.*
 
 Steps 1 and 2 matter most. If they have a hole, a login screen only hides it.
+
+## How it works
+
+- **`tools/secure/login.blood` is the program, and `kernel/programs/login.blood` the kernel's half.** The program gets what's kept about a
+  password from the kernel, and not through a folder. Whoever starts a program picks its folders, so it could be shown another file.
+- **The kernel counts tries and makes them wait.** So starting `login` again, or many at the same time, doesn't help. Three are free, and
+  then it's 1, 2, 4 seconds and so on, up to 30.
+- **`/users.txt` has a line for each person:** the name, then `scrypt 15 8 1`, 16 random bytes and the result, or `none` for an empty password.
+  No program can read it, not even `login`.
+- **Only a `login` that the kernel started itself can say who is at the screen**, and only while nobody is. The kernel's prompt opens only
+  when the window's own shell started `login`, and only after that shell ends, so no program is left running next to it.
+- **What `login` can't prevent:** any program can print "Password:" and wait. Only type yours where `login` asked for it. A key that always
+  leads to the real one would fix that.
+- **If nothing can be read, nobody gets in.** Windows only have the kernel's prompt if both `login` and `/users.txt` are missing.
 
 ## Left for later
 

@@ -1,0 +1,235 @@
+/// Checks passwords, and tells the kernel who is at the screen. Only this program is granted `login`, so keep it small: a
+/// mistake in here could let somebody in. kernel/programs/login.blood has the other half, with the waiting after wrong tries.
+///
+///     login                  asks for a name and a password, when nobody is at the screen. The first time, it asks for new passwords
+///     login password [NAME]  changes your own password. At the kernel's prompt, anyone's, without the old one
+///     login kernel           asks for the supervisor's password, and opens the kernel's prompt in this window
+///
+/// What's kept about a password is `scrypt 15 8 1 SALT HASH`, or `none` if it's empty. scrypt is made to be slow and to
+/// use much memory, here 32 MiB, so that guessing many passwords is expensive. It comes from AWS-LC.
+namespace programs
+
+extern service Keep { @c_symbol("program_login") fn login() -> std.ffi.CFn<u64> }
+
+extern service Scrambler {
+    fn scrypt(password: u64, password_size: u64, salt: u64, salt_size: u64, n: u64, r: u64, p: u64, most_memory: u64, to: u64, size: u64) -> i32 = "anomaly_awslc_EVP_PBE_scrypt"
+}
+
+const SCRYPT_KIND: str = "scrypt 15 8 1 "
+const SALT_SIZE: u64 = 16
+const HASH_SIZE: u64 = 32
+const LONGEST_PASSWORD: u64 = 200
+const SUPERVISOR: str = "supervisor"
+const FOR_SCREEN: u64 = 1 // for CALL_LOG_IN
+const FOR_KERNEL_PROMPT: u64 = 2
+
+@export("program_keep")
+pub fn keep() -> bool { provide { Keep } { Keep.login().is_null() } }
+
+@export("program_login")
+pub fn login_program(_terminal: u64, _folder: u64, words: u64, size: u64) {
+    provide { System, Scrambler } {
+        let given = words_from(words, size)
+        let me = who_am_i()
+        let good = false
+        if given.len() == 0 {
+            if me.facts & NOBODY_IS_HERE == 0 { print(THE_TERMINAL, "Someone has logged in already. Type logout first, or password to change yours.\n") } else { good = let_someone_in() }
+        } else if same_bytes(given[0], bytes_of("kernel")) && given.len() == 1 {
+            good = open_kernel_prompt()
+        } else if same_bytes(given[0], bytes_of("password")) && given.len() <= 2 {
+            good = change_password(me, if given.len() == 2 { given[1].clone() } else { me.name.clone() })
+        } else { print(THE_TERMINAL, "Type password, or kernel, and nothing after it.\n") }
+        if !good { exit(1) }
+    }
+}
+
+pub fn main() {}
+
+fn let_someone_in() -> bool needs { System, Scrambler } {
+    let first = kept_password(bytes_of(SUPERVISOR))
+    if first.problem == NOT_FOUND { return choose_first_passwords() }
+    print(THE_TERMINAL, "Ironworks\n\nWho are you? To switch off, type off.\n\n")
+    while true {
+        let name: Vec<u8> = []
+        match ask_line_for("Name: ", false) { .Some(typed) => { name = typed }, .None => { return false } }
+        if name.len() == 0 { continue }
+        if same_bytes(name, bytes_of("off")) { let _ = System.call(CALL_SWITCH_OFF, THE_TERMINAL, 0, 0, 0); return false }
+        if is_right_password(name, "Password: ") { return tell_kernel(name, FOR_SCREEN) }
+        print(THE_TERMINAL, "\n")
+    }
+    false
+}
+
+fn choose_first_passwords() -> bool needs { System, Scrambler } {
+    print(THE_TERMINAL, "Welcome to Ironworks!\n\nIt has two users. supervisor looks after the machine and may do everything.\natom is for everyday use. First, choose a password for each.\n\n")
+    let for_supervisor = ask_for_new(bytes_of(SUPERVISOR), false)
+    if for_supervisor.len() == 0 { return false }
+    print(THE_TERMINAL, "\nAn empty one is fine for atom. Then it isn't asked for.\n")
+    let for_atom = ask_for_new(bytes_of("atom"), true)
+    if for_atom.len() == 0 { return false }
+    // Someone may have set them over the serial port meanwhile. Then those count.
+    if kept_password(bytes_of(SUPERVISOR)).problem != NOT_FOUND { print(THE_TERMINAL, "The passwords have been set already. Log in with those.\n"); return false }
+    // The supervisor's last: without that one, the next start asks again.
+    if !keep_password(bytes_of("atom"), for_atom) || !keep_password(bytes_of(SUPERVISOR), for_supervisor) { return false }
+    tell_kernel(bytes_of("atom"), FOR_SCREEN)
+}
+
+fn open_kernel_prompt() -> bool needs { System, Scrambler } {
+    if !is_right_password(bytes_of(SUPERVISOR), "The supervisor's password: ") { return false }
+    let name = bytes_of(SUPERVISOR)
+    let memory = memory_with(name)
+    let problem = System.call(CALL_LOG_IN, memory, name.len(), FOR_KERNEL_PROMPT, 0)
+    release(memory)
+    if problem != 0 { print(THE_TERMINAL, "That only works in the first shell of a window, after logging in.\n") }
+    problem == 0
+}
+
+fn change_password(me: Who, name: Vec<u8>) -> bool needs { System, Scrambler } {
+    if me.facts & MAY_SET_PASSWORDS == 0 {
+        if !same_bytes(name, me.name) { print(THE_TERMINAL, "To change someone else's, use the kernel's prompt.\n"); return false }
+        if !is_right_password(name, "Your password now: ") { return false }
+    }
+    let secret = ask_for_new(name, !same_bytes(name, bytes_of(SUPERVISOR)))
+    if secret.len() == 0 || !keep_password(name, secret) { return false }
+    print(THE_TERMINAL, "It's changed.\n")
+    true
+}
+
+fn tell_kernel(name: Vec<u8>, what: u64) -> bool needs { System } {
+    let memory = memory_with(name)
+    let problem = System.call(CALL_LOG_IN, memory, name.len(), what, 0)
+    release(memory)
+    if problem != 0 { print(THE_TERMINAL, "Ironworks doesn't let you in. Maybe /rights.txt doesn't have that name.\n") }
+    problem == 0
+}
+
+
+// ---- Passwords ----
+
+/// Asks for somebody's password, unless it's empty. Anything that goes wrong counts as a wrong password. Says so, but not
+/// whether it was the name that was wrong.
+fn is_right_password(name: Vec<u8>, question: str) -> bool needs { System, Scrambler } {
+    let kept = kept_password(name)
+    if kept.problem != 0 && kept.problem != NOT_FOUND && kept.problem != BAD_NAME { print(THE_TERMINAL, "The passwords can't be read.\n"); return false }
+    if kept.problem == 0 && same_bytes(kept.data, bytes_of("none")) && !same_bytes(name, bytes_of(SUPERVISOR)) { return true }
+    let typed: Vec<u8> = []
+    match ask_line_for(question, true) { .Some(t) => { typed = t }, .None => { return false } }
+    // Someone who isn't there takes as long as someone who is.
+    let salt = if kept.problem == 0 { salt_in(kept.data) } else { [] }
+    let is_known = salt.len() == SALT_SIZE
+    if !is_known { salt = []; for _ in 0..SALT_SIZE { salt.push(0) } }
+    let secret = scrambled(typed, salt)
+    if !is_known || secret.len() == 0 || secret.len() != kept.data.len() { print(THE_TERMINAL, "That isn't right.\n"); return false }
+    let difference: u8 = 0
+    for i: u64 in 0..secret.len() { difference = difference | (secret[i] ^ kept.data[i]) }
+    if difference != 0 { print(THE_TERMINAL, "That isn't right.\n") }
+    difference == 0
+}
+
+fn kept_password(name: Vec<u8>) -> Bytes needs { System } {
+    let memory = memory_with(name)
+    let room = allocate(512, HEADER, false)
+    let problem = System.call(CALL_GET_PASSWORD, memory, name.len(), room, 0)
+    let data: Vec<u8> = if problem == 0 { bytes_at(room, System.result()) } else { [] }
+    release(memory)
+    release(room)
+    Bytes { problem: problem, data: data }
+}
+
+fn keep_password(name: Vec<u8>, secret: Vec<u8>) -> bool needs { System } {
+    let both = name.clone()
+    for b in secret { both.push(b) }
+    let memory = memory_with(both)
+    let problem = System.call(CALL_SET_PASSWORD, memory, name.len(), secret.len(), 0)
+    release(memory)
+    if problem == BAD_NAME { print(THE_TERMINAL, "There's nobody with that name.\n") } else if problem != 0 { print(THE_TERMINAL, "The password can't be saved. Maybe the disk is full, or missing.\n") }
+    problem == 0
+}
+
+/// Asks twice. Returns what to keep, or nothing if it didn't work.
+fn ask_for_new(name: Vec<u8>, may_be_empty: bool) -> Vec<u8> needs { System, Scrambler } {
+    while true {
+        let first: Vec<u8> = []
+        let second: Vec<u8> = []
+        match ask_line_for("New password for ${text_from(name)}: ", true) { .Some(t) => { first = t }, .None => { return [] } }
+        if first.len() == 0 && !may_be_empty { print(THE_TERMINAL, "This one can't be empty.\n"); continue }
+        match ask_line_for("The same again: ", true) { .Some(t) => { second = t }, .None => { return [] } }
+        if !same_bytes(first, second) { print(THE_TERMINAL, "Those weren't the same.\n"); continue }
+        if first.len() == 0 { return bytes_of("none") }
+        match random_bytes(SALT_SIZE) {
+            .Some(salt) => { return scrambled(first, salt) }
+            .None => { print(THE_TERMINAL, "This machine can't make random numbers, so passwords wouldn't be safe.\n"); return [] }
+        }
+    }
+    []
+}
+
+/// What's kept for a password, or nothing if that failed.
+fn scrambled(password: Vec<u8>, salt: Vec<u8>) -> Vec<u8> needs { System, Scrambler } {
+    let from = memory_with(password)
+    let with = memory_with(salt)
+    let to = allocate(HASH_SIZE, HEADER, false)
+    let good = from != 0 && with != 0 && to != 0 && Scrambler.scrypt(from, password.len(), with, salt.len(), 32768, 8, 1, 64 * 1048576, to, HASH_SIZE) == 1
+    let text: Vec<u8> = []
+    if good {
+        text = bytes_of(SCRYPT_KIND)
+        add_as_hex(mut text, salt)
+        text.push(32)
+        add_as_hex(mut text, bytes_at(to, HASH_SIZE))
+    } else { print(THE_TERMINAL, "There isn't enough memory to check passwords.\n") }
+    if from != 0 { let _ = System.fill(from, 0, password.len()) }
+    release(from)
+    release(with)
+    release(to)
+    text
+}
+
+fn add_as_hex(mut text: Vec<u8>, data: Vec<u8>) {
+    for b in data { for digit in [b >> 4, b & 15] { text.push(if digit < 10 { 48 + digit } else { 87 + digit }) } }
+}
+
+/// The salt in what was kept, or nothing if it isn't in our form.
+fn salt_in(kept: Vec<u8>) -> Vec<u8> {
+    let kind = bytes_of(SCRYPT_KIND)
+    let salt: Vec<u8> = []
+    if kept.len() != kind.len() + 2 * SALT_SIZE + 1 + 2 * HASH_SIZE { return salt }
+    for i: u64 in 0..kind.len() { if kept[i] != kind[i] { return salt } }
+    for i: u64 in 0..SALT_SIZE {
+        let high = hex_value(kept[kind.len() + i * 2])
+        let low = hex_value(kept[kind.len() + i * 2 + 1])
+        if high > 15 || low > 15 { return [] }
+        salt.push(high << 4 | low)
+    }
+    salt
+}
+fn hex_value(b: u8) -> u8 { if b >= 48 && b <= 57 { b - 48 } else if b >= 97 && b <= 102 { b - 87 } else { 255 } }
+
+
+// ---- Typing ----
+
+/// Reads a line. A secret one doesn't show. None if nothing more can be typed.
+fn ask_line_for(question: str, is_secret: bool) -> Option<Vec<u8>> needs { System } {
+    print(THE_TERMINAL, question)
+    let typed: Vec<u8> = []
+    while true {
+        let key = read_bytes(THE_TERMINAL, 0, 1)
+        if key.problem != 0 || key.data.len() == 0 { return .None }
+        let b = key.data[0]
+        if b == 13 || b == 10 { break }
+        if b == 127 || b == 8 {
+            if typed.len() > 0 { typed.truncate(typed.len() - 1); if !is_secret { print(THE_TERMINAL, "\x08 \x08") } }
+        } else if b == 21 {
+            if !is_secret { for _ in 0..typed.len() { print(THE_TERMINAL, "\x08 \x08") } }
+            typed = []
+        } else if b >= 32 && typed.len() < LONGEST_PASSWORD { typed.push(b); if !is_secret { print_bytes(THE_TERMINAL, [b]) } }
+    }
+    print(THE_TERMINAL, "\n")
+    .Some(typed)
+}
+
+fn text_from(data: Vec<u8>) -> str { std.text.from_utf8_lossy(data.view_of()) }
+fn same_bytes(a: Vec<u8>, b: Vec<u8>) -> bool {
+    if a.len() != b.len() { return false }
+    for i: u64 in 0..a.len() { if a[i] != b[i] { return false } }
+    true
+}

@@ -77,6 +77,7 @@ the commands, `demo` for a tour, and `off` or Ctrl-C to quit. Backspace works, C
 | `folder_calls.blood` | The ones about files that don't open them |
 | `grants.blood` | What each program is granted, by the list in it and by `/rights.txt` |
 | `people.blood` | Who a window and its programs belong to, and what that person may use. The `as` command |
+| `login.blood` | The kernel's half of logging in: who is at the screen, the passwords, and what each window runs |
 | `handles.blood` | What each program may use |
 | `full_screen.blood` | For programs that use the whole terminal, such as `vi`: single keys, its size, and time to save |
 | `pipes.blood` | What one program prints and another reads, for <code>&#124;</code> in the shell |
@@ -113,7 +114,7 @@ the commands, `demo` for a tour, and `off` or Ctrl-C to quit. Backspace works, C
 | `toolchain/` | Blood 0.0.28 for Apple Silicon Macs (official release), and our own compiler in `toolchain/own` |
 | `tools/builder/` | The assembler and linker that make the kernel, the programs and the UEFI file, in Blood |
 | `tools/on-ironworks/` | Makes Blood's compiler, and that assembler and linker, run on Ironworks, so it can build itself. `docs/userland.md` says how |
-| `tools/secure/` | Programs that use secure connections: `get` and `git`. `build.sh` makes them, and says what it needs |
+| `tools/secure/` | Programs that use AWS-LC's cryptography: `get`, `git` and `login`. `build.sh` makes them, and says what it needs |
 | `tools/browser/` | The programs `browser`, which shows web pages in a window, and `browse`, which shows their text. The engine is Blood Browser's, and isn't in here. `build.sh` says how to get it. Our changes contain pieces of it, so its MIT licence is in `LICENSE-blood-browser` |
 | `tools/git/` | Our Git. It works on the Mac too, which is how it's checked against the real one |
 
@@ -138,7 +139,8 @@ always does, and also needs Homebrew's `llvm@23` and Rust: our compiler and link
 
 ## Windows
 
-The desktop starts empty. The icon at the top left, or Ctrl-N, opens a terminal, up to six.
+Ironworks starts by asking who you are: see People, below. After that, the icon at the top left, or Ctrl-N, opens a terminal, up to six.
+`exit` closes it, and `logout` closes them all and asks again who you are.
 
 | To | Do this |
 |---|---|
@@ -319,14 +321,17 @@ If both sides changed the same lines, `git merge` and `git pull` say which files
 them how they should be, then `git add` the file and `git commit`. `git merge --abort` puts everything back instead.
 
 `git push` asks for an access token. On GitHub's website, make one under Settings, Developer settings, Fine-grained tokens. Let it
-reach only the repository you need, with Contents set to "Read and write". Ironworks can't paste from the Mac in its own window, so
-run `git push` in the Mac terminal you started it from, and paste the token there. It isn't shown and isn't saved.
+reach only the repository you need, with Contents set to "Read and write". Ironworks can't paste from the Mac in its own window. So put the
+token in a file on the Mac, type `off` in Ironworks, and run `./parallels.sh token FILE`.
 
-To paste it only once, put it in a file on the Mac, type `off` in Ironworks, and run `./parallels.sh token FILE`. That keeps it in
-`/bin/library/token.txt` on Ironworks's disk, and `git push` uses it for github.com only. No other program gets to read it, but the
-commands that are part of the kernel do, and so does anyone with the disk. So use a token that can't do much. `rm /bin/library/token.txt` removes it.
+That keeps it in `/home/atom/token.txt` on Ironworks's disk, and atom's `git push` uses it for github.com only. Each person has their own, and the supervisor's would be in
+`/home/supervisor`. No other program gets to read it, and `git add` refuses any file with your token in it. But the
+commands that are part of the kernel do read it, and so does anyone with the disk. So use a token that can't do much. To remove it, type
+`rm /home/atom/token.txt` at the kernel's prompt.
 
-`get`, `git`, `browser` and `browse` aren't made by `./run.sh`. `tools/secure/build.sh` makes the first two, and `tools/browser/build.sh` the others. Put them in `/bin`, with `library/certificates.pem`.
+Without that file, `git push` asks for the token, doesn't show it and doesn't save it. In the Mac terminal that you started Ironworks from, you can paste it.
+
+`get`, `git`, `login`, `browser` and `browse` aren't made by `./run.sh`. `tools/secure/build.sh` makes the first two and `login`, and `tools/browser/build.sh` the others. Put them in `/bin`, with `library/certificates.pem`.
 
 `fetch.blood` is the example to copy: `connect`, `send_data`, `wait_for_data`, then `hang_up`.
 
@@ -395,6 +400,10 @@ such as `./hello` or `/notes/hello`.
 | `primes 1000000` | Counts prime numbers with one thread, then on all cores, and says how long each took |
 | `time primes 1000000` | Runs another program, and says how long it took |
 | `sh` | A shell like the one on Unix: see below |
+| `memory`, `network` | Shows how much memory is used, or the network address |
+| `ping 1.1.1.1` | Checks that another computer answers. A name works too |
+| `cube` | Spins a cube until you press a key. It draws its own pixels, without the graphics card |
+| `off` | Switches the machine off |
 | `hello` | The smallest there is |
 | `trespass` | Tries to read the kernel's memory, and gets stopped |
 
@@ -408,10 +417,12 @@ Anything more has to be granted. Ironworks grants its own programs what they nee
 |---|---|---|
 | `folder` | Everything in the folder you're in, to read and change | `blood`, `builder`, `git`, `time` |
 | `folder:read` | The same, only to read | `ls`, `tree` |
-| `network` | Other computers | `browse`, `browser`, `get`, `git`, `time`, `sh` |
-| `window` | Drawing in its window | `browser`, `time`, `sh` |
+| `network` | Other computers | `browse`, `browser`, `get`, `git`, `network`, `ping`, `time`, `sh` |
+| `window` | Drawing in its window | `browser`, `cube`, `time`, `sh` |
 | `token` | Your access token for `git push` | `git`, `sh` |
 | `shell` | Acting for you: the whole disk, and Ctrl-C only stops what it started | `sh` |
+| `off` | Switching the machine off | `off`, `sh` |
+| `login` | Checking passwords, and letting people in | `login`. Don't grant it to anything else |
 | `names:read` | The other way round: the files you name are only to read | `cat`, `grep`, `head`, `ls`, `sort`, `tail`, `tree`, `wc` |
 
 If a program wants something it isn't granted, it's refused, and Ironworks tells you what to type to grant it. The `rights` command shows
@@ -435,7 +446,7 @@ That's a tree. Everything in `/projects` gets the network, but `filter` keeps th
 windows. Lines for one of Ironworks's own programs replace what's in the table, so `/bin/get` with nothing after it takes the network
 away from `get`.
 
-No program can change `/rights.txt` or anything in `/bin`, whatever it's granted. At the kernel's prompt, commands like `cp` and `vi` are part of the kernel, so they can.
+No program can change `/rights.txt` or anything in `/bin`, or read `/users.txt`, whatever it's granted. At the kernel's prompt, commands like `cp` and `vi` are part of the kernel, so they can.
 
 #### People
 
@@ -443,22 +454,39 @@ A program also belongs to somebody, and can never do more than that person may. 
 
 | Person | May use |
 |---|---|
-| `supervisor` | Everything. All windows are theirs when they open |
-| `atom` | `/home/atom` and `/shared`, the network, and drawing in windows |
+| `supervisor` | Everything. This one looks after the machine |
+| `atom` | `/home/atom` and `/shared`, the network, drawing in windows, their own access token, and switching off. This one is for everyday use |
 
-Everyone may read `/bin`. There's no login or password yet, so this can't keep a person out. It's there to try the limits: `as atom` at the
-kernel's prompt makes the programs you start in that window atom's, and goes to `/home/atom`. Then type `sh`, and look around. The
-kernel's prompt itself can still do everything. `as supervisor` goes back.
+Everyone may read `/bin`. The first time Ironworks starts with `login` in `/bin`, it asks you to choose both passwords. Atom's can be empty, and
+then it isn't asked for. After that it asks for a name and a password, and each window has the shell, in that person's folder. Each wrong
+password makes you wait longer, up to 30 seconds.
+
+| In the shell | What it does |
+|---|---|
+| `password` | Changes your password |
+| `kernel` | Asks for the supervisor's password, and opens the kernel's prompt in this window. `exit` there goes back to the shell |
+| `logout` | Closes all windows, and asks who is next. Save first: an editor only has time to put your changes in a `.save` file |
+
+If you forget a password, type `login password supervisor` in the Mac terminal that you started Ironworks from. That's the serial port. Its
+prompt is the kernel's and asks for no password, so close it with `serial off` if others can reach it. But then there's no way back in
+without the password, except from the Mac: run `./parallels.sh files` and delete `settings.txt`, which opens the serial port again.
+
+Without `login` and `/users.txt` on the disk, nobody is asked anything, and every window has the kernel's prompt. If only `login` is
+missing, nobody gets in, and the serial port is where to repair it.
+
+At the kernel's prompt:
 
 | Command | What it does |
 |---|---|
+| `as atom` | From now on, what you start in this window is for atom. The prompt itself can still do everything. `as supervisor` goes back |
+| `login password atom` | Sets a new password for atom, without asking for the old one |
 | `rights atom` | Shows what `atom` may use |
 | `rights give atom /music=folder:read` | Lets `atom` read everything in `/music`. With `=folder`, change it too |
 | `rights take atom network` | Takes the network away from `atom` |
 | `rights give /people/ann /home/ann=folder` | Adds `ann` |
 
 In `/rights.txt`, those are lines such as `/people/atom /home/atom=folder network`. A line for `/people` counts for everyone. A new right
-counts for programs that start after that. `atom` doesn't have the token, so `git push` needs the supervisor for now.
+counts for programs that start after that.
 
 A program can start others, and gives each one some of what it was handed itself: the same or less, never more. The new one
 also has to be granted it, so `time` can't be used to get round this. It can
@@ -474,9 +502,9 @@ it was. Ctrl-C in a window stops a program, and so does closing the window.
 
 ### The shell
 
-Type `sh`. What you had until then is the prompt of the kernel, which is for looking after the machine and may do anything. The
+Each window has it, once you've logged in. At the kernel's prompt, which is for looking after the machine and may do anything, type `sh`. The
 shell is a program. It can only hand on what it's granted, and each command is a program too, with its own grants: `cat` can read
-the files you name, and nothing else. `exit` or Ctrl-D goes back.
+the files you name, and nothing else. `exit` or Ctrl-D leaves it, which closes the window.
 
 | Type | What it does |
 |---|---|
@@ -488,7 +516,7 @@ the files you name, and nothing else. `exit` or Ctrl-D goes back.
 | `mkdir`, `mkdir -p a/b`, `touch` | Makes folders, and empty files |
 | `echo`, `date`, `sleep 5` | Prints words, prints the time, waits |
 | `vi notes.txt` | The editor, with the same keys as at the kernel's prompt |
-| `cd`, `pwd`, `help` | Part of the shell itself |
+| `cd`, `pwd`, `help` | Part of the shell itself. `cd` alone goes to your own folder |
 
 - `ls > list.txt` puts what a program prints in a file, and `>>` adds to one. The program isn't told which file, and can only add to it.
 - `ls | grep blood` gives what one program prints to the next, and they run at the same time. `sort < names.txt` reads from a file.

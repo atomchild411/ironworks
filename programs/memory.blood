@@ -1,0 +1,8 @@
+/// Shows how much memory is used.
+namespace programs
+
+@export("program_memory")
+pub fn memory_program(terminal: u64, _folder: u64, _words: u64, _words_size: u64) needs { System } {
+    let free = ask_machine(ASK_FREE_MEMORY)
+    print(terminal, "${(ask_machine(ASK_MEMORY) - free) / 1024} KiB in use or kept for reuse, ${free / 1024} KiB free\n")
+}

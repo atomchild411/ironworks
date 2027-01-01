@@ -121,7 +121,8 @@ priv fn cleaned(path: str) -> str {
     if p == "." || p == "" { "" } else { p }
 }
 
-priv fn add_files(asked: Vec<str>) needs { std.sys.Fs } fails { Stop } {
+priv fn add_files(asked: Vec<str>) needs { std.sys.Fs, Web } fails { Stop } {
+    let tokens = all_kept_tokens()
     if asked.len() == 0 { fail Stop { why: "say which files, or . for everything" } }
     let repo = open_here()?
     let _ = open_store(repo)?
@@ -145,7 +146,9 @@ priv fn add_files(asked: Vec<str>) needs { std.sys.Fs } fails { Stop } {
             for l in lines { if l.path == e.path { mode = l.mode } else { kept.push(l.clone()) } }
             lines = kept
             if !is_there("${repo.root}/${e.path}") { continue } // it's gone, so it's taken out
-            let oid = save_object(repo, git.ObjectKind.Blob, read_file("${repo.root}/${e.path}")?.view_of(), mut room)?
+            let data = read_file("${repo.root}/${e.path}")?
+            if has_token(data, tokens) { fail Stop { why: "${e.path} has your access token in it, so nothing was added. Anyone who gets the repository could use it" } }
+            let oid = save_object(repo, git.ObjectKind.Blob, data.view_of(), mut room)?
             lines.push(line_for(repo, e.path, mode, oid)?)
         }
         if !is_known {

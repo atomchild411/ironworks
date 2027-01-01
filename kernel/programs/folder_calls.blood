@@ -41,6 +41,7 @@ fn move_for_program(program: u64, place: Memory, address: u64, from_size: u64, t
     if from.len() == 0 || to.len() == 0 { return refuse(ANSWER_BAD_NAME) }
 
     if !may_use_path(program, place, from, true) || !may_use_path(program, place, to, true) { return refuse(ANSWER_NOT_ALLOWED) }
+    if is_home(from) || is_home(to) { note_wanted(program, WANTED_KEPT); return refuse(ANSWER_NOT_ALLOWED) }
     if (is_place_of_person(program, from) || is_place_of_person(program, to)) && !person_may_all(program) { note_not_for_person(program); return refuse(ANSWER_NOT_ALLOWED) }
     let target = look_at_file(to)
     if target.problem.len() == 0 && target.is_folder { return refuse(ANSWER_EXISTS) }

@@ -7,7 +7,7 @@ namespace ironworks
 
 const RIGHTS_USE: str = "Type rights, or rights browser, or rights give browser network, or rights take browser network.\n"
 const PEOPLE_USE: str = "Type rights atom, or rights give atom network, or rights give atom /shared=folder:read, or rights take atom /shared.\n"
-const RIGHTS_ABOUT: [str; 8] = ["the folder you're in, to read and change", "the folder you're in, to read", "other computers", "drawing in its window", "your access token for git push", "", "acting for you: the whole disk, and Ctrl-C only stops what it started", "the files you name are only to read, not to change"]
+const RIGHTS_ABOUT: [str; 10] = ["the folder you're in, to read and change", "the folder you're in, to read", "other computers", "drawing in its window", "your access token for git push", "", "acting for you: the whole disk, and Ctrl-C only stops what it started", "the files you name are only to read, not to change", "checking passwords, and letting people in", "switching the machine off"]
 
 fn rights_command(line: Vec<u64>) needs { Cpu, Place } {
     let words: Vec<Vec<u8>> = []
