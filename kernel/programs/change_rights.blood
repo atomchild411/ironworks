@@ -22,7 +22,7 @@ const GRANTS_TO_CHANGE: u64 = PERSON_GRANTS | GRANT_FOLDER | GRANT_READ_FOLDER
 /// `address` has the path and right after it the right, such as /people/atom and network. The result is 1 if it's
 /// done, and 0 if the answer was no.
 fn change_right_for_program(program: u64, address: u64, path_size: u64, word_size: u64, gives: bool) -> Answer needs { Cpu, Place } {
-    if Cpu.load64(program + P_GRANTS) & GRANT_RIGHTS == 0 || this_terminal() == 0 || login_state() != LOGIN_ON { return refuse(ANSWER_NOT_ALLOWED) }
+    if is_sealed() || Cpu.load64(program + P_GRANTS) & GRANT_RIGHTS == 0 || this_terminal() == 0 || login_state() != LOGIN_ON { return refuse(ANSWER_NOT_ALLOWED) }
     let person = person_at_screen()
     if person.len() == 0 { return refuse(ANSWER_NOT_ALLOWED) }
     let given = changed_path(program, address, path_size)
@@ -33,8 +33,16 @@ fn change_right_for_program(program: u64, address: u64, path_size: u64, word_siz
     if text.len() == 0 { return refuse(ANSWER_BAD_NAME) }
     let needs_password = person_called(person).grants & MAY_ALL == 0
 
-    let asked = ask_for_change(text, needs_password)
+    let asked = ask_for_change(text, if needs_password { "password" } else { "agree" })
     if asked != ANSWER_FINE { return refuse(asked) }
+    if !is_agreed() { return fine(0) }
+
+    let problem = if is_about_people(path) { write_person_rights(path, [word], gives) } else { write_rights(path, grant_called(word), gives) }
+    if problem.len() > 0 { refuse(ANSWER_FAILED) } else { fine(1) }
+}
+
+/// Once ask_for_change has opened the box. True if somebody agreed who may.
+fn is_agreed() -> bool needs { Cpu, Place } {
     let record = login_record()
     let state = CHANGE_ASKED
     while state == CHANGE_ASKED && !is_program_ending(Cpu.this_thread()) && !is_closing() {
@@ -46,10 +54,7 @@ fn change_right_for_program(program: u64, address: u64, path_size: u64, word_siz
     if state == CHANGE_ASKED { close_window(get64(record, CHANGE_WINDOW)) } // whoever wanted it is gone
     set64(record, CHANGE_STATE, NOTHING_ASKED)
     end_print(saved)
-    if state != CHANGE_ALLOWED { return fine(0) }
-
-    let problem = if is_about_people(path) { write_person_rights(path, [word], gives) } else { write_rights(path, grant_called(word), gives) }
-    if problem.len() > 0 { refuse(ANSWER_FAILED) } else { fine(1) }
+    state == CHANGE_ALLOWED
 }
 
 /// Some text from a program, or nothing if it has anything in it that could make the question look different from what it is.
@@ -103,10 +108,10 @@ fn words_for_grant(grant: u64) -> str {
     else if grant == GRANT_OFF { " switch the machine off" } else if grant == GRANT_FOLDER { " read and change everything in the folder it's started in" } else { " read everything in the folder it's started in" }
 }
 
-/// Opens the box. Returns what's wrong, or ANSWER_FINE.
-fn ask_for_change(text: Vec<u8>, needs_password: bool) -> u64 needs { Cpu, Place } {
+/// Opens the box. `kind` tells login what to ask for: agree, or a password, which for seal is about more than rights. Returns what's wrong, or ANSWER_FINE.
+fn ask_for_change(text: Vec<u8>, kind: str) -> u64 needs { Cpu, Place } {
     let record = login_record()
-    let line = bytes_of(if needs_password { "password " } else { "agree " })
+    let line = bytes_of("$kind ")
     for b in text { line.push(b) }
     if line.len() > LOGIN_RECORD_SIZE - CHANGE_TEXT { return ANSWER_TOO_BIG }
     let saved = begin_print()

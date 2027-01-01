@@ -244,6 +244,7 @@ fn show_person(path: Vec<u8>) needs { Cpu, Place } {
 fn change_person(path: Vec<u8>, words: Vec<Vec<u8>>, gives: bool) needs { Cpu, Place } {
     let name = last_name(path)
     if name.len() > LONGEST_PERSON || path.len() > person_place(name).len() { print("That name is too long, or has a / in it.\n"); return }
+    if is_same_name(name, bytes_of(SUPERVISOR)) { print("The supervisor may always do everything, so that can't change. The only way to end it is the command seal, and that's for good.\n"); return }
     for i: u64 in 2..words.len() {
         let none = Person { problem: "", is_there: false, grants: 0, places: [] }
         let is_folder_to_take = !gives && words[i][0] == 47

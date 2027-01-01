@@ -238,6 +238,7 @@ fn print_problem(terminal: u64, name: Vec<u8>, problem: u64) needs { System } {
 
 const MAY_SET_PASSWORDS: u64 = 1 << 32 // it was typed at the kernel's prompt
 const NOBODY_IS_HERE: u64 = 1 << 33 // at the screen
+const MACHINE_IS_SEALED: u64 = 1 << 34 // the supervisor can't do anything any more
 
 struct Who { name: Vec<u8>, facts: u64 }
 

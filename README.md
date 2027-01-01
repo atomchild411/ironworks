@@ -80,6 +80,7 @@ the commands, `demo` for a tour, and `off` or Ctrl-C to quit. Backspace works, C
 | `people.blood` | Who a window and its programs belong to, and what that person may use. The `as` command |
 | `overview.blood` | Who may do what, and what's running, for `admin` and `rights` to show |
 | `change_rights.blood` | Lets `admin` ask for a change, which you have to agree to |
+| `seal.blood` | The command `seal`, which takes the supervisor's power away for good |
 | `login.blood` | The kernel's half of logging in: who is at the screen, the passwords, and what each window runs |
 | `handles.blood` | What each program may use |
 | `full_screen.blood` | For programs that use the whole terminal, such as `vi`: single keys, its size, and time to save |
@@ -458,7 +459,7 @@ That's a tree. Everything in `/projects` gets the network, but `filter` keeps th
 windows. Lines for one of Ironworks's own programs replace what's in the table, so `/bin/get` with nothing after it takes the network
 away from `get`.
 
-No program can change `/rights.txt` or anything in `/bin`, or read `/users.txt`, whatever it's granted. At the kernel's prompt, commands like `cp` and `vi` are part of the kernel, so they can.
+No program can change `/rights.txt`, `/sealed.txt` or anything in `/bin`, or read `/users.txt`, whatever it's granted. At the kernel's prompt, commands like `cp` and `vi` are part of the kernel, so they can.
 
 #### People
 
@@ -497,6 +498,21 @@ At the kernel's prompt:
 | `rights give atom /music=folder:read` | Lets `atom` read everything in `/music`. With `=folder`, change it too |
 | `rights take atom network` | Takes the network away from `atom` |
 | `rights give /people/ann /home/ann=folder` | Adds `ann` |
+| `seal` | Takes the supervisor's power away for good. See below |
+
+#### Sealing a machine
+
+The supervisor can always do everything. `rights` can't take that away, and a line about `supervisor` in `/rights.txt` doesn't count, so you
+can't lock yourself out by mistake. For a machine that should stay as it is, such as a kiosk, there's one command that does it on purpose:
+`seal`. Use it in a window, after `supervisor`. It explains what you lose, and takes a sentence to type and the supervisor's password. Then the
+machine switches off, and from the next start:
+
+- Nobody can log in as supervisor or open the kernel's prompt, not even on the serial port.
+- Rights stay as they are, and nobody can add people or change what's in `/bin`.
+- Everyone else can still log in, with the rights they had. They can change their own password, but nobody can help if they forget it.
+
+**There's no command to undo it. But it only protects the running machine:** FAT32 can't keep another computer out. Whoever has the disk can
+read it there, and take the seal away by deleting `/sealed.txt`. If the disk can't be read at startup, the machine counts as sealed.
 
 In `/rights.txt`, those are lines such as `/people/atom /home/atom=folder network`. A line for `/people` counts for everyone. A new right
 counts for programs that start after that.

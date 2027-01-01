@@ -62,14 +62,15 @@ pub fn main() {}
 struct Form { title: str, buttons: Vec<str>, note: Vec<str>, labels: Vec<str>, typed: Vec<Vec<u8>>, secret: Vec<bool>, at: u64, wrong: str }
 
 fn let_someone_in() -> bool needs { System, Scrambler } {
+    let sealed = who_am_i().facts & MACHINE_IS_SEALED != 0
     let first = kept_password(bytes_of(SUPERVISOR))
-    if first.problem == NOT_FOUND { return choose_first_passwords() }
-    let form = Form { title: "Ironworks", buttons: [], note: [], labels: ["Name", "Password"], typed: [[], []], secret: [false, true], at: 0, wrong: "" }
+    if first.problem == NOT_FOUND && !sealed { return choose_first_passwords() }
+    let form = Form { title: "Ironworks", buttons: [], note: if sealed { ["This machine is sealed."] } else { [] }, labels: ["Name", "Password"], typed: [[], []], secret: [false, true], at: 0, wrong: "" }
     while fill_in(mut form) {
         let name = form.typed[0].clone()
         form.wrong = ""
         if !show_form(form) { return false }
-        let problem = check_password(name, form.typed[1].clone())
+        let problem = if sealed && same_bytes(name, bytes_of(SUPERVISOR)) { "The supervisor can't log in any more." } else { check_password(name, form.typed[1].clone()) }
         forget(mut form, 1)
         if problem.len() == 0 { return tell_kernel(name, FOR_SCREEN) }
         form.wrong = problem
@@ -80,7 +81,7 @@ fn let_someone_in() -> bool needs { System, Scrambler } {
 /// The kernel's words for the change come after whether it takes a password.
 fn ask_about_change(given: Vec<Vec<u8>>) -> bool needs { System, Scrambler } {
     let needs_password = !same_bytes(given[1], bytes_of("agree"))
-    let form = Form { title: "Change rights", buttons: if needs_password { ["Cancel"] } else { ["No", "Yes"] }, note: [], labels: [], typed: [], secret: [], at: 0, wrong: "" }
+    let form = Form { title: if same_bytes(given[1], bytes_of("seal")) { "Seal this machine" } else { "Change rights" }, buttons: if needs_password { ["Cancel"] } else { ["No", "Yes"] }, note: [], labels: [], typed: [], secret: [], at: 0, wrong: "" }
     let line = ""
     for i: u64 in 2..given.len() {
         // Names can be longer than a line.
@@ -203,6 +204,7 @@ fn add_line(mut text: Vec<u8>, kind: str, words: Vec<u8>) {
 }
 
 fn open_kernel_prompt() -> bool needs { System, Scrambler } {
+    if who_am_i().facts & MACHINE_IS_SEALED != 0 { print(THE_TERMINAL, "This machine is sealed, so nobody can be supervisor any more.\n"); return false }
     if !is_right_password(bytes_of(SUPERVISOR), "The supervisor's password: ") { return false }
     let name = bytes_of(SUPERVISOR)
     let memory = memory_with(name)
@@ -214,7 +216,7 @@ fn open_kernel_prompt() -> bool needs { System, Scrambler } {
 
 fn change_password(me: Who, name: Vec<u8>) -> bool needs { System, Scrambler } {
     if me.facts & MAY_SET_PASSWORDS == 0 {
-        if !same_bytes(name, me.name) { print(THE_TERMINAL, "To change someone else's, use the kernel's prompt.\n"); return false }
+        if !same_bytes(name, me.name) { print(THE_TERMINAL, "To change someone else's, type supervisor first.\n"); return false }
         if !is_right_password(name, "Your password now: ") { return false }
     }
     let secret = ask_for_new(name, !same_bytes(name, bytes_of(SUPERVISOR)))

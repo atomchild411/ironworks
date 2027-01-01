@@ -138,7 +138,7 @@ fn ask_to_change(mut a: Admin, r: Row) needs { System } {
     release(memory)
     a.said = if is_done { "It's changed. That counts for programs that start from now on." }
         else if problem == 0 { "" }
-        else if problem == NOT_ALLOWED { "From here, that only works once people log in. The command rights can change it at the kernel's prompt." }
+        else if problem == NOT_ALLOWED { if who_am_i().facts & MACHINE_IS_SEALED != 0 { "This machine is sealed, so rights stay as they are." } else { "From here, that only works once people log in. The command rights can change it at the kernel's prompt." } }
         else if problem == BAD_NAME { "That can't be changed from here. Use the command rights at the kernel's prompt." }
         else if problem == TOO_MANY { "Something else is being asked already, or there are too many windows." }
         else { "It couldn't be saved. Maybe the disk is full, or /rights.txt can't be read." }

@@ -1,0 +1,79 @@
+/// Sealing: taking the supervisor's power away for good, for a machine that should stay as it is, such as a kiosk.
+///
+/// Only the command `seal` does it, at the kernel's prompt in a window. It takes a warning, a sentence to type, and the
+/// supervisor's password. Nothing else can take anything from the supervisor: not `rights`, and not a line in /rights.txt.
+///
+/// A machine is sealed if /sealed.txt is there. Then nobody has `everything`, no kernel's prompt opens, not even on the serial
+/// port, and rights stay as they are. No program can change that file, and without a kernel's prompt nothing else can either.
+/// But FAT32 can't protect it from another computer: whoever has the disk can take the file away.
+///
+/// It's decided once, at startup, before any prompt opens. So after sealing, the machine switches off.
+namespace ironworks
+
+const SEALED_FILE: str = "/sealed.txt"
+const SEAL_SENTENCE: str = "seal this machine for good"
+
+/// Also for the serial port's interrupt, so it takes no lock.
+fn is_sealed() -> bool needs { Cpu, Place } {
+    let record = login_record()
+    record.size > 0 && get64(record, LOGIN_SEALED) == 1
+}
+
+/// If the disk can't be read, we can't tell. Then it counts as sealed, or damage would be a way in.
+fn decide_sealed() needs { Cpu, Place } {
+    let problem = look_at_file(bytes_of(SEALED_FILE)).problem
+    if is_not_there(problem) { return }
+    print(if problem.len() == 0 { "This machine is sealed, so there's no prompt here.\n" } else { "The disk can't be read, so this machine might be sealed. There's no prompt here until it can.\n" })
+    set64(login_record(), LOGIN_SEALED, 1) // after that, nothing goes out on the serial port
+    close_serial_prompt()
+}
+
+/// Waits until we know, just after startup.
+fn may_have_kernel_prompt() -> bool needs { Cpu, Place } {
+    while login_record().size > 0 && login_state() == LOGIN_UNKNOWN && !is_closing() { sleep_ms(10) }
+    !is_sealed()
+}
+
+fn seal_command(line: Vec<u64>) needs { Cpu, Place } {
+    let at: u64 = 0
+    if next_word(line, mut at).len() > 0 { print("Type seal, and nothing after it. It explains what it does first.\n"); return }
+    if this_terminal() == 0 || login_state() != LOGIN_ON || person_at_screen().len() == 0 {
+        print("Sealing takes the supervisor's password, so it only works in a window, after logging in. Type supervisor there, and then seal.\n")
+        return
+    }
+    let users = read_users()
+    if users.problem.len() > 0 { print("The passwords can't be read, so nothing is sealed. "); print(users.problem); return }
+    let rest: Vec<Vec<u8>> = []
+    for text in lines_of(users.data) {
+        let name = name_on_line(text)
+        let person = person_called(name)
+        if person.is_there && person.grants & MAY_ALL == 0 { rest.push(name) }
+    }
+    if rest.len() == 0 { print("Nobody but the supervisor has a password, so nobody could use this machine any more. Nothing is sealed.\nAdd someone first, with rights give and login password.\n"); return }
+
+    print("\n  *** WARNING: THIS CAN'T BE UNDONE ***\n\nSealing takes the supervisor's power away for good. After that, on this machine:\n")
+    print("  - nobody can log in as supervisor, or open the kernel's prompt\n  - the serial port has no prompt either\n")
+    print("  - nobody can change what people and programs may do, or add people\n")
+    print("  - nobody can put in new programs, or replace the ones in /bin\n")
+    print("  - nobody can set a password for someone who forgot theirs\n\n")
+    print("Who can still log in, with the rights they have now:\n")
+    for name in rest { show_name("  ", name, "\n") }
+    print("\nThe files stay. This protects the running machine, and not the disk: whoever\ntakes the disk out can read it on another computer, and undo this there.\n\n")
+    print("To go on, type: ")
+    print(SEAL_SENTENCE)
+    print("\nAnything else stops here.\n> ")
+    let typed = read_line([])
+    if !is_word(typed, 0, typed.len(), SEAL_SENTENCE) { print("Nothing is sealed.\n"); return }
+
+    let text = bytes_of("Seal this machine for good? Nobody can undo that.")
+    let asked = ask_for_change(text, "seal")
+    if asked != ANSWER_FINE { print("Another question is open, or there are too many windows. Nothing is sealed.\n"); return }
+    if !is_agreed() { print("Nothing is sealed.\n"); return }
+
+    let problem = save_file(bytes_of(SEALED_FILE), bytes_of("This machine is sealed: the supervisor can't do anything any more. See seal in the README of Ironworks.\n"))
+    if problem.len() > 0 { print("Nothing is sealed. "); print(problem); return }
+    write_held_files()
+    print("It's sealed. The machine switches off now, and is sealed from the next start.\n")
+    sleep_ms(1500)
+    switch_off()
+}

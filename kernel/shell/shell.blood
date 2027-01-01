@@ -34,6 +34,7 @@ pub fn blood_shell(_unused: u64) needs { Cpu, Place, Command, DiskCommand, Edito
 
 /// Until the window is closed, or you type exit, if there's something to go back to.
 fn kernel_prompt(can_leave: bool) needs { Cpu, Place, Command, DiskCommand, EditorThread, ProgramThread } {
+    if !may_have_kernel_prompt() { return }
     let t = terminal_at(this_terminal())
     Cpu.store64(t + T_AT_PROMPT, 1)
     if this_terminal() == 1 && !can_leave { print("Welcome to Ironworks! Type help for a list of commands.\n") } // the first window
@@ -166,6 +167,8 @@ fn run_command(line: Vec<u64>) needs { Cpu, Place, Command, DiskCommand, EditorT
         run_file_command(COMMAND_RIGHTS, line, end)
     } else if is_word(line, start, end, "as") {
         run_file_command(COMMAND_AS, line, end)
+    } else if is_word(line, start, end, "seal") {
+        run_file_command(COMMAND_SEAL, line, end)
     } else if is_word(line, start, end, "format") {
         run_file_command(COMMAND_FORMAT, line, end)
     } else if is_word(line, start, end, "disks") {
@@ -259,6 +262,7 @@ fn help() needs { Cpu, Place } {
     print("  rights    show what programs may do. rights P shows why for program P\n")
     print("  as        who the programs you start in this window are for, such as: as atom\n")
     print("  rights give P G  let program P use G, such as network. rights take P G takes it away\n")
+    print("  seal      take the supervisor's power away for good, such as for a kiosk. It explains that first\n")
     print("  format D  make disk D ready for files\n")
     print("  disks     list the disks\n")
     print("  read D S  show sector S of disk D\n")

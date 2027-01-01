@@ -5,7 +5,7 @@
 ///     /people/supervisor   everything
 ///     /people/atom         /home/atom=folder /shared=folder network window
 ///
-/// What's at /people itself counts for everyone. All may read /bin.
+/// The supervisor's can't change: see seal.blood. What's at /people itself counts for everyone. All may read /bin.
 ///
 /// A window's person is set when it opens, and only the kernel's prompt can change it. A program gets a copy of what
 /// its person may use when it starts, and hands that copy to what it starts. So a program can't change who it's for, and

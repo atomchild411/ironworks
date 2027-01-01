@@ -25,10 +25,11 @@ const LOGIN_NAME: u64 = 16
 const LOGIN_TURN: u64 = 48
 const LOGIN_TRIES: u64 = 56 // how often someone asked about a password since one was last right
 const RIGHTS_TURN: u64 = 64 // whoever changes /rights.txt has this one
-const CHANGE_STATE: u64 = 72 // these are in kernel/programs/change_rights.blood
-const CHANGE_WINDOW: u64 = 80
-const CHANGE_TEXT_SIZE: u64 = 88
-const CHANGE_TEXT: u64 = 96
+const LOGIN_SEALED: u64 = 72 // 1 if the machine is sealed: see seal.blood
+const CHANGE_STATE: u64 = 80 // these are in kernel/programs/change_rights.blood
+const CHANGE_WINDOW: u64 = 88
+const CHANGE_TEXT_SIZE: u64 = 96
+const CHANGE_TEXT: u64 = 104
 const LOGIN_RECORD_SIZE: u64 = 512
 
 // For LOGIN_STATE. Until we know, no window opens.
@@ -46,16 +47,18 @@ const ALLOW_CHANGE: u64 = 3
 
 const FROM_KERNEL_PROMPT: u64 = 1 << 32 // added to what CALL_WHO gives back
 const NOBODY_IS_HERE: u64 = 1 << 33
+const MACHINE_IS_SEALED: u64 = 1 << 34
 
 fn start_login() needs { Cpu, Place } { set_machine(LOGIN, shared_memory(LOGIN_RECORD_SIZE).start) }
 fn login_record() -> Memory needs { Cpu, Place } { Memory { start: machine(LOGIN), size: if machine(LOGIN) == 0 { 0 } else { LOGIN_RECORD_SIZE } } }
 
 /// Decides whether people have to log in. If we can't tell, they have to.
 fn decide_login() needs { Cpu, Place } {
+    decide_sealed()
     let users = look_at_file(bytes_of(USERS_FILE)).problem
     let program = look_at_file(bytes_of(LOGIN_PROGRAM)).problem
     let is_missing = is_not_there(users) && is_not_there(program)
-    set64(login_record(), LOGIN_STATE, if is_missing { LOGIN_OFF } else { LOGIN_ON })
+    set64(login_record(), LOGIN_STATE, if is_missing && !is_sealed() { LOGIN_OFF } else { LOGIN_ON })
 }
 fn is_not_there(problem: str) -> bool { problem == FILE_NOT_FOUND || problem == FOLDER_NOT_FOUND || problem == NO_DISK_YET }
 
@@ -106,7 +109,7 @@ fn look_after_window() needs { Cpu, Place, Command, DiskCommand, EditorThread, P
                 changed()
                 end_print(saved)
             } else if !is_closing() {
-                print("\nIf you can't log in, the kernel's prompt on the serial port can help.\nPress Enter to try again.\n")
+                print(if is_sealed() { "\nPress Enter to try again.\n" } else { "\nIf you can't log in, the kernel's prompt on the serial port can help.\nPress Enter to try again.\n" })
                 let _ = read_line([])
                 let saved = begin_print()
                 clear_terminal(t)
@@ -159,7 +162,7 @@ fn who_for_program(program: u64, address: u64, room: u64) -> Answer needs { Cpu,
     let is_first = Cpu.load64(program + P_STARTED_BY) == 0
     let at_prompt = is_first && Cpu.load64(terminal_at(number) + T_AT_PROMPT) == 1
     let nobody = is_first && number != 0 && !at_prompt && person_at_screen().len() == 0
-    fine(name.len() | (if at_prompt { FROM_KERNEL_PROMPT } else { 0 }) | (if nobody { NOBODY_IS_HERE } else { 0 }))
+    fine(name.len() | (if at_prompt { FROM_KERNEL_PROMPT } else { 0 }) | (if nobody { NOBODY_IS_HERE } else { 0 }) | (if is_sealed() { MACHINE_IS_SEALED } else { 0 }))
 }
 
 /// A name from a program, if it's one that a person can have. Otherwise nothing.
@@ -244,7 +247,7 @@ fn log_in_for_program(program: u64, address: u64, size: u64, what: u64) -> Answe
     let person = person_called(name)
     if !person.is_there { return refuse(ANSWER_BAD_NAME) }
     let record = login_record()
-    if number == 0 || record.size == 0 { return refuse(ANSWER_NOT_ALLOWED) }
+    if number == 0 || record.size == 0 || is_sealed() && is_same_name(name, bytes_of(SUPERVISOR)) { return refuse(ANSWER_NOT_ALLOWED) }
     if what == ALLOW_CHANGE {
         if person.grants & MAY_ALL == 0 || Cpu.load64(program + P_STARTED_BY) != 0 || !allow_change(number) { return refuse(ANSWER_NOT_ALLOWED) }
     } else if what == OPEN_KERNEL_PROMPT {

@@ -133,6 +133,10 @@ Changing rights is a right as well. A program doesn't have it unless it's grante
   the tree, like Admin in NDS. So the same rules and commands work for it.
 - **`atom`** is an ordinary user, with a folder and little else. If the limits don't hold, we notice it there first.
 
+**Nothing can take rights from the supervisor, except `seal`.** That's for a machine nobody should change any more, such as a kiosk. It's
+built, in `kernel/programs/seal.blood`, and the README says what it does. It's one command with a loud warning, and not a
+right you can take, because it should never happen by mistake. It can only be for good once we have a file system of our own that another computer can't change.
+
 **If the tree is damaged,** nobody has rights any more, and nobody could repair it. So the kernel might have to know by itself that the
 supervisor may do everything, for when the tree can't be read. Only that right would be built in, and never a password. *Not decided.* The
 questions are how you prove that you're the supervisor when the tree with your password is what's broken, and whether it should only
