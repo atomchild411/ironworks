@@ -63,15 +63,16 @@ pub fn sh(terminal: u64, folder: u64, _words: u64, _words_size: u64) needs { Sys
                     good = false
                     continue
                 }
-                if is_text(first, "kernel") || is_text(first, "password") { // what login does when it's started like this
+                if is_text(first, "supervisor") || is_text(first, "password") { // what login does when it's started like this
                     let stopped_it = false
                     let command = together[0].clone()
                     let words: Vec<Vec<u8>> = []
                     words.push(own_word("login"))
-                    for word in command.words { words.push(word.clone()) }
+                    words.push(if is_text(first, "supervisor") { own_word("kernel") } else { first.clone() })
+                    for i: u64 in 1..command.words.len() { words.push(command.words[i].clone()) }
                     command.words = words
                     good = run_together(terminal, here, [command], mut stopped_it)
-                    if good && is_text(first, "kernel") { return } // this window has the kernel's prompt next
+                    if good && is_text(first, "supervisor") { return } // this window has the kernel's prompt next
                     continue
                 }
                 if is_text(first, "cd") { good = change_to(terminal, folder, mut here, together[0].clone()); continue }
@@ -395,8 +396,8 @@ fn show_shell_help(output: u64) needs { System } {
     put_words_in(mut text, "Files:      ls  cat  cp  mv  rm  mkdir  touch  tree\n")
     put_words_in(mut text, "Text:       vi  echo  head  tail  grep  sort  wc\n")
     put_words_in(mut text, "Internet:   get  browse  browser  git\n")
-    put_words_in(mut text, "Other:      blood  time  date  sleep\n")
-    put_words_in(mut text, "The shell:  cd  pwd  help  exit  logout  password  kernel\n")
+    put_words_in(mut text, "Other:      rights  admin  blood  time  date  sleep\n")
+    put_words_in(mut text, "The shell:  cd  pwd  help  exit  logout  password  supervisor\n")
     put_words_in(mut text, "Programs:   their name, or ./name for one in this folder\n\n")
     put_words_in(mut text, "ls > list.txt puts it in a file, and >> adds to one. *.txt is every name that ends in .txt\n")
     put_words_in(mut text, "a | b gives what a prints to b, such as: ls | grep blood\n")

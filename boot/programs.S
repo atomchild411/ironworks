@@ -44,5 +44,6 @@ program memory
 program network
 program ping
 program admin
+program rights
 program cube
     .skip   48                      // no more

@@ -42,6 +42,9 @@ fn text_for_right(word: str) -> str {
     word.clone()
 }
 
+/// The same for a person.
+fn text_for_person(word: str) -> str { if word == "window" { "Drawing in windows" } else { text_for_right(word) } }
+
 fn source_text(right: Right, own: str) -> str {
     let place = if right.from == own { "" } else if right.from == "/people" { ", for everyone" } else { ", at ${right.from} and all below it" }
     if right.is_ours { "Comes with Ironworks$place" } else { "Set in /rights.txt$place" }
@@ -121,8 +124,8 @@ fn person_page(s: Subject) -> Vec<Row> {
         rows.push(change_row(ROW_YES, text, "", source_text(right, own), taking(right, own)))
     }
     for word in PERSON_CHOICES {
-        for right in s.rights { if right.word == word { rows.push(change_row(ROW_YES, text_for_right(word), "", source_text(right, own), taking(right, own))) } }
-        if !has_all && own != "/people" && !has_right(s, word) { rows.push(change_row(ROW_NO, text_for_right(word), "", "", "$own $word")) }
+        for right in s.rights { if right.word == word { rows.push(change_row(ROW_YES, text_for_person(word), "", source_text(right, own), taking(right, own))) } }
+        if !has_all && own != "/people" && !has_right(s, word) { rows.push(change_row(ROW_NO, text_for_person(word), "", "", "$own $word")) }
     }
     if !has_all { rows.push(row(ROW_YES, "/bin, to read", "", "Everyone may do that")) }
     add_filter(mut rows, s)

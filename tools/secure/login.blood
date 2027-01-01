@@ -3,7 +3,7 @@
 ///
 ///     login                  asks for a name and a password, when nobody is at the screen. The first time, it asks for new passwords
 ///     login password [NAME]  changes your own password. At the kernel's prompt, anyone's, without the old one
-///     login kernel           asks for the supervisor's password, and opens the kernel's prompt in this window
+///     login kernel           what `supervisor` in the shell runs. Asks for the supervisor's password, and opens the kernel's prompt in this window
 ///     login change ...       only the kernel can start this. Asks whether some rights may change: kernel/programs/change_rights.blood
 ///
 /// What's kept about a password is `scrypt 15 8 1 SALT HASH`, or `none` if it's empty. scrypt is made to be slow and to

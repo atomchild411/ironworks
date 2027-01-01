@@ -78,7 +78,7 @@ the commands, `demo` for a tour, and `off` or Ctrl-C to quit. Backspace works, C
 | `folder_calls.blood` | The ones about files that don't open them |
 | `grants.blood` | What each program is granted, by the list in it and by `/rights.txt` |
 | `people.blood` | Who a window and its programs belong to, and what that person may use. The `as` command |
-| `overview.blood` | Who may do what, and what's running, for `admin` to show |
+| `overview.blood` | Who may do what, and what's running, for `admin` and `rights` to show |
 | `change_rights.blood` | Lets `admin` ask for a change, which you have to agree to |
 | `login.blood` | The kernel's half of logging in: who is at the screen, the passwords, and what each window runs |
 | `handles.blood` | What each program may use |
@@ -427,7 +427,7 @@ Anything more has to be granted. Ironworks grants its own programs what they nee
 | `off` | Switching the machine off | `off`, `sh` |
 | `login` | Checking passwords, and letting people in | `login`. Don't grant it to anything else |
 | `names:read` | The other way round: the files you name are only to read | `cat`, `grep`, `head`, `ls`, `sort`, `tail`, `tree`, `wc` |
-| `rights` | Seeing who may do what, and what's running, and asking to change it | `admin` |
+| `rights` | Seeing who may do what, and what's running, and asking to change it | `admin`, `rights` |
 
 If a program wants something it isn't granted, it's refused, and Ironworks tells you what to type to grant it. The `rights` command shows
 all this, and changes it:
@@ -477,7 +477,7 @@ longer, up to 30 seconds.
 | In the shell | What it does |
 |---|---|
 | `password` | Changes your password |
-| `kernel` | Asks for the supervisor's password, and opens the kernel's prompt in this window. `exit` there goes back to the shell |
+| `supervisor` | Asks for the supervisor's password, and opens the kernel's prompt in this window. `exit` there goes back to the shell |
 | `logout` | Closes all windows, and asks who is next. Save first: an editor only has time to put your changes in a `.save` file |
 
 If you forget a password, type `login password supervisor` in the Mac terminal that you started Ironworks from. That's the serial port. Its
@@ -527,6 +527,7 @@ the files you name, and nothing else. `exit` or Ctrl-D leaves it, which closes t
 | `sort`, `sort -r` | Sorts lines, or the other way round |
 | `cp`, `mv`, `rm` | Copies, moves and deletes. `cp -r` and `rm -r` do whole folders |
 | `mkdir`, `mkdir -p a/b`, `touch` | Makes folders, and empty files |
+| `rights`, `rights browser` | Shows what you may do, or what `browser` can use when you start it |
 | `echo`, `date`, `sleep 5` | Prints words, prints the time, waits |
 | `vi notes.txt` | The editor, with the same keys as at the kernel's prompt |
 | `cd`, `pwd`, `help` | Part of the shell itself. `cd` alone goes to your own folder |

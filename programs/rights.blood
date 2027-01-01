@@ -1,0 +1,65 @@
+/// Shows what you may do: rights. With the name of a program, such as rights browser, what that can use when you start it.
+///
+/// It can't change anything. For that there's `admin`, and the command with the same name at the kernel's prompt.
+namespace programs
+
+@export("program_rights")
+pub fn rights_program(terminal: u64, _folder: u64, words: u64, words_size: u64) needs { System } {
+    let given = words_from(words, words_size)
+    let me = readable(who_am_i().name)
+    let facts = RightsFacts { problem: "", subjects: [], running: [] }
+    read_subjects(mut facts)
+    if facts.problem.len() > 0 { print(errors_to(), "${facts.problem}\n"); exit(1); return }
+    let mine = Subject { kind: "person", name: me.clone(), rights: [] }
+    for s in facts.subjects { if s.kind == "person" && is_same_word(s.name, me) { mine = s.clone() } }
+
+    if given.len() == 0 { print(terminal, rights_of_person(mine, "You are $me, and may use:")); print(terminal, "What you start can use less than this, but never more.\nFor a program's rights, type rights and its name.\n"); return }
+    let name = readable(given[0])
+    if given.len() > 1 { print(errors_to(), "Type rights, or rights and the name of one program. To change rights, use admin.\n"); exit(1); return }
+    for s in facts.subjects {
+        if s.kind == "person" || !is_same_word(s.name, name) && !is_same_word(s.name, "/bin/$name") { continue }
+        print(terminal, rights_of_program(s, mine))
+        return
+    }
+    for s in facts.subjects {
+        if s.kind != "person" || !is_same_word(s.name, name) { continue }
+        if !is_same_word(name, me) && !has_right(mine, "everything") { print(errors_to(), "This only shows your own rights. To see everyone's, use admin.\n"); exit(1); return }
+        print(terminal, rights_of_person(s, "${s.name} may use:"))
+        return
+    }
+    print(errors_to(), "$name: there's no program with that name in /bin, and nothing set for it\n")
+    exit(1)
+}
+
+fn rights_of_person(s: Subject, title: str) -> str {
+    let text = "$title\n"
+    if has_right(s, "everything") { return "$text  Everything\n" }
+    for right in s.rights {
+        let parts = folder_right(right.word)
+        if right.word == "filter" { continue }
+        text = "$text  ${if parts.0.len() == 0 { text_for_person(right.word) } else { "${parts.0}, to ${if parts.1 == "folder" { "read and change" } else { "read" }}" }}\n"
+    }
+    "$text  /bin, to read\n"
+}
+
+fn rights_of_program(s: Subject, mine: Subject) -> str {
+    let text = "When you start ${short_name(s.name)}, it can use:\n  Its terminal\n  /bin, to read\n  The files you name after it${if has_right(s, "names:read") { ", only to read" } else { "" }}\n"
+    let lost = ""
+    for i: u64 in 0..PROGRAM_RIGHTS.len() {
+        let word = PROGRAM_RIGHTS[i].clone()
+        if !has_right(s, word) || word == "names:read" || is_included(s, word) { continue }
+        let is_yours = !is_in_list(["network", "window", "token", "off"], word) || person_may(mine, word)
+        if is_yours { text = "$text  ${PROGRAM_RIGHTS_TEXT[i]}\n" } else { lost = "$lost  ${PROGRAM_RIGHTS_TEXT[i]}\n" }
+    }
+    if lost.len() > 0 { text = "${text}It would also use this, but you may not:\n$lost" }
+    if has_right(s, "folder") || has_right(s, "folder:read") || has_right(s, "shell") { text = "${text}For files, that's only what you may use yourself.\n" }
+    text
+}
+
+/// Names count as the same whether their letters are big or small, as in the kernel.
+fn is_same_word(a: str, b: str) -> bool {
+    if a.len() != b.len() { return false }
+    for i: u64 in 0..a.len() { if small_letter(a.byte(i)) != small_letter(b.byte(i)) { return false } }
+    true
+}
+fn small_letter(b: u8) -> u8 { if b >= 65 && b <= 90 { b + 32 } else { b } }

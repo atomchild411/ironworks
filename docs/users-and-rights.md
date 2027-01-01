@@ -205,6 +205,7 @@ Two rules, because tokens get stolen and people leave:
   elsewhere, if they're granted that folder.
 - **The window**, in `programs/admin/`. The kernel works out every right for it in `overview.blood`, with the functions that enforce
   them, so what it shows can't differ from what happens. It takes the right `rights`. Everyone may see the list, but only the supervisor sees other people's programs.
+- **The `rights` program**, in `programs/rights.blood`. In the shell, anyone can type it to see their own rights. The command at the kernel's prompt has the same name, and is the one that can change them.
 - **Changing rights from a program**, in `change_rights.blood`. A program only says what it wants. The kernel writes the question, and the program
   `login` asks it, in a box that no other program can draw in or type into. It takes a yes from the supervisor, and the supervisor's password from anyone else. So a program
   never sees the password and can't agree for you. `shell`, `login`, `rights`, `names:read` and what the supervisor may do can't be changed this way.

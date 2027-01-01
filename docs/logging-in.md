@@ -8,7 +8,7 @@ behind it.
 1. Ironworks starts with a box in the middle of the screen: your name, your password, and a button to power off.
 2. Every window you open then has the shell, in your own folder. `exit` closes the window.
 3. As `atom` you can change what's in your folder, read the programs, and use the network. The rest of the disk says no.
-4. To look after the machine, type `kernel`. It asks for the supervisor's password, and opens today's prompt in that window.
+4. To look after the machine, type `supervisor`. It asks for the supervisor's password, and opens today's prompt in that window.
 
 ## Decisions
 
@@ -65,7 +65,7 @@ may have. The kernel works that out where it already limits what a program is ha
 
 ### 7. One login for the screen, or one for each window
 
-- **One for the screen (chosen)**, like a Mac. `kernel` is the exception, for one window.
+- **One for the screen (chosen)**, like a Mac. `supervisor` is the exception, for one window.
 - One for each window is closer to Unix terminals, but it's easy to lose track of who you are in which.
 
 ## What changes for what you have
