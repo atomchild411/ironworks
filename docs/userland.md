@@ -158,9 +158,9 @@ What is missing, in order:
    can be up to 4 GB, and disks as big as FAT32 allows. Programs can start other programs.
 3. **ARM code for BloodOS. Done.** In our copy of the compiler, Blood writes every object
    file for the kernel and the programs itself. LLVM makes none of them.
-4. **Faster code from Blood's generator. First part done, to be finished.** It keeps values in registers, drops work that
-   isn't needed and uses 16-byte instructions for short runs of bytes. Lists, text and maps
-   still take two to three times as long as with LLVM. What's left is listed under "Speed work still to do".
+4. **Faster code from Blood's generator. Done.** It keeps values in registers, drops work that isn't needed, uses
+   16-byte instructions for short runs of bytes, and places small functions where they're used. Most things
+   take one to two times as long as with LLVM. What could still be gained is listed under "Speed work".
 5. **An assembler and a linker in Blood. Done.** `tools/builder` turns our assembly files into object files,
    links the kernel and the programs, and makes the UEFI file. `run.sh` uses it for every build but `debug`.
 6. **Build the kernel on BloodOS**, then the compiler. The proof is a compiler
@@ -213,18 +213,36 @@ know which parts of a function's stack memory belong together. The generator lis
 isn't on the list, or an instruction that isn't known, it keeps its plain code. A few dozen do, such as the
 ones that report crashes.
 
-#### Speed work still to do
+#### Speed work
 
-This comes next, now that the assembler and linker are done. The goal is for BloodOS to use Blood's generator every day.
+The goal was for BloodOS to use Blood's generator every day. Timed in QEMU on the same evening, in tenths of a
+nanosecond for each step:
 
-- Sorting with a rule of your own, short lists, text and maps: two to three times LLVM's time. Most of it goes to
-  small functions that are called instead of being placed inline: taking and giving back small blocks of memory,
-  adding a number to text, and comparing two things while sorting.
-- Adding to a list: about twice LLVM's time.
-- Functions that keep their plain code: those with an address above their own stack memory, those that don't give a
-  register back, and a few with instructions the optimiser doesn't know.
-- Raising the compiler's limits for placing functions inline didn't help, and made the kernel bigger.
-- Not measured yet: the network, the disks, and how long the compiler itself takes when built this way.
+| | Before inlining | Now | LLVM |
+|---|---|---|---|
+| Sort with a rule of your own | 1138-1202 | 430-448 | 534-546 |
+| Sort numbers | 123-137 | 94-98 | 58-59 |
+| Short list | 266 | 119-122 | 74-79 |
+| Text with numbers in it | 725-741 | 388-412 | 202-226 |
+| Map, add and look up | 218 | 110 | 76 |
+| Add to a list | 44-45 | 32-38 | 27-29 |
+| Read a list by number | 7 | 7 | 4 |
+| Bytes | 37 | 41 | 38 |
+| Primes | not noted | 24-25 | 22-23 |
+
+What made the difference: small functions are placed inline, also from other files. A function with one or two
+callers can be bigger, and one that calls what it's given can be much bigger, because then a sort's rule becomes
+part of the sort. Tables that never change are read where they are.
+
+What could still be gained:
+
+- Loops over lists and plain sorting: LLVM handles several steps at once, and this generator doesn't.
+- Text: the small functions that join pieces are still called one after another.
+- The kernel file is 8.1 MB, against 6.3 MB with LLVM.
+- A clean build takes 11 seconds, against 3.5 with the official compiler. Our compiler is built without optimisation
+  for now, which is probably part of that.
+- About 50 functions aren't fully optimised. Nearly all of them only run when something has crashed.
+- Not measured: the network and the disks.
 
 `parallels.sh` builds again before it starts, so `BLOOD` has to be set for it too. Otherwise it quietly
 goes back to the official compiler.
