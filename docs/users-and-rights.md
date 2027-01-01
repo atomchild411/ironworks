@@ -163,6 +163,35 @@ the same commands work on both.
 FAT32 can't store owners or rights. Disks that use it can still move files to and from a Mac, with one
 set of rights for the whole disk. Real use needs a file system of our own.
 
+## Giving and sharing files
+
+*An idea, and not built.* In Unix you copy a file to someone, and then there are two. Where rights are what counts, you can hand over the file itself. That's
+two different things:
+
+| | `share notes.txt ann` | `give notes.txt ann` |
+|---|---|---|
+| Whose it is afterwards | Still yours | Hers |
+| What she can do | Read it. Change it too, if you say so | Everything |
+| What you can do | Everything, and stop sharing | Nothing, unless she shares it with you |
+| Does she have to accept? | No | Yes |
+
+**Sharing needs no answer**, because it costs her nothing. The file shows up in a list of what's shared with her, and not among her own. She can take it
+off that list. She can't share it further unless you allow that.
+
+**Giving needs her yes.** Otherwise anyone could fill her space, or make her the owner of something she never wanted. Until she accepts,
+it's still yours, and you can take the offer back. If she says no, nothing has changed.
+
+What it has to get right:
+
+- **The kernel does it in one step.** A file never has two owners or none, even if the power goes.
+- **A program can't do it behind your back.** It takes a right of its own, which only the commands for it have.
+- **Stopping counts for a file that's open, too.** Today, a program that's running keeps what it has.
+
+What's in the way today: a file belongs to whoever's folder it's in, and FAT32 can't store anything else. So giving could work now, as a move
+from your folder to hers. Sharing one file would have to go by its name, and would break when you rename it. Done well, both need our own file system.
+
+*Not decided:* whether you can share with a group or everyone, whether folders work the same way, and whether sharing still works on a sealed machine.
+
 ## Several machines
 
 Machines can join together and share a tree. Each keeps a copy.
