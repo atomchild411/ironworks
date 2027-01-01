@@ -156,17 +156,19 @@ What is missing, in order:
 1. **Blood's runtime outside the kernel**, with threads. **Done:** this was step 3 above.
 2. **Room for a compiler.** **Done.** One program can use most of the machine's memory, files
    can be up to 4 GB, and disks as big as FAT32 allows. Programs can start other programs.
-3. **ARM code for BloodOS. Done, but slow.** In our copy of the compiler, Blood writes every object
+3. **ARM code for BloodOS. Done.** In our copy of the compiler, Blood writes every object
    file for the kernel and the programs itself. LLVM makes none of them.
-4. **Faster code from Blood's generator**, including the functions it turns down and the runtime.
-   Today those go through a simple translator that keeps every value in memory.
+4. **Faster code from Blood's generator. First part done, to be finished.** It keeps values in registers, drops work that
+   isn't needed and uses 16-byte instructions for short runs of bytes. Lists, text and maps
+   still take two to three times as long as with LLVM. What's left is listed under "Speed work still to do".
 5. **An assembler and a linker in Blood**, for our own assembly files, the kernel
    image and the UEFI file.
 6. **Build the kernel on BloodOS**, then the compiler. The proof is a compiler
    that builds itself and gets the same file twice.
 
 Steps 3 to 5 change Blood's compiler, so they need our own copy of it.
-### Where step 3 stands
+
+### Where steps 3 and 4 stand
 
 Our copy of the compiler is `blood-bloodos`, next to this folder, on the branch `bloodos`. Setting
 `BLOOD_NATIVE_ARM64=1` turns the generator on. Without it, the compiler writes exactly what an unchanged one
@@ -186,15 +188,36 @@ The code uses ARM's newer atomic instructions, so it needs ARMv8.1 or later. Eve
 
 | In Parallels, kernel and programs | LLVM | Blood |
 |---|---|---|
-| `primes 3000000`, one thread | 210 to 234 ms | 354 to 395 ms |
-| `primes 3000000`, 4 cores | 58 to 60 ms | 89 to 91 ms |
-| `sort 1000000` | 3 to 5 ms | 87 ms |
-| A small block of memory, taken and given back | 6 ns | about 200 ns |
-| `hello`, size on disk | 0.6 MB | 2.0 MB |
-| The kernel's UEFI file, with its programs | 5.2 MB | 17.1 MB |
+| `primes 4000000`, one thread | 310 to 381 ms | 325 to 411 ms |
+| `primes 4000000`, 4 cores | 87 to 90 ms | 99 to 101 ms |
+| `sort 1000000` | 7 to 25 ms | 18 to 36 ms |
+| Read a list by number | 0.9 ns | 1.1 ns |
+| Sort with a rule of your own, each thing | 43 ns | 126 ns |
+| A short list, made and dropped | 9 to 10 ns | 27 ns |
+| Put text together | 31 to 33 ns | 76 ns |
+| Look something up in a map | 7 to 8 ns | 23 ns |
+| The spinning cube | 60 frames a second | 60 frames a second |
+| The kernel, with its programs | 6.2 MB | 7.8 MB |
 
-So the generator has to get better before BloodOS should use it every day. Short loops over lists and
-the memory code lose the most. Nothing has measured the network or the disks yet.
+The five rows in ns are for one thing each, from a small test program that isn't part of BloodOS. Before step 4, the same kernel was 17.5 MB, and on QEMU `sort 1000000` took 82 ms instead of 16.
+
+What makes the code faster is in `compiler/emit/direct/tidy*.blood`. It works on finished machine code, so it has to
+know which parts of a function's stack memory belong together. The generator lists them. If a function uses a place that
+isn't on the list, or an instruction that isn't known, it keeps its plain code. A few dozen do, such as the
+ones that report crashes.
+
+#### Speed work still to do
+
+We're coming back to this after the assembler and linker. The goal is for BloodOS to use Blood's generator every day.
+
+- Sorting with a rule of your own, short lists, text and maps: two to three times LLVM's time. Most of it goes to
+  small functions that are called instead of being placed inline: taking and giving back small blocks of memory,
+  adding a number to text, and comparing two things while sorting.
+- Adding to a list: about twice LLVM's time.
+- Functions that keep their plain code: those with an address above their own stack memory, those that don't give a
+  register back, and a few with instructions the optimiser doesn't know.
+- Raising the compiler's limits for placing functions inline didn't help, and made the kernel bigger.
+- Not measured yet: the network, the disks, and how long the compiler itself takes when built this way.
 
 `parallels.sh` builds again before it starts, so `BLOOD` has to be set for it too. Otherwise it quietly
 goes back to the official compiler.
