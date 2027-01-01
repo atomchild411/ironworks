@@ -10,14 +10,16 @@ pub fn time(terminal: u64, _folder: u64, words: u64, words_size: u64) needs { Sy
     let rest: Vec<Vec<u8>> = []
     for i: u64 in 1..typed.len() { rest.push(typed[i].clone()) }
 
+    let gifts = all_i_got()
+    let errors = errors_to()
     let file = open_program(name)
     if file.problem != 0 { print_problem(terminal, name, file.problem); return }
     let start = ask_machine(ASK_CLOCK)
-    let program = start_program(file.result, all_i_got(), rest)
+    let program = start_program(file.result, gifts, rest)
     if program.problem != 0 { print_problem(terminal, name, program.problem); return }
     let ending = wait_for_program(program.result, FOREVER)
     let took = ask_machine(ASK_CLOCK) - start
 
-    print_bytes(terminal, name)
-    print(terminal, " ${ending_text(ending.result)}, after ${took / 1000000} ms\n")
+    print_bytes(errors, name)
+    print(errors, " ${ending_text(ending.result)}, after ${took / 1000000} ms\n")
 }

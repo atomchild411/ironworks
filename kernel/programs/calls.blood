@@ -58,6 +58,8 @@ const CALL_GO: u64 = 33 // folder's handle, address and size of a name. The resu
 const CALL_KEEP_GOING: u64 = 34 // from now on, Ctrl-C only stops what it started. And if it was typed before this, that's forgotten
 const CALL_WHERE: u64 = 35 // folder's handle, address and size of some room. The result is the size of the path that names start from
 
+const CALL_MAKE_PIPE: u64 = 36 // the result is the handle for reading. The one for writing is the next number
+
 const ASK_CLOCK: u64 = 0 // nanoseconds, from any moment. Only differences mean something
 const ASK_TIME: u64 = 1 // microseconds since 1970, or 0 if we don't know
 const ASK_CORES: u64 = 2
@@ -118,7 +120,14 @@ fn answer_call(program: u64, number: u64, a: u64, b: u64, c: u64, d: u64) -> Ans
         return fine(0)
     }
     if number == CALL_RANDOM { return random_for_program(program, a, b) }
-    if number == 0 || number > CALL_WHERE || number == CALL_KEEP_GOING || number > CALL_DELETE && number < CALL_START_PROGRAM { return refuse(ANSWER_NO_SUCH_CALL) }
+    if number == 0 || number > CALL_MAKE_PIPE || number == CALL_KEEP_GOING || number > CALL_DELETE && number < CALL_START_PROGRAM { return refuse(ANSWER_NO_SUCH_CALL) }
+
+    if number == CALL_MAKE_PIPE {
+        take_program_turn(program, P_FILES_TURN)
+        let made = pipe_for_program(program)
+        end_program_turn(program, P_FILES_TURN)
+        return made
+    }
 
     // The rest is about handles.
     take_program_turn(program, P_FILES_TURN)
@@ -140,9 +149,28 @@ fn answer_call(program: u64, number: u64, a: u64, b: u64, c: u64, d: u64) -> Ans
     if at != NO_HANDLE && (number == CALL_WRITE || number == CALL_READ || number == CALL_WAIT_FOR_CONNECTION || number == CALL_LOOK_UP) {
         let kind = get64(thing_at(program, place), THING_KIND)
         if kind == A_CONNECTION || kind == A_NETWORK { return answer_about_network(program, number, kind, allows, place, b, c, d) }
+        if (kind == A_PIPE_TO_READ || kind == A_PIPE_TO_WRITE) && (number == CALL_WRITE || number == CALL_READ) { return answer_about_pipe(program, number, kind, allows, a == 1, place, b, c) }
     }
     let answer = if at == NO_HANDLE { refuse(ANSWER_NOT_YOURS) } else { answer_about_handle(program, number, at, allows, place, b, c, d) }
     end_program_turn(program, P_FILES_TURN)
+    answer
+}
+
+/// Like connections, these can take a while. Takes over the files turn.
+fn answer_about_pipe(program: u64, number: u64, kind: u64, allows: u64, is_output: bool, place: u64, b: u64, c: u64) -> Answer needs { Cpu, Place } {
+    let is_right = if number == CALL_READ { kind == A_PIPE_TO_READ && allows & MAY_READ != 0 } else { kind == A_PIPE_TO_WRITE && allows & (MAY_WRITE | MAY_ADD) != 0 }
+    if !is_right { end_program_turn(program, P_FILES_TURN); return refuse(ANSWER_NOT_ALLOWED) }
+    let thing = thing_at(program, place)
+    let pipe = pipe_of(thing)
+    set64(thing, THING_USES, get64(thing, THING_USES) + 1) // so it stays, even if another thread closes the handle
+    end_program_turn(program, P_FILES_TURN)
+    let answer = if number == CALL_READ { read_from_pipe(program, pipe, b, c) } else { write_to_pipe(program, pipe, b, c) }
+    take_program_turn(program, P_FILES_TURN)
+    let _ = drop_use(program, place)
+    end_program_turn(program, P_FILES_TURN)
+    // A program that prints to a pipe has nothing left to do once nobody reads that, as with `primes 1000 | head -1`. Most
+    // programs don't look whether printing worked, so end it here.
+    if number == CALL_WRITE && is_output && answer.problem == ANSWER_CUT_OFF { end_program(program, NOBODY_READS, 0) }
     answer
 }
 
@@ -158,7 +186,7 @@ fn answer_about_handle(program: u64, number: u64, at: u64, allows: u64, place: u
         if handle_count(program) >= MOST_HANDLES { return refuse(ANSWER_TOO_MANY) }
         return fine(add_handle(program, place, b))
     }
-    if number == CALL_ASK { return fine(kind | get64(thing, THING_DATA_SIZE) << 3) }
+    if number == CALL_ASK { return fine(smaller(kind, A_PIPE_TO_READ) | get64(thing, THING_DATA_SIZE) << 3) }
 
     if number == CALL_WRITE {
         if allows & (MAY_WRITE | MAY_ADD) == 0 { return refuse(ANSWER_NOT_ALLOWED) }

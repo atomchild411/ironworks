@@ -208,7 +208,7 @@ fn load_program(program: u64, file: Memory, mut start: u64) -> str needs { Cpu, 
 /// Says why a program stopped, unless it simply ended.
 fn show_ending(name: Vec<u8>, program: u64) needs { Cpu, Place } {
     let problem = Cpu.load64(program + P_PROBLEM)
-    if problem == ENDED || problem == SAID_IT_FAILED || problem == COULD_NOT_SAVE { return }
+    if problem == ENDED || problem == SAID_IT_FAILED || problem == COULD_NOT_SAVE || problem == NOBODY_READS { return }
     let address = Cpu.load64(program + P_ADDRESS)
     let saved = begin_print()
     if problem == WAS_STOPPED { put_text("^C\n") }

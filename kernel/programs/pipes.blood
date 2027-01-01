@@ -1,0 +1,125 @@
+/// Pipes: what one program prints is what another reads. For | in the shell.
+///
+/// A pipe has two ends, and each is a thing that a handle can stand for. What was written and not read yet waits in a ring.
+/// When that's full, writing waits, so a pipe never takes more memory than it started with. When it's empty, reading
+/// waits. Once the last handle for writing is gone, and everything is read, reading says that it's the end.
+///
+/// The ends can belong to different programs, on different cores. The pipe's lock protects everything in its record. It's
+/// released together with the last end, so whoever uses it has to hold one.
+namespace ironworks
+
+const PIPE_LOCK: u64 = 0
+const PIPE_READERS: u64 = 64 // how many things stand for this end
+const PIPE_WRITERS: u64 = 72
+const PIPE_ADDED: u64 = 80 // bytes so far. Where they are in the ring is this modulo its size
+const PIPE_TAKEN: u64 = 88
+const PIPE_CHANGED: u64 = 96 // threads that wait for the pipe wait for this address
+const PIPE_HEADER: u64 = 128 // and then the ring
+
+fn pipe_of(thing: Memory) -> Memory needs { Cpu } { Memory { start: get64(thing, THING_DATA), size: PIPE_HEADER + RING_SIZE } }
+fn pipe_ring(pipe: Memory) -> Memory { part_of(pipe, PIPE_HEADER, RING_SIZE) }
+
+/// Makes one. The result is the handle for reading, and the one for writing is the next number. Needs the files turn.
+fn pipe_for_program(program: u64) -> Answer needs { Cpu, Place } {
+    if handle_count(program) + 2 > MOST_HANDLES { return refuse(ANSWER_TOO_MANY) }
+    if !has_memory_for(RING_SIZE * 2) { return refuse(ANSWER_TOO_BIG) }
+    let pipe = take_memory(PIPE_HEADER + RING_SIZE)
+    if pipe.size == 0 { return refuse(ANSWER_TOO_BIG) }
+    clear(part_of(pipe, 0, PIPE_HEADER))
+    set64(pipe, PIPE_READERS, 1)
+    set64(pipe, PIPE_WRITERS, 1)
+    let reading = hand_to(program, A_PIPE_TO_READ, [], Memory { start: pipe.start, size: 0 }, false, MAY_READ)
+    let _ = hand_to(program, A_PIPE_TO_WRITE, [], Memory { start: pipe.start, size: 0 }, false, MAY_WRITE)
+    fine(reading)
+}
+
+/// Another program gets this end too.
+fn share_pipe(pipe: Memory, kind: u64) needs { Cpu } {
+    let which = if kind == A_PIPE_TO_READ { PIPE_READERS } else { PIPE_WRITERS }
+    let saved = Cpu.lock(pipe.start)
+    set64(pipe, which, get64(pipe, which) + 1)
+    Cpu.unlock(pipe.start, saved)
+}
+
+fn let_go_of_pipe(pipe: Memory, kind: u64) needs { Cpu, Place } {
+    let which = if kind == A_PIPE_TO_READ { PIPE_READERS } else { PIPE_WRITERS }
+    let saved = Cpu.lock(pipe.start)
+    set64(pipe, which, get64(pipe, which) - 1)
+    let is_last = get64(pipe, PIPE_READERS) == 0 && get64(pipe, PIPE_WRITERS) == 0
+    Cpu.unlock(pipe.start, saved)
+    if is_last { release(pipe.start) } else { wake_for(pipe) }
+}
+
+/// Wakes whoever waits, in any program. This only needs the address, so the pipe may be gone by now.
+fn wake_for(pipe: Memory) needs { Cpu, Place } { let _ = wake_in_program(ANY_PROGRAM, pipe.start + PIPE_CHANGED, MOST_BUSY_THREADS) }
+
+/// Waits until there's something to read or the last writer is gone, or for writing, until there's room or the last reader
+/// is gone. Or until the program has to stop.
+fn wait_for_pipe(pipe: Memory, kind: u64) needs { Cpu, Place } {
+    let thread = Cpu.this_thread()
+    while true {
+        let _ = note_wait(thread, pipe.start + PIPE_CHANGED) // say that we're waiting before looking, as in wait_in_program
+        let saved = Cpu.lock(pipe.start)
+        let waiting = get64(pipe, PIPE_ADDED) - get64(pipe, PIPE_TAKEN)
+        let is_ready = if kind == A_PIPE_TO_READ { waiting > 0 || get64(pipe, PIPE_WRITERS) == 0 } else { waiting < RING_SIZE || get64(pipe, PIPE_READERS) == 0 }
+        Cpu.unlock(pipe.start, saved)
+        if is_ready || is_program_ending(thread) { break }
+        Cpu.request(REQUEST_WAIT_FOR_WAKE, FOREVER)
+    }
+    let _ = note_wait(thread, 0)
+}
+
+/// Reads what there is, and at most `size`. 0 bytes means it's the end.
+fn read_from_pipe(program: u64, pipe: Memory, address: u64, size: u64) -> Answer needs { Cpu, Place } {
+    if size > LONGEST_COPY { return refuse(ANSWER_TOO_BIG) }
+    if !can_use(program, address, size, true) { return refuse(ANSWER_BAD_MEMORY) }
+    if size == 0 { return fine(0) }
+    let room = take_memory(size) // the lock can't be held while we use the program's memory
+    if room.size == 0 { return refuse(ANSWER_FAILED) }
+    let count: u64 = 0
+    while true {
+        wait_for_pipe(pipe, A_PIPE_TO_READ)
+        let saved = Cpu.lock(pipe.start)
+        let taken = get64(pipe, PIPE_TAKEN)
+        let waiting = get64(pipe, PIPE_ADDED) - taken
+        let is_end = get64(pipe, PIPE_WRITERS) == 0
+        count = smaller(size, waiting)
+        if count > 0 {
+            copy_from_ring(pipe_ring(pipe), taken, part_of(room, 0, count))
+            set64(pipe, PIPE_TAKEN, taken + count)
+        }
+        Cpu.unlock(pipe.start, saved)
+        if waiting == RING_SIZE { wake_for(pipe) } // it was full
+        if count > 0 || is_end || is_program_ending(Cpu.this_thread()) { break } // otherwise another thread was quicker
+    }
+    let good = count == 0 || copy_to_program(program, address, part_of(room, 0, count))
+    return_memory(room)
+    if good { fine(count) } else { refuse(ANSWER_BAD_MEMORY) }
+}
+
+/// Writes as much as there's room for. The result is how much that was. If nobody will ever read it, that's CUT_OFF.
+fn write_to_pipe(program: u64, pipe: Memory, address: u64, size: u64) -> Answer needs { Cpu, Place } {
+    if size > LONGEST_COPY { return refuse(ANSWER_TOO_BIG) }
+    if size == 0 { return fine(0) }
+    let data = take_memory(size)
+    if data.size == 0 { return refuse(ANSWER_FAILED) }
+    if !copy_from_program(program, address, data) { return_memory(data); return refuse(ANSWER_BAD_MEMORY) }
+    let count: u64 = 0
+    while true {
+        wait_for_pipe(pipe, A_PIPE_TO_WRITE)
+        let saved = Cpu.lock(pipe.start)
+        let added = get64(pipe, PIPE_ADDED)
+        let waiting = added - get64(pipe, PIPE_TAKEN)
+        let is_cut = get64(pipe, PIPE_READERS) == 0
+        count = if is_cut { 0 } else { smaller(size, RING_SIZE - waiting) }
+        if count > 0 {
+            copy_to_ring(pipe_ring(pipe), added, part_of(data, 0, count))
+            set64(pipe, PIPE_ADDED, added + count)
+        }
+        Cpu.unlock(pipe.start, saved)
+        if count > 0 && waiting == 0 { wake_for(pipe) } // it was empty
+        if count > 0 || is_cut || is_program_ending(Cpu.this_thread()) { break }
+    }
+    return_memory(data)
+    if count > 0 { fine(count) } else { refuse(ANSWER_CUT_OFF) }
+}

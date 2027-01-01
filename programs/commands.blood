@@ -4,8 +4,11 @@ namespace programs
 /// Where to say what went wrong. With `ls > list.txt` that's still the terminal, and not the file. Call this before
 /// you open anything, because what you open could get the same number.
 fn errors_to() -> u64 needs { System } {
-    if System.call(CALL_ASK, THE_ERRORS, 0, 0, 0) == 0 && System.result() & 7 == A_TERMINAL { THE_ERRORS } else { THE_TERMINAL }
+    if handle_kind(THE_ERRORS) == A_TERMINAL { THE_ERRORS } else { THE_TERMINAL }
 }
+
+/// Whether something comes in from a | or <. Call this before you open anything, like `errors_to`.
+fn has_input() -> bool needs { System } { handle_kind(THE_ERRORS) == A_TERMINAL && handle_kind(THE_INPUT) != 0 }
 
 /// Ends the program and says that it didn't work, so `&&` goes no further. What it printed to a file is kept.
 fn end_badly() needs { System } {
@@ -137,14 +140,23 @@ fn lines_in(data: Vec<u8>) -> Vec<Vec<u8>> {
     lines
 }
 
-/// Everything in a file that was named. None, after saying why, if it can't be read.
+/// Everything in a file that was named, or for a name that is empty, what comes in from a | or <. None, after saying why, if it can't be read.
 fn named_file(folder: u64, name: Vec<u8>, errors: u64) -> Option<Vec<u8>> needs { System } {
-    let file = open_in(folder, name, MAY_READ)
+    let file = open_named(folder, name)
     if file.problem != 0 { complain(errors, name, file.problem); return .None }
     let all = read_all(file.result)
     let _ = close_handle(file.result)
     if all.problem != 0 { complain(errors, name, all.problem); return .None }
     .Some(all.data)
+}
+
+/// An empty name means what comes in. See `needs_names_or_input`.
+fn open_named(folder: u64, name: Vec<u8>) -> Reply needs { System } { if name.len() == 0 { Reply { problem: 0, result: THE_INPUT } } else { open_in(folder, name, MAY_READ) } }
+
+/// Without any names, the command works on what comes in, if something does.
+fn needs_names_or_input(mut options: Options, errors: u64, example: str) needs { System } {
+    if options.names.len() == 0 && has_input() { options.names.push([]) }
+    needs_name(options, errors, example)
 }
 
 fn needs_name(options: Options, errors: u64, example: str) needs { System } { if options.names.len() == 0 { print(errors, "Say which, such as: $example\n"); end_badly() } }

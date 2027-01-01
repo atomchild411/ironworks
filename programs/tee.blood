@@ -1,4 +1,4 @@
-/// Saves what you type in a file, until Ctrl-D.
+/// Saves what you type in a file, until Ctrl-D. After a | it saves what comes in, and passes it on.
 namespace programs
 
 const KEY_CTRL_D: u8 = 4
@@ -10,9 +10,11 @@ const KEY_DELETE: u8 = 127
 @export("program_tee")
 pub fn tee(terminal: u64, folder: u64, words: u64, words_size: u64) needs { System } {
     let names = words_from(words, words_size)
+    let is_passing = has_input()
     if names.len() == 0 { print(terminal, "Say which file to save it in, such as: tee notes.txt\n"); return }
     let file = open_in(folder, names[0], MAY_WRITE | OPEN_NEW)
     if file.problem != 0 { print_problem(terminal, names[0], file.problem); return }
+    if is_passing { pass_on(terminal, file.result); return }
     print(terminal, "Type away. Ctrl-D saves it, and Ctrl-C forgets it.\n")
 
     let line: Vec<u8> = [] // backspace works within this
@@ -35,4 +37,16 @@ pub fn tee(terminal: u64, folder: u64, words: u64, words_size: u64) needs { Syst
         if key == KEY_CTRL_D { break }
     }
     print(terminal, if close_handle(file.result) == 0 { "\nSaved.\n" } else { "\nIt couldn't be saved.\n" })
+}
+
+fn pass_on(terminal: u64, file: u64) needs { System } {
+    let done: u64 = 0
+    while true {
+        let part = read_bytes(THE_INPUT, done, LONGEST_COPY)
+        if part.problem != 0 || part.data.len() == 0 { break }
+        if write_bytes(file, part.data, done) != 0 { print(THE_ERRORS, "There's no room for more.\n"); end_badly() }
+        print_bytes(terminal, part.data)
+        done += part.data.len()
+    }
+    if close_handle(file) != 0 { print(THE_ERRORS, "It couldn't be saved.\n"); end_badly() }
 }

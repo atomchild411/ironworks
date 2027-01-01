@@ -43,6 +43,9 @@ const SAID_IT_FAILED: u64 = 9 // it ended by itself, and has said why
 const KERNEL_FAILED: u64 = 10
 const STACK_OVERFLOWED: u64 = 11
 const COULD_NOT_SAVE: u64 = 12 // it ended by itself, but a file it left open couldn't be saved
+const NOBODY_READS: u64 = 13 // it printed to a pipe, and the program that read from that is gone
+
+const ANY_PROGRAM: u64 = 0 // for wake_in_program, when the address is one of the kernel's
 
 /// Makes all of a program's threads stop. Only the first reason counts.
 fn end_program(program: u64, problem: u64, address: u64) needs { Cpu, Place } {
@@ -282,7 +285,7 @@ fn wake_in_program(program: u64, address: u64, most: u64) -> u64 needs { Cpu, Pl
     let saved = Cpu.lock(Place.scheduler_lock().raw())
     let thread = Cpu.load64(first + THREAD_NEXT)
     while thread != first && count < most {
-        if Cpu.load64(thread + THREAD_WAIT_ADDRESS) == address && Cpu.load64(thread + THREAD_PROGRAM) == program && Cpu.load64(thread + THREAD_WOKEN) == 0 {
+        if Cpu.load64(thread + THREAD_WAIT_ADDRESS) == address && (program == ANY_PROGRAM || Cpu.load64(thread + THREAD_PROGRAM) == program) && Cpu.load64(thread + THREAD_WOKEN) == 0 {
             Cpu.store64(thread + THREAD_WOKEN, 1)
             Cpu.store64(thread + THREAD_WOKEN_AT, probe_start())
             count += 1

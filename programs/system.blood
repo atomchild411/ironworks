@@ -72,6 +72,7 @@ const CALL_DESCRIBE_WINDOW: u64 = 32
 const CALL_GO: u64 = 33 // these three are for a shell
 const CALL_KEEP_GOING: u64 = 34
 const CALL_WHERE: u64 = 35
+const CALL_MAKE_PIPE: u64 = 36
 const ASK_CLOCK: u64 = 0
 const ASK_TIME: u64 = 1
 const ASK_CORES: u64 = 2
@@ -86,6 +87,7 @@ const THE_FOLDER: u64 = 2
 const THE_PROGRAMS: u64 = 3 // /bin, unless whoever started this one didn't give it that
 const THE_NETWORK: u64 = 4 // the same
 const THE_ERRORS: u64 = 5 // only from a shell: the terminal, when what you print goes to a file. Use `errors_to`
+const THE_INPUT: u64 = 6 // only from a shell: what comes before a | or after a <. Use `has_input`
 
 const MAY_READ: u64 = 1
 const MAY_WRITE: u64 = 2
@@ -93,7 +95,9 @@ const OPEN_NEW: u64 = 4
 const MAY_ADD: u64 = 8 // only at the end of a file
 const BY_WORDS: u64 = 16 // for a shell, when it gives a folder: the words are the files you named
 const A_TERMINAL: u64 = 1
+const A_FILE: u64 = 2
 const A_FOLDER: u64 = 3
+const A_PIPE: u64 = 7
 
 // What went wrong.
 const TOO_BIG: u64 = 4
@@ -259,9 +263,16 @@ fn random_bytes(count: u64) -> Option<Vec<u8>> needs { System } {
 /// A handle to give to a program you start, and what it may do with that: MAY_READ, MAY_WRITE or both.
 struct Gift { handle: u64, allows: u64 }
 
-/// What this program was handed, for one that it starts.
-fn all_i_got() -> Vec<Gift> {
-    [Gift { handle: THE_TERMINAL, allows: MAY_READ | MAY_WRITE }, Gift { handle: THE_FOLDER, allows: MAY_READ | MAY_WRITE }, Gift { handle: THE_PROGRAMS, allows: MAY_READ }, Gift { handle: THE_NETWORK, allows: MAY_READ | MAY_WRITE }]
+/// What kind of thing a handle stands for, or 0 if there's no such handle.
+fn handle_kind(handle: u64) -> u64 needs { System } { if System.call(CALL_ASK, handle, 0, 0, 0) == 0 { System.result() & 7 } else { 0 } }
+
+/// What this program was handed, for one that it starts. Call this before you open anything.
+fn all_i_got() -> Vec<Gift> needs { System } {
+    let output = handle_kind(THE_TERMINAL) // it can be a file or a pipe, if a shell started this
+    let gifts = [Gift { handle: THE_TERMINAL, allows: if output == A_TERMINAL { MAY_READ | MAY_WRITE } else { MAY_ADD } }, Gift { handle: THE_FOLDER, allows: MAY_READ | MAY_WRITE }, Gift { handle: THE_PROGRAMS, allows: MAY_READ }, Gift { handle: THE_NETWORK, allows: MAY_READ | MAY_WRITE }]
+    if handle_kind(THE_ERRORS) == A_TERMINAL { gifts.push(Gift { handle: THE_ERRORS, allows: MAY_READ | MAY_WRITE }) }
+    if handle_kind(THE_ERRORS) == A_TERMINAL && handle_kind(THE_INPUT) != 0 { gifts.push(Gift { handle: THE_INPUT, allows: MAY_READ }) }
+    gifts
 }
 
 /// Starts the program in an open file. It finds the gifts under the handles 1, 2 and so on, and can use nothing else. The
@@ -308,6 +319,7 @@ fn ending_text(reason: u64) -> str {
     if reason == 9 { return "failed" }
     if reason == 11 { return "was stopped, because its stack overflowed" }
     if reason == 12 { return "ended, but couldn't save a file" }
+    if reason == 13 { return "was stopped, because nobody reads what it prints" }
     "was stopped, because it did something that programs can't"
 }
 

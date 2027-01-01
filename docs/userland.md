@@ -66,9 +66,9 @@ They follow [users-and-rights.md](users-and-rights.md): a program can only use w
 The number goes in `x8` and the rest from `x0` on. The answer comes back in two parts: `x0` says what went wrong,
 or 0, and `x1` has the result. So a result can never be mistaken for a problem.
 
-There are 35 so far: end, write, read, open, close, share, ask, list, make a folder, delete, get memory,
+There are 36 so far: end, write, read, open, close, share, ask, list, make a folder, delete, get memory,
 return memory, clear memory but keep the addresses, start a thread, end a thread, wait for a number to change, wake whoever waits, ask about the machine, start a program, wait for a program, stop a program,
-move a file or folder, set a file's size, look at a file without opening it, list many files at once, get random numbers, connect to another computer, wait for a connection or for any of them, look up an address, show a picture, hear what happened in the window, describe the window, and three for a shell: go to another folder, keep going after Ctrl-C, and ask which folder it's in:
+move a file or folder, set a file's size, look at a file without opening it, list many files at once, get random numbers, connect to another computer, wait for a connection or for any of them, look up an address, show a picture, hear what happened in the window, describe the window, and three for a shell: go to another folder, keep going after Ctrl-C, and ask which folder it's in. The newest makes a pipe:
 `kernel/programs/calls.blood` has their numbers. Numbers are never reused, and a call never changes what it means. If one turns out wrong, it
 gets a replacement with a new number.
 
@@ -85,7 +85,13 @@ gets a replacement with a new number.
   that out, the same way as at its own prompt, so the shell can't get it wrong.
 - **`>` is a handle for a file in place of the terminal**, which only allows adding. Handle 5 is then the real terminal, for saying what went wrong.
 
-What's missing is a way for them to talk while they run: that's the messages in the list above. `|` in the shell needs it too.
+They can talk while they run through a pipe: `kernel/programs/pipes.blood`. Making one gives a handle for each end, and either can be
+handed to a program that's started. Up to 128 KB waits in it. When it's full, writing waits, so a fast program can't fill the memory.
+Reading says it's the end once nobody can write any more, so the shell closes its own ends after starting the programs. A program that
+prints to a pipe nobody reads is ended, without a message: that's how `cat big.txt | head -1` stops early. A pipe needs no grant. It
+only carries what a program could have printed anyway.
+
+What comes in is handle 6, after the terminal for errors, which is 5. Messages between programs, as in the list above, are still to do.
 
 ## What personalities need from us
 

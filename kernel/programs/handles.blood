@@ -21,6 +21,8 @@ const A_FOLDER: u64 = 3
 const A_NETWORK: u64 = 5 // all of it: other computers, by name. Writing means connecting, and reading means looking up addresses
 const A_CONNECTION: u64 = 6 // to another computer. THING_DATA is its record: see connections.blood
 const A_PROGRAM: u64 = 4 // one that this program started. THING_DATA is its record. Reading means waiting for it, writing means stopping it
+const A_PIPE_TO_READ: u64 = 7 // one end of a pipe. THING_DATA is its record: see pipes.blood
+const A_PIPE_TO_WRITE: u64 = 8 // the other end. CALL_ASK only has room for numbers up to 7, and says 7 for both
 
 const MOST_HANDLES: u64 = 256 // at a time
 const NO_HANDLE: u64 = 0xffffffff
@@ -134,7 +136,7 @@ fn store_changed(thing: Memory) -> str needs { Cpu, Place } {
 
 fn forget_thing(thing: Memory) needs { Cpu, Place } {
     let kind = get64(thing, THING_KIND)
-    if kind == A_PROGRAM { end_child(get64(thing, THING_DATA)) } else if kind == A_CONNECTION { let_go_of_connection(connection_of(thing)) } else { release(get64(thing, THING_DATA)) }
+    if kind == A_PROGRAM { end_child(get64(thing, THING_DATA)) } else if kind == A_CONNECTION { let_go_of_connection(connection_of(thing)) } else if kind == A_PIPE_TO_READ || kind == A_PIPE_TO_WRITE { let_go_of_pipe(pipe_of(thing), kind) } else { release(get64(thing, THING_DATA)) }
     release(get64(thing, THING_PATH))
     release(get64(thing, THING_NAMED))
     release(get64(thing, THING_START))

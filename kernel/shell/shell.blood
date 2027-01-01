@@ -366,6 +366,7 @@ fn state_name(state: u64) -> str {
     if state == WAITING_FOR_CLOCK { return "sleeping" }
     if state == WAITING_FOR_THREAD { return "waiting for a thread" }
     if state == WAITING_FOR_KEY { return "waiting for a key" }
+    if state == WAITING_FOR_WAKE { return "waiting for another program or thread" }
     "finished"
 }
 

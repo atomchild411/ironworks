@@ -5,16 +5,18 @@ namespace programs
 pub fn cat(terminal: u64, folder: u64, words: u64, words_size: u64) needs { System } {
     let errors = errors_to()
     let options = options_from(words, words_size, "", errors)
-    needs_name(options, errors, "cat notes.txt")
+    needs_names_or_input(mut options, errors, "cat notes.txt")
     let went_wrong = false
     for name in options.names {
-        let file = open_in(folder, name, MAY_READ)
+        let file = open_named(folder, name)
         if file.problem != 0 { complain(errors, name, file.problem); went_wrong = true; continue }
-        if look_at(folder, name).is_folder { complain(errors, name, WRONG_KIND); went_wrong = true; continue }
-        let size = file_size(file.result) // as it is now, because `cat a >> a` makes it longer
+        if handle_kind(file.result) == A_FOLDER { complain(errors, name, WRONG_KIND); went_wrong = true; continue }
+        let is_pipe = handle_kind(file.result) == A_PIPE
+        let size = if is_pipe { FOREVER } else { file_size(file.result) } // as it is now, because `cat a >> a` makes it longer
         let done: u64 = 0
         while done < size {
             let part = read_bytes(file.result, done, if size - done > LONGEST_COPY { LONGEST_COPY } else { size - done })
+            if is_pipe && part.problem == 0 && part.data.len() == 0 { break } // that was the end
             if part.problem != 0 || part.data.len() == 0 { complain(errors, name, part.problem); went_wrong = true; break }
             done += part.data.len()
             if write_bytes(terminal, part.data, 0) != 0 { print(errors, "There's no room for more.\n"); end_badly() }
@@ -45,10 +47,11 @@ pub fn tail(terminal: u64, folder: u64, words: u64, words_size: u64) needs { Sys
 fn show_end(terminal: u64, folder: u64, words: u64, words_size: u64, is_start: bool) needs { System } {
     let errors = errors_to()
     let options = options_from(words, words_size, "n", errors)
-    needs_name(options, errors, if is_start { "head -n 5 notes.txt" } else { "tail -n 5 notes.txt" })
+    needs_names_or_input(mut options, errors, if is_start { "head -n 5 notes.txt" } else { "tail -n 5 notes.txt" })
     let count = options.number ?? 10
     let went_wrong = false
     for name in options.names {
+        if is_start && name.len() == 0 { show_first_lines(terminal, count); continue }
         match named_file(folder, name, errors) {
             .Some(data) => {
                 if options.names.len() > 1 { print_bytes(terminal, name); print(terminal, ":\n") }
@@ -63,6 +66,20 @@ fn show_end(terminal: u64, folder: u64, words: u64, words_size: u64, is_start: b
     if went_wrong { end_badly() }
 }
 
+/// Shows the first lines of what comes in, and reads no more than it needs: what comes before the | may never end.
+fn show_first_lines(terminal: u64, count: u64) needs { System } {
+    let left = count
+    let done: u64 = 0 // for a file, that's where to go on. A pipe doesn't care
+    while left > 0 {
+        let part = read_bytes(THE_INPUT, done, LONGEST_COPY)
+        if part.problem != 0 || part.data.len() == 0 { return }
+        done += part.data.len()
+        let shown: Vec<u8> = []
+        for b in part.data { shown.push(b); if b == 10 { left -= 1; if left == 0 { break } } }
+        print_bytes(terminal, shown)
+    }
+}
+
 fn print_lines(terminal: u64, lines: Vec<Vec<u8>>, from: u64, to: u64) needs { System } {
     let all: Vec<u8> = []
     for i: u64 in from..to { for b in lines[i] { all.push(b) }; all.push(10) }
@@ -74,13 +91,14 @@ fn print_lines(terminal: u64, lines: Vec<Vec<u8>>, from: u64, to: u64) needs { S
 pub fn grep(terminal: u64, folder: u64, words: u64, words_size: u64) needs { System } {
     let errors = errors_to()
     let options = options_from(words, words_size, "inv", errors) // i first, so that n isn't about a number
+    if options.names.len() == 1 && has_input() { options.names.push([]) }
     if options.names.len() < 2 { print(errors, "Say what to look for, and in which files, such as: grep milk notes.txt\n"); end_badly() }
     let any_case = has_option(options, 105)
     let text = options.names[0].clone()
     let found = false
     for i: u64 in 1..options.names.len() {
         let name = options.names[i]
-        if look_at(folder, name).is_folder { complain(errors, name, WRONG_KIND); continue }
+        if name.len() > 0 && look_at(folder, name).is_folder { complain(errors, name, WRONG_KIND); continue }
         match named_file(folder, name, errors) {
             .Some(data) => {
                 let number: u64 = 0
@@ -114,7 +132,7 @@ fn has_text(line: Vec<u8>, text: Vec<u8>, any_case: bool) -> bool {
 pub fn sort(terminal: u64, folder: u64, words: u64, words_size: u64) needs { System } {
     let errors = errors_to()
     let options = options_from(words, words_size, "r", errors)
-    needs_name(options, errors, "sort names.txt")
+    needs_names_or_input(mut options, errors, "sort names.txt")
     let all: Vec<Vec<u8>> = []
     let went_wrong = false
     for name in options.names {

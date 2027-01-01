@@ -108,6 +108,7 @@ fn give_to_child(program: u64, child: u64, number: u64, asked: u64, words: Vec<u
             copy_into(data, 0, data_of(thing))
         }
     }
+    if kind == A_PIPE_TO_READ || kind == A_PIPE_TO_WRITE { data = Memory { start: pipe_of(thing).start, size: 0 }; share_pipe(pipe_of(thing), kind) }
     let given = hand_to(child, kind, path, data, false, allows)
     if given == 0 || !limit_thing(child, given, grants_for_child(child, thing), named, if get64(thing, THING_START_SIZE) > 0 { start_of(thing) } else { [] }) { ANSWER_TOO_BIG } else { ANSWER_FINE }
 }

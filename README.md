@@ -77,6 +77,7 @@ the commands, `demo` for a tour, and `off` or Ctrl-C to quit. Backspace works, C
 | `folder_calls.blood` | The ones about files that don't open them |
 | `grants.blood` | What each program is granted, by the list in it and by `/rights.txt` |
 | `handles.blood` | What each program may use |
+| `pipes.blood` | What one program prints and another reads, for <code>&#124;</code> in the shell |
 | `events.blood` | Where a program comes back into the kernel, and how it gets stopped |
 | `program_memory.blood` | Gives each program memory of its own, and more when it asks |
 | `program_threads.blood` | Threads of a program, and how they wait for each other |
@@ -388,7 +389,7 @@ such as `./hello` or `/notes/hello`.
 |---|---|
 | `wc notes.txt` | Counts the lines, words and bytes in files |
 | `tree` | Shows what's in the folder you're in, and in the folders inside it. `tree work` starts there |
-| `tee notes.txt` | Saves what you type, until Ctrl-D |
+| `tee notes.txt` | Saves what you type, until Ctrl-D. In the shell, after a <code>&#124;</code>, it saves what comes in and passes it on |
 | `primes 1000000` | Counts prime numbers with one thread, then on all cores, and says how long each took |
 | `time primes 1000000` | Runs another program, and says how long it took |
 | `sh` | A shell like the one on Unix: see below |
@@ -464,11 +465,13 @@ the files you name, and nothing else. `exit` or Ctrl-D goes back.
 | `cd`, `pwd`, `help` | Part of the shell itself |
 
 - `ls > list.txt` puts what a program prints in a file, and `>>` adds to one. The program isn't told which file, and can only add to it.
+- `ls | grep blood` gives what one program prints to the next, and they run at the same time. `sort < names.txt` reads from a file.
+  `cat`, `head`, `tail`, `grep`, `sort` and `wc` work on what comes in if you name no file, and `ls | tee list.txt` saves it on the way.
 - `a && b` does `b` only if `a` worked, and `a ; b` always.
 - `*` and `?` stand for any letters, and for one letter. Quotes keep words together: `cat "my notes.txt"`.
 - The up and down arrows bring back what you typed.
 - Programs can't change `/bin`, so putting one there takes the kernel's `cp`.
-- It can't do `|`, `<`, `&`, variables or scripts yet, and `vi` is only in the kernel so far.
+- It can't do `&`, `||`, variables or scripts yet, and `vi` is only in the kernel so far.
 
 ### Write your own
 

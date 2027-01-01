@@ -4,10 +4,12 @@ namespace programs
 @export("program_wc")
 pub fn wc(terminal: u64, folder: u64, words: u64, words_size: u64) needs { System } {
     let names = words_from(words, words_size)
-    if names.len() == 0 { print(terminal, "Say which file, such as: wc notes.txt\n") }
+    let errors = errors_to()
+    if names.len() == 0 && has_input() { names.push([]) }
+    if names.len() == 0 { print(errors, "Say which file, such as: wc notes.txt\n") }
     for name in names {
-        let file = open_in(folder, name, MAY_READ)
-        if file.problem != 0 { print_problem(terminal, name, file.problem); continue }
+        let file = open_named(folder, name)
+        if file.problem != 0 { complain(errors, name, file.problem); continue }
         let lines: u64 = 0
         let count: u64 = 0
         let size: u64 = 0
@@ -26,7 +28,7 @@ pub fn wc(terminal: u64, folder: u64, words: u64, words_size: u64) needs { Syste
             size += part.data.len()
         }
         let _ = close_handle(file.result)
-        if problem != 0 { print_problem(terminal, name, problem); continue }
+        if problem != 0 { complain(errors, name, problem); continue }
         print(terminal, "  $lines lines, $count words, $size bytes  ")
         print_bytes(terminal, name)
         print(terminal, "\n")
