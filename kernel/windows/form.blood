@@ -1,0 +1,159 @@
+/// The box in the middle of the screen where you log in: a few words, fields to type in, and a button to power off. It has no
+/// title or buttons of a window, and can't be moved or closed.
+///
+/// The program login says what's in it, as lines of text, and hears each key. Only that program can, and only while nobody is
+/// logged in. The form takes the place of the terminal's text, so anything that's printed there brings an ordinary window back.
+/// That's how you get to read why login doesn't work.
+///
+/// Each line starts with what it is:
+///
+///     #Ironworks     the name at the top
+///     -Some words    an explanation
+///     !Not right     something that went wrong. May be empty, which keeps its place free
+///     nName          the name of a field. With N, it's the one that gets what's typed
+///     =atom          what's in that field
+///     *8             the same for a secret one: only how many letters there are
+///
+/// The console's lock covers this, like the rest of the desktop.
+namespace ironworks
+
+const LARGEST_FORM: u64 = 1024 // bytes. It has to fit in a terminal's text
+const FORM_NOT_READY: u64 = 1 // for T_FORM: login is still starting, so show nothing
+
+const FORM_WIDTH: u64 = 360
+const FORM_EDGE: u64 = 24
+const FIELD_HEIGHT: u64 = 32
+const POWER_WIDTH: u64 = 104
+const POWER_HEIGHT: u64 = 30
+const DOT_STEP: u64 = 13
+
+// What a click sends to login, as keys that no keyboard has.
+const KEY_FIRST_FIELD: u64 = 0x80
+const KEY_POWER_OFF: u64 = 0xff
+
+/// A line of the form, and where it goes, from the top of the box.
+struct FormLine { kind: u64, from: u64, size: u64, top: u64 }
+struct FormPlace { lines: Vec<FormLine>, x: u64, y: u64, height: u64 }
+
+fn form_letter(t: u64, i: u64) -> u64 needs { Cpu } { Cpu.load8(t + T_TEXT + i) }
+fn has_form(t: u64) -> bool needs { Cpu } { Cpu.load64(t + T_FORM) != 0 }
+
+fn height_of_line(kind: u64) -> u64 {
+    if kind == 35 { 46 } else if kind == 61 || kind == 42 { FIELD_HEIGHT + 12 } else if kind == 33 { 28 } else { 23 } // # = * !
+}
+
+/// Works out where everything is. For drawing and for clicks, so that they always agree.
+fn place_form(t: u64) -> FormPlace needs { Cpu, Place } {
+    let size = smaller(Cpu.load64(t + T_FORM), LARGEST_FORM)
+    let lines: Vec<FormLine> = []
+    let top = FORM_EDGE
+    let from: u64 = 0
+    for i: u64 in 0..size {
+        if form_letter(t, i) != 10 { continue }
+        if i > from {
+            let kind = form_letter(t, from)
+            if (kind == 110 || kind == 78) && lines.len() > 0 && lines[lines.len() - 1].kind == 45 { top += 10 } // some room after an explanation
+            lines.push(FormLine { kind: kind, from: from + 1, size: i - from - 1, top: top })
+            top += height_of_line(kind)
+        }
+        from = i + 1
+    }
+    let height = top + POWER_HEIGHT + FORM_EDGE
+    FormPlace { lines: move lines, x: less(machine(SCREEN_WIDTH), FORM_WIDTH) / 2, y: larger(less(machine(SCREEN_HEIGHT), height) * 2 / 5, PANEL_HEIGHT), height: height }
+}
+
+fn is_on_power(place: FormPlace, x: u64, y: u64) -> bool {
+    is_inside(x, y, place.x + FORM_WIDTH - FORM_EDGE - POWER_WIDTH, place.y + place.height - FORM_EDGE - POWER_HEIGHT, POWER_WIDTH, POWER_HEIGHT)
+}
+
+/// The key that a click on the form stands for, or 0.
+fn form_key_at(t: u64, x: u64, y: u64) -> u64 needs { Cpu, Place } {
+    if Cpu.load64(t + T_FORM) == FORM_NOT_READY { return 0 }
+    let place = place_form(t)
+    if is_on_power(place, x, y) { return KEY_POWER_OFF }
+    let field: u64 = 0
+    for line in place.lines {
+        if line.kind != 61 && line.kind != 42 { continue }
+        if is_inside(x, y, place.x + FORM_EDGE, place.y + line.top, FORM_WIDTH - 2 * FORM_EDGE, FIELD_HEIGHT) { return KEY_FIRST_FIELD + field }
+        field += 1
+    }
+    0
+}
+
+fn add_form(mut pieces: Vec<Piece>, desktop: u64, t: u64, look: Look) needs { Cpu, Place } {
+    if Cpu.load64(t + T_FORM) == FORM_NOT_READY { return }
+    let place = place_form(t)
+    let left = place.x + FORM_EDGE
+    let wide = FORM_WIDTH - 2 * FORM_EDGE
+    add_shadow(mut pieces, place.x, place.y, FORM_WIDTH, place.height, look.shadow)
+    add_sheet(mut pieces, place.x, place.y, FORM_WIDTH, place.height, look.paper, look.line)
+
+    let is_chosen = false // whether the field that comes next is the one you're typing in
+    for line in place.lines {
+        let y = place.y + line.top
+        if line.kind == 35 { // the name, in the middle and bigger
+            let size: u64 = 4
+            let x = place.x + less(FORM_WIDTH, line.size * TEXT_WIDTHS[size]) / 2
+            for i: u64 in 0..line.size { add_form_letter(mut pieces, form_letter(t, line.from + i), size, x + i * TEXT_WIDTHS[size], y, look.ink) }
+        } else if line.kind == 61 || line.kind == 42 {
+            add_sheet(mut pieces, left, y, wide, FIELD_HEIGHT, look.paper, if is_chosen { look.accent } else { look.soft_line })
+            let end = if line.kind == 61 { add_form_text(mut pieces, t, line, left + 10, y + 6, look.ink) } else { add_form_dots(mut pieces, t, line, left + 10, y + 12, look.ink) }
+            if is_chosen { add_shape(mut pieces, SOLID, end + 1, y + 7, 2, FIELD_HEIGHT - 14, look.accent) }
+        } else {
+            is_chosen = line.kind == 78 // N
+            let x = left
+            for i: u64 in 0..line.size { x = add_label_letter(mut pieces, MENUS, x, y, form_letter(t, line.from + i), if line.kind == 33 { look.accent } else if line.kind == 45 { look.ink } else { look.dim }) }
+        }
+    }
+
+    let is_pointed_at = is_on_power(place, Cpu.load64(desktop + POINTER_X), Cpu.load64(desktop + POINTER_Y)) && Cpu.load64(desktop + POINTER_SHOWN) == 1
+    let x = place.x + FORM_WIDTH - FORM_EDGE - POWER_WIDTH
+    let y = place.y + place.height - FORM_EDGE - POWER_HEIGHT
+    add_sheet(mut pieces, x, y, POWER_WIDTH, POWER_HEIGHT, if is_pointed_at { look.ink } else { look.paper }, look.line)
+    let words = "Power Off"
+    let across: u64 = 0
+    for i: u64 in 0..words.len() { across += label_width(MENUS, words.byte(i).to_u64()) }
+    let _ = add_label(mut pieces, MENUS, x + less(POWER_WIDTH, across) / 2, y + (POWER_HEIGHT - LABEL_HEIGHT) / 2, words, words.len(), if is_pointed_at { look.paper } else { look.ink })
+}
+
+fn add_form_letter(mut pieces: Vec<Piece>, letter: u64, size: u64, x: u64, y: u64, colour: u64) {
+    let shape = shape_of(letter, size)
+    if shape != NOTHING { add_shape(mut pieces, shape, x, y, TEXT_WIDTHS[size], TEXT_HEIGHTS[size], colour) }
+}
+
+/// What's in a field, or its end if it doesn't fit. Returns where the next letter goes.
+fn add_form_text(mut pieces: Vec<Piece>, t: u64, line: FormLine, x: u64, y: u64, colour: u64) -> u64 needs { Cpu } {
+    let across = TEXT_WIDTHS[USUAL_SIZE]
+    let count = smaller(line.size, (FORM_WIDTH - 2 * FORM_EDGE - 24) / across)
+    for i: u64 in 0..count { add_form_letter(mut pieces, form_letter(t, line.from + line.size - count + i), USUAL_SIZE, x + i * across, y, colour) }
+    x + count * across
+}
+
+fn add_form_dots(mut pieces: Vec<Piece>, t: u64, line: FormLine, x: u64, y: u64, colour: u64) -> u64 needs { Cpu } {
+    let count: u64 = 0
+    for i: u64 in 0..smaller(line.size, 4) { count = count * 10 + less(form_letter(t, line.from + i), 48) }
+    count = smaller(count, (FORM_WIDTH - 2 * FORM_EDGE - 24) / DOT_STEP)
+    for i: u64 in 0..count { add_shape(mut pieces, MARK, x + i * DOT_STEP, y, 8, 8, colour) }
+    x + count * DOT_STEP
+}
+
+/// Shows what login wants to ask. Only for a login that the kernel started, in a window, while nobody is at the screen.
+fn show_form_for_program(program: u64, address: u64, size: u64) -> Answer needs { Cpu, Place } {
+    let number = this_terminal()
+    if !may_log_in(program) || number == 0 || Cpu.load64(program + P_STARTED_BY) != 0 || person_at_screen().len() > 0 { return refuse(ANSWER_NOT_ALLOWED) }
+    if size < 2 || size > LARGEST_FORM { return refuse(ANSWER_TOO_BIG) }
+    let memory = take_memory(size)
+    if memory.size == 0 { return refuse(ANSWER_FAILED) }
+    let form: Vec<u8> = if copy_from_program(program, address, memory) { list_from(memory) } else { [] }
+    return_memory(memory)
+    if form.len() == 0 { return refuse(ANSWER_BAD_MEMORY) }
+    for b in form { if b != 10 && (b < 32 || b > 126) { return refuse(ANSWER_BAD_NAME) } }
+    let t = terminal_at(number)
+    let saved = begin_print()
+    clear_terminal(t)
+    for i: u64 in 0..form.len() { Cpu.store8(t + T_TEXT + i, form[i].to_u64()) }
+    Cpu.store64(t + T_FORM, form.len())
+    changed()
+    end_print(saved)
+    fine(0)
+}

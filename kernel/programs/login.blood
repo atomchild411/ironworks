@@ -6,7 +6,7 @@
 ///
 /// That's kept in /users.txt: a name on each line, and after it whatever login made of the password. No program can reach
 /// that file. If it's there, or login is, Ironworks starts by asking who you are. Without either, every window has the
-/// kernel's prompt, as before there were people. If you can't log in, the kernel's prompt on the serial port helps.
+/// kernel's prompt, as before there were people. What it looks like is in kernel/windows/form.blood. If you can't log in, the kernel's prompt on the serial port helps.
 ///
 /// One person is at the screen at a time. The console's lock protects who that is, and a turn protects the file and the
 /// count of wrong tries.
@@ -75,7 +75,11 @@ fn offer_login() needs { Cpu, Place } {
     let saved = begin_print()
     let is_needed = login_state() == LOGIN_ON && has_to_log_in()
     for number: u64 in 1..MOST_TERMINALS { if Cpu.load64(terminal_at(number) + T_STATE) != T_FREE { is_needed = false } }
-    if is_needed { open_new_window() }
+    if is_needed {
+        open_new_window()
+        let front = front_window()
+        if front != NO_WINDOW { Cpu.store64(terminal_at(front) + T_FORM, FORM_NOT_READY) }
+    }
     end_print(saved)
 }
 
@@ -87,7 +91,6 @@ fn look_after_window() needs { Cpu, Place, Command, DiskCommand, EditorThread, P
         let name = person_at_screen()
         if name.len() == 0 {
             set_person_of(t, []) // login needs no rights but its own
-            if serial_is_on() { print("The serial port has the kernel's prompt, and asks for no password.\nTo close it, type serial off at the kernel's prompt.\n\n") }
             run_program_command(RUN_PROGRAM, line_of_text(LOGIN_PROGRAM), 0)
             if person_at_screen().len() > 0 {
                 let saved = begin_print()
@@ -97,6 +100,11 @@ fn look_after_window() needs { Cpu, Place, Command, DiskCommand, EditorThread, P
             } else if !is_closing() {
                 print("\nIf you can't log in, the kernel's prompt on the serial port can help.\nPress Enter to try again.\n")
                 let _ = read_line([])
+                let saved = begin_print()
+                clear_terminal(t)
+                Cpu.store64(t + T_FORM, FORM_NOT_READY)
+                changed()
+                end_print(saved)
             }
             continue
         }

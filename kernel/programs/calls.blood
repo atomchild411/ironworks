@@ -72,6 +72,7 @@ const CALL_LOG_OUT: u64 = 43 // only for a shell
 const CALL_SWITCH_OFF: u64 = 44 // the terminal's handle
 const CALL_NETWORK_FACTS: u64 = 45 // the network's handle, address of 80 bytes of room: see login.blood
 const CALL_PING: u64 = 46 // the network's handle, an internet address as one number. The result is how long it took, in nanoseconds
+const CALL_SHOW_FORM: u64 = 47 // address and size of lines that say what to ask: see kernel/windows/form.blood. Only for login
 
 const ASK_CLOCK: u64 = 0 // nanoseconds, from any moment. Only differences mean something
 const ASK_TIME: u64 = 1 // microseconds since 1970, or 0 if we don't know
@@ -139,6 +140,7 @@ fn answer_call(program: u64, number: u64, a: u64, b: u64, c: u64, d: u64) -> Ans
     if number == CALL_SET_PASSWORD { return set_password_for_program(program, a, b, c) }
     if number == CALL_LOG_IN { return log_in_for_program(program, a, b, c) }
     if number == CALL_LOG_OUT { return log_out_for_program(program) }
+    if number == CALL_SHOW_FORM { return show_form_for_program(program, a, b) }
     if number == 0 || number > CALL_PING || number == CALL_KEEP_GOING || number > CALL_DELETE && number < CALL_START_PROGRAM { return refuse(ANSWER_NO_SUCH_CALL) }
 
     if number == CALL_MAKE_PIPE {

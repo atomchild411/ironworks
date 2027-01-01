@@ -5,7 +5,7 @@ behind it.
 
 ## What you'd notice
 
-1. Ironworks starts with a window that asks who you are: your name, then your password.
+1. Ironworks starts with a box in the middle of the screen: your name, your password, and a button to power off.
 2. Every window you open then has the shell, in your own folder. `exit` closes the window.
 3. As `atom` you can change what's in your folder, read the programs, and use the network. The rest of the disk says no.
 4. To look after the machine, type `kernel`. It asks for the supervisor's password, and opens today's prompt in that window.
@@ -59,8 +59,8 @@ may have. The kernel works that out where it already limits what a program is ha
 
 ### 6. The serial port
 
-- **It keeps the kernel's prompt and asks nothing, for now (chosen).** It's very handy for debugging. While it's on, the login screen
-  says so. `serial off` closes it, as it does today.
+- **It keeps the kernel's prompt and asks nothing, for now (chosen).** It's very handy for debugging. The README says so, and not the login box,
+  which only has what you need to log in. `serial off` closes it, as it does today.
 - Before Ironworks runs on a machine that others can reach, it has to start switched off.
 
 ### 7. One login for the screen, or one for each window
@@ -106,7 +106,10 @@ Steps 1 and 2 matter most. If they have a hole, a login screen only hides it.
   No program can read it, not even `login`.
 - **Only a `login` that the kernel started itself can say who is at the screen**, and only while nobody is. The kernel's prompt opens only
   when the window's own shell started `login`, and only after that shell ends, so no program is left running next to it.
-- **What `login` can't prevent:** any program can print "Password:" and wait. Only type yours where `login` asked for it. A key that always
+- **The kernel draws the box**, in `kernel/windows/form.blood`, from a few lines of text that `login` sends. It never gets the password, only how
+  many letters it has. No other program can show that box, and no window opens while it's there.
+- **If `login` can't run or has something to explain**, its words show in an ordinary window instead.
+- **What this can't prevent:** a program can draw something that looks like it in its own window, or print "Password:" and wait. A key that always
   leads to the real one would fix that.
 - **If nothing can be read, nobody gets in.** Windows only have the kernel's prompt if both `login` and `/users.txt` are missing.
 

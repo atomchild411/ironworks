@@ -23,6 +23,12 @@ const SUPERVISOR: str = "supervisor"
 const FOR_SCREEN: u64 = 1 // for CALL_LOG_IN
 const FOR_KERNEL_PROMPT: u64 = 2
 
+// What next_key gives back, besides letters. The kernel sends the first two for clicks.
+const FIRST_FIELD: u64 = 0x80
+const POWER_OFF: u64 = 0xff
+const WINDOW_CLOSED: u64 = 256
+const NO_KEY_YET: u64 = 258
+
 @export("program_keep")
 pub fn keep() -> bool { provide { Keep } { Keep.login().is_null() } }
 
@@ -45,33 +51,106 @@ pub fn login_program(_terminal: u64, _folder: u64, words: u64, size: u64) {
 
 pub fn main() {}
 
+/// What the box on the screen has in it. The kernel draws it: see kernel/windows/form.blood.
+struct Form { note: Vec<str>, labels: Vec<str>, typed: Vec<Vec<u8>>, secret: Vec<bool>, at: u64, wrong: str }
+
 fn let_someone_in() -> bool needs { System, Scrambler } {
     let first = kept_password(bytes_of(SUPERVISOR))
     if first.problem == NOT_FOUND { return choose_first_passwords() }
-    print(THE_TERMINAL, "Ironworks\n\nWho are you? To switch off, type off.\n\n")
-    while true {
-        let name: Vec<u8> = []
-        match ask_line_for("Name: ", false) { .Some(typed) => { name = typed }, .None => { return false } }
-        if name.len() == 0 { continue }
-        if same_bytes(name, bytes_of("off")) { let _ = System.call(CALL_SWITCH_OFF, THE_TERMINAL, 0, 0, 0); return false }
-        if is_right_password(name, "Password: ") { return tell_kernel(name, FOR_SCREEN) }
-        print(THE_TERMINAL, "\n")
+    let form = Form { note: [], labels: ["Name", "Password"], typed: [[], []], secret: [false, true], at: 0, wrong: "" }
+    while fill_in(mut form) {
+        let name = form.typed[0].clone()
+        form.wrong = ""
+        if !show_form(form) { return false }
+        let problem = check_password(name, form.typed[1].clone())
+        forget(mut form, 1)
+        if problem.len() == 0 { return tell_kernel(name, FOR_SCREEN) }
+        form.wrong = problem
     }
     false
 }
 
 fn choose_first_passwords() -> bool needs { System, Scrambler } {
-    print(THE_TERMINAL, "Welcome to Ironworks!\n\nIt has two users. supervisor looks after the machine and may do everything.\natom is for everyday use. First, choose a password for each.\n\n")
-    let for_supervisor = ask_for_new(bytes_of(SUPERVISOR), false)
+    let for_supervisor = choose_password(["Welcome! First, choose a password for", "supervisor, who may do everything."], false)
     if for_supervisor.len() == 0 { return false }
-    print(THE_TERMINAL, "\nAn empty one is fine for atom. Then it isn't asked for.\n")
-    let for_atom = ask_for_new(bytes_of("atom"), true)
+    let for_atom = choose_password(["Now one for atom, who is for everyday", "use. This one can be empty."], true)
     if for_atom.len() == 0 { return false }
     // Someone may have set them over the serial port meanwhile. Then those count.
     if kept_password(bytes_of(SUPERVISOR)).problem != NOT_FOUND { print(THE_TERMINAL, "The passwords have been set already. Log in with those.\n"); return false }
     // The supervisor's last: without that one, the next start asks again.
     if !keep_password(bytes_of("atom"), for_atom) || !keep_password(bytes_of(SUPERVISOR), for_supervisor) { return false }
     tell_kernel(bytes_of("atom"), FOR_SCREEN)
+}
+
+/// Returns what to keep, or nothing if it didn't work.
+fn choose_password(note: Vec<str>, may_be_empty: bool) -> Vec<u8> needs { System, Scrambler } {
+    let form = Form { note: note.clone(), labels: ["Password", "The same again"], typed: [[], []], secret: [true, true], at: 0, wrong: "" }
+    while fill_in(mut form) {
+        let chosen = form.typed[0].clone()
+        let is_same = same_bytes(chosen, form.typed[1].clone())
+        forget(mut form, 0)
+        forget(mut form, 1)
+        form.at = 0
+        if !is_same { form.wrong = "Those weren't the same."; continue }
+        if chosen.len() == 0 && !may_be_empty { form.wrong = "This one can't be empty."; continue }
+        return what_to_keep(chosen)
+    }
+    []
+}
+
+fn forget(mut form: Form, field: u64) {
+    for i: u64 in 0..form.typed[field].len() { form.typed[field][i] = 0 }
+    form.typed[field] = []
+}
+
+/// Takes keys until Enter in the last field. False if the window is gone, or can't show the form.
+fn fill_in(mut form: Form) -> bool needs { System } {
+    let last = form.labels.len() - 1
+    while true {
+        if !show_form(form) { return false }
+        let key = next_key(FOREVER)
+        if key == WINDOW_CLOSED { return false }
+        if key == POWER_OFF { let _ = System.call(CALL_SWITCH_OFF, THE_TERMINAL, 0, 0, 0) }
+        else if key >= FIRST_FIELD && key <= FIRST_FIELD + last { form.at = key - FIRST_FIELD }
+        else if key == 13 || key == 10 { if form.at == last { return true }; form.at += 1 }
+        else if key == 9 { form.at = if form.at == last { 0 } else { form.at + 1 } }
+        else if key == 27 { // an arrow is Escape, [ and a letter, all at once
+            if next_key(20000000) != 91 { continue }
+            let arrow = next_key(20000000)
+            if arrow == 65 && form.at > 0 { form.at -= 1 }
+            if arrow == 66 && form.at < last { form.at += 1 }
+        }
+        else if key == 127 || key == 8 { let size = form.typed[form.at].len(); if size > 0 { form.typed[form.at].truncate(size - 1) } }
+        else if key == 21 { let at = form.at; forget(mut form, at) } // Ctrl-U
+        else if key >= 32 && key < 127 && form.typed[form.at].len() < LONGEST_PASSWORD { form.typed[form.at].push(key.to_u8()) }
+    }
+    false
+}
+
+/// A byte, WINDOW_CLOSED, or NO_KEY_YET. Ctrl-C is a key like any other here, and does nothing.
+fn next_key(nanoseconds: u64) -> u64 needs { System } {
+    let problem = System.call(CALL_NEXT_KEY, THE_TERMINAL, nanoseconds, 0, 0)
+    if problem == 0 { System.result() } else if nanoseconds == FOREVER { WINDOW_CLOSED } else { NO_KEY_YET }
+}
+
+fn show_form(form: Form) -> bool needs { System } {
+    let text = bytes_of("#Ironworks\n")
+    for line in form.note { add_line(mut text, "-", bytes_of(line)) }
+    for i: u64 in 0..form.labels.len() {
+        add_line(mut text, if i == form.at { "N" } else { "n" }, bytes_of(form.labels[i].clone()))
+        if form.secret[i] { add_line(mut text, "*", bytes_of("${form.typed[i].len()}")) } else { add_line(mut text, "=", form.typed[i].clone()) }
+    }
+    add_line(mut text, "!", bytes_of(form.wrong.clone()))
+    let memory = memory_with(text)
+    let problem = System.call(CALL_SHOW_FORM, memory, text.len(), 0, 0)
+    release(memory)
+    problem == 0
+}
+
+fn add_line(mut text: Vec<u8>, kind: str, words: Vec<u8>) {
+    text.push(kind.byte(0))
+    for b in words { text.push(b) }
+    text.push(10)
 }
 
 fn open_kernel_prompt() -> bool needs { System, Scrambler } {
@@ -106,24 +185,31 @@ fn tell_kernel(name: Vec<u8>, what: u64) -> bool needs { System } {
 
 // ---- Passwords ----
 
-/// Asks for somebody's password, unless it's empty. Anything that goes wrong counts as a wrong password. Says so, but not
-/// whether it was the name that was wrong.
+/// Asks for somebody's password in the terminal, unless it's empty.
 fn is_right_password(name: Vec<u8>, question: str) -> bool needs { System, Scrambler } {
-    let kept = kept_password(name)
-    if kept.problem != 0 && kept.problem != NOT_FOUND && kept.problem != BAD_NAME { print(THE_TERMINAL, "The passwords can't be read.\n"); return false }
-    if kept.problem == 0 && same_bytes(kept.data, bytes_of("none")) && !same_bytes(name, bytes_of(SUPERVISOR)) { return true }
     let typed: Vec<u8> = []
     match ask_line_for(question, true) { .Some(t) => { typed = t }, .None => { return false } }
+    let problem = check_password(name, typed)
+    if problem.len() > 0 { print(THE_TERMINAL, "${problem}\n") }
+    problem.len() == 0
+}
+
+/// Nothing if it's the right one. Anything that goes wrong counts as a wrong password. Says so, but not whether it was the
+/// name that was wrong.
+fn check_password(name: Vec<u8>, typed: Vec<u8>) -> str needs { System, Scrambler } {
+    let kept = kept_password(name)
+    if kept.problem != 0 && kept.problem != NOT_FOUND && kept.problem != BAD_NAME { return "The passwords can't be read." }
+    if kept.problem == 0 && typed.len() == 0 && same_bytes(kept.data, bytes_of("none")) && !same_bytes(name, bytes_of(SUPERVISOR)) { return "" }
     // Someone who isn't there takes as long as someone who is.
     let salt = if kept.problem == 0 { salt_in(kept.data) } else { [] }
     let is_known = salt.len() == SALT_SIZE
     if !is_known { salt = []; for _ in 0..SALT_SIZE { salt.push(0) } }
     let secret = scrambled(typed, salt)
-    if !is_known || secret.len() == 0 || secret.len() != kept.data.len() { print(THE_TERMINAL, "That isn't right.\n"); return false }
+    if secret.len() == 0 { return "There isn't enough memory to check it." }
+    if !is_known || secret.len() != kept.data.len() { return "That isn't right." }
     let difference: u8 = 0
     for i: u64 in 0..secret.len() { difference = difference | (secret[i] ^ kept.data[i]) }
-    if difference != 0 { print(THE_TERMINAL, "That isn't right.\n") }
-    difference == 0
+    if difference == 0 { "" } else { "That isn't right." }
 }
 
 fn kept_password(name: Vec<u8>) -> Bytes needs { System } {
@@ -155,13 +241,22 @@ fn ask_for_new(name: Vec<u8>, may_be_empty: bool) -> Vec<u8> needs { System, Scr
         if first.len() == 0 && !may_be_empty { print(THE_TERMINAL, "This one can't be empty.\n"); continue }
         match ask_line_for("The same again: ", true) { .Some(t) => { second = t }, .None => { return [] } }
         if !same_bytes(first, second) { print(THE_TERMINAL, "Those weren't the same.\n"); continue }
-        if first.len() == 0 { return bytes_of("none") }
-        match random_bytes(SALT_SIZE) {
-            .Some(salt) => { return scrambled(first, salt) }
-            .None => { print(THE_TERMINAL, "This machine can't make random numbers, so passwords wouldn't be safe.\n"); return [] }
-        }
+        return what_to_keep(first)
     }
     []
+}
+
+/// What to keep for a new password, or nothing if that failed.
+fn what_to_keep(password: Vec<u8>) -> Vec<u8> needs { System, Scrambler } {
+    if password.len() == 0 { return bytes_of("none") }
+    match random_bytes(SALT_SIZE) {
+        .Some(salt) => {
+            let secret = scrambled(password, salt)
+            if secret.len() == 0 { print(THE_TERMINAL, "There isn't enough memory to check passwords.\n") }
+            return secret
+        }
+        .None => { print(THE_TERMINAL, "This machine can't make random numbers, so passwords wouldn't be safe.\n"); return [] }
+    }
 }
 
 /// What's kept for a password, or nothing if that failed.
@@ -176,7 +271,7 @@ fn scrambled(password: Vec<u8>, salt: Vec<u8>) -> Vec<u8> needs { System, Scramb
         add_as_hex(mut text, salt)
         text.push(32)
         add_as_hex(mut text, bytes_at(to, HASH_SIZE))
-    } else { print(THE_TERMINAL, "There isn't enough memory to check passwords.\n") }
+    }
     if from != 0 { let _ = System.fill(from, 0, password.len()) }
     release(from)
     release(with)

@@ -66,9 +66,9 @@ They follow [users-and-rights.md](users-and-rights.md): a program can only use w
 The number goes in `x8` and the rest from `x0` on. The answer comes back in two parts: `x0` says what went wrong,
 or 0, and `x1` has the result. So a result can never be mistaken for a problem.
 
-There are 46 so far: end, write, read, open, close, share, ask, list, make a folder, delete, get memory,
+There are 47 so far: end, write, read, open, close, share, ask, list, make a folder, delete, get memory,
 return memory, clear memory but keep the addresses, start a thread, end a thread, wait for a number to change, wake whoever waits, ask about the machine, start a program, wait for a program, stop a program,
-move a file or folder, set a file's size, look at a file without opening it, list many files at once, get random numbers, connect to another computer, wait for a connection or for any of them, look up an address, show a picture, hear what happened in the window, describe the window, and three for a shell: go to another folder, keep going after Ctrl-C, and ask which folder it's in. Three make a pipe, get a single key, and ask for the terminal's size. The newest eight ask who the program is for, get and keep a password, log somebody in and out, switch the machine off, ask about the network, and ping:
+move a file or folder, set a file's size, look at a file without opening it, list many files at once, get random numbers, connect to another computer, wait for a connection or for any of them, look up an address, show a picture, hear what happened in the window, describe the window, and three for a shell: go to another folder, keep going after Ctrl-C, and ask which folder it's in. Three make a pipe, get a single key, and ask for the terminal's size. The newest nine ask who the program is for, get and keep a password, log somebody in and out, switch the machine off, ask about the network, ping, and show the box to log in:
 `kernel/programs/calls.blood` has their numbers. Numbers are never reused, and a call never changes what it means. If one turns out wrong, it
 gets a replacement with a new number.
 

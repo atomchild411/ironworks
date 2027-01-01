@@ -262,8 +262,8 @@ fn use_resolution(number: u64) needs { Cpu, Place } {
     if machine(CARD) != 0 { Cpu.store64(desktop + RESOLUTION_WANTED, number + 1) }
 }
 
-/// A mouse button went down.
-fn press(x: u64, y: u64) needs { Cpu, Place } {
+/// A mouse button went down. Returns the key that this stands for, if it was on a form, or 0.
+fn press(x: u64, y: u64) -> u64 needs { Cpu, Place } {
     let desktop = Place.screen().raw()
     let menu = Cpu.load64(desktop + MENU_OPEN)
     if menu != NO_MENU { // a click outside just closes it
@@ -272,19 +272,24 @@ fn press(x: u64, y: u64) needs { Cpu, Place } {
             if menu == MODE_MENU { use_mode(row) } else { use_resolution(row) }
         }
         Cpu.store64(desktop + MENU_OPEN, NO_MENU)
-        return
+        return 0
     }
     if y < PANEL_HEIGHT {
         if is_inside(x, y, menu_left(MODE_MENU), 0, MODE_WORD_WIDTH, PANEL_HEIGHT) { Cpu.store64(desktop + MENU_OPEN, MODE_MENU) }
         if machine(CARD) != 0 && is_inside(x, y, menu_left(DISPLAY_MENU), 0, DISPLAY_WORD_WIDTH, PANEL_HEIGHT) { Cpu.store64(desktop + MENU_OPEN, DISPLAY_MENU) }
         if x < LAUNCHER_WIDTH { open_window() }
-        return
+        return 0
     }
     let place = Cpu.load64(desktop + WINDOW_COUNT)
     while place > 0 {
         place -= 1
         let number = window_at_place(desktop, place)
         let t = terminal_at(number)
+        if has_form(t) {
+            let key = form_key_at(t, x, y)
+            if key != 0 { bring_to_front(number); return key }
+            continue
+        }
         let left = Cpu.load64(t + T_X)
         let top = Cpu.load64(t + T_Y)
         let width = window_width(t)
@@ -293,8 +298,8 @@ fn press(x: u64, y: u64) needs { Cpu, Place } {
 
         bring_to_front(number)
         // The buttons count as a little bigger than they look.
-        if is_inside(x, y, left + CLOSE_AT - 4, top, BUTTON_SIZE + 8, TITLE_HEIGHT) { close_window(number); return }
-        if is_inside(x, y, left + ZOOM_AT - 4, top, BUTTON_SIZE + 8, TITLE_HEIGHT) { zoom_window(t); return }
+        if is_inside(x, y, left + CLOSE_AT - 4, top, BUTTON_SIZE + 8, TITLE_HEIGHT) { close_window(number); return 0 }
+        if is_inside(x, y, left + ZOOM_AT - 4, top, BUTTON_SIZE + 8, TITLE_HEIGHT) { zoom_window(t); return 0 }
         if y < top + TITLE_HEIGHT {
             Cpu.store64(desktop + DRAGGING, DRAG_WINDOW)
             Cpu.store64(desktop + DRAG_X, x - left)
@@ -304,8 +309,9 @@ fn press(x: u64, y: u64) needs { Cpu, Place } {
             Cpu.store64(desktop + DRAG_X, left + width - x)
             Cpu.store64(desktop + DRAG_Y, top + height - y)
         }
-        return
+        return 0
     }
+    0
 }
 
 /// The mouse moved with the button down.
@@ -369,13 +375,15 @@ fn move_pointer(x: u64, y: u64, buttons: u64, wheel: Wheel) needs { Cpu, Place }
     Cpu.store64(desktop + POINTER_Y, y)
     Cpu.store64(desktop + POINTER_SHOWN, 1)
     Cpu.store64(desktop + POINTER_PRESSED, buttons)
-    if pressed && !was_pressed { press(x, y) } else if pressed { drag(x, y) } else { Cpu.store64(desktop + DRAGGING, DRAG_NOTHING) }
+    let key: u64 = 0
+    if pressed && !was_pressed { key = press(x, y) } else if pressed { drag(x, y) } else { Cpu.store64(desktop + DRAGGING, DRAG_NOTHING) }
     let free = !had_menu && Cpu.load64(desktop + MENU_OPEN) == NO_MENU && Cpu.load64(desktop + DRAGGING) == DRAG_NOTHING && y >= PANEL_HEIGHT
     tell_picture(x, y, was, buttons, wheel, free)
     let arrows = if free { turn_wheel(x, y, wheel) } else { no_arrows() }
     changed()
     end_print(saved)
     press_arrows(arrows)
+    if key != 0 { add_key(key) } // the form is in front now
     wake_pictures()
 }
 
@@ -406,7 +414,7 @@ fn change_windows(what: u64) needs { Cpu, Place } {
     let saved = begin_print()
     let front = front_window()
     Cpu.store64(desktop + DRAGGING, DRAG_NOTHING)
-    if what == OPEN { open_window() } else if front != NO_WINDOW {
+    if what == OPEN { open_window() } else if front != NO_WINDOW && (what == NEXT || !has_form(terminal_at(front))) {
         if what == CLOSE { close_window(front) } else if what == NEXT { bring_to_front(window_at_place(desktop, 0)) } else { change_text_size(terminal_at(front), what) }
     }
     end_print(saved)

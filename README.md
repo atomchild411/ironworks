@@ -40,6 +40,7 @@ the commands, `demo` for a tour, and `off` or Ctrl-C to quit. Backspace works, C
 | `pictures.blood` | Windows that a program draws itself, and telling it about clicks and keys |
 | `settings.blood` | Remembers the mode and resolution you picked |
 | `draw.blood` | What the desktop looks like: colours, shapes and the mouse pointer |
+| `form.blood` | The box where you log in |
 | **`kernel/hardware/`** | **Devices and the CPU** |
 | `machine.blood` | Finds out what hardware there is |
 | `console.blood` | Prints to the right terminal, and the serial port |
@@ -458,8 +459,9 @@ A program also belongs to somebody, and can never do more than that person may. 
 | `atom` | `/home/atom` and `/shared`, the network, drawing in windows, their own access token, and switching off. This one is for everyday use |
 
 Everyone may read `/bin`. The first time Ironworks starts with `login` in `/bin`, it asks you to choose both passwords. Atom's can be empty, and
-then it isn't asked for. After that it asks for a name and a password, and each window has the shell, in that person's folder. Each wrong
-password makes you wait longer, up to 30 seconds.
+then you just press Enter. After that there's a box for your name and password, and a button to power off. Tab, the arrows or a click go to
+the other field. Once you're in, each window has the shell, in your own folder. After three wrong passwords, each one makes you wait
+longer, up to 30 seconds.
 
 | In the shell | What it does |
 |---|---|
