@@ -66,6 +66,7 @@ pthread_key_create = k_key_create;
 open = k_no_file;
 fstat = k_no_file;
 syscall = k_not_supported;
+uname = k_not_supported;
 
 /* Threads */
 pthread_self = k_this_thread;
