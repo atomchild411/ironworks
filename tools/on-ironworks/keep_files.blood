@@ -2,6 +2,18 @@
 namespace programs
 
 extern service KeepFiles {
+    @c_symbol("program_name_for_network") fn name_for_network() -> std.ffi.CFn<u64>
+    @c_symbol("program_epoll_create") fn epoll_create() -> std.ffi.CFn<u64>
+    @c_symbol("program_socket") fn socket() -> std.ffi.CFn<u64>
+    @c_symbol("program_connect") fn connect() -> std.ffi.CFn<u64>
+    @c_symbol("program_recv") fn recv() -> std.ffi.CFn<u64>
+    @c_symbol("program_send") fn send() -> std.ffi.CFn<u64>
+    @c_symbol("program_getsockopt") fn getsockopt() -> std.ffi.CFn<u64>
+    @c_symbol("program_setsockopt") fn setsockopt() -> std.ffi.CFn<u64>
+    @c_symbol("program_ioctl") fn ioctl() -> std.ffi.CFn<u64>
+    @c_symbol("program_eventfd") fn eventfd() -> std.ffi.CFn<u64>
+    @c_symbol("program_epoll_ctl") fn epoll_ctl() -> std.ffi.CFn<u64>
+    @c_symbol("program_epoll_wait") fn epoll_wait() -> std.ffi.CFn<u64>
     @c_symbol("program_open") fn open() -> std.ffi.CFn<u64>
     @c_symbol("program_openat") fn openat() -> std.ffi.CFn<u64>
     @c_symbol("program_close") fn close() -> std.ffi.CFn<u64>
@@ -29,6 +41,7 @@ extern service KeepFiles {
     @c_symbol("program_readlinkat") fn readlinkat() -> std.ffi.CFn<u64>
     @c_symbol("program_getcwd") fn getcwd() -> std.ffi.CFn<u64>
     @c_symbol("program_flock") fn flock() -> std.ffi.CFn<u64>
+    @c_symbol("program_remainder") fn remainder() -> std.ffi.CFn<u64>
     @c_symbol("program_not_a_terminal") fn not_a_terminal() -> std.ffi.CFn<u64>
     @c_symbol("program_getenv") fn getenv() -> std.ffi.CFn<u64>
     @c_symbol("program_getentropy") fn getentropy() -> std.ffi.CFn<u64>
@@ -40,6 +53,18 @@ extern service KeepFiles {
 @export("program_keep_files")
 pub fn keep_files() -> bool {
     provide { KeepFiles } {
+        KeepFiles.name_for_network().is_null() ||
+        KeepFiles.epoll_create().is_null() ||
+        KeepFiles.socket().is_null() ||
+        KeepFiles.connect().is_null() ||
+        KeepFiles.recv().is_null() ||
+        KeepFiles.send().is_null() ||
+        KeepFiles.getsockopt().is_null() ||
+        KeepFiles.setsockopt().is_null() ||
+        KeepFiles.ioctl().is_null() ||
+        KeepFiles.eventfd().is_null() ||
+        KeepFiles.epoll_ctl().is_null() ||
+        KeepFiles.epoll_wait().is_null() ||
         KeepFiles.open().is_null() ||
         KeepFiles.openat().is_null() ||
         KeepFiles.close().is_null() ||
@@ -67,6 +92,7 @@ pub fn keep_files() -> bool {
         KeepFiles.readlinkat().is_null() ||
         KeepFiles.getcwd().is_null() ||
         KeepFiles.flock().is_null() ||
+        KeepFiles.remainder().is_null() ||
         KeepFiles.not_a_terminal().is_null() ||
         KeepFiles.getenv().is_null() ||
         KeepFiles.getentropy().is_null() ||

@@ -23,7 +23,7 @@ prepare() { # name, what it needs, its packages
     mkdir -p "$to/programs"
     rm -f "${to:?}"/programs/*.blood # one from last time may not be needed any more
     rsync -a --delete programs/runtime "$to/programs/"
-    cp programs/system.blood $HERE/files.blood $HERE/keep_files.blood $HERE/arguments.blood "$to/programs/"
+    cp programs/system.blood $HERE/files.blood $HERE/sockets.blood $HERE/keep_files.blood $HERE/arguments.blood "$to/programs/"
     cp $HERE/"$1".blood "$to/programs/main.blood"
     if [ "$1" = blood ]; then cp $HERE/source_files.blood "$to/programs/"; fi
     echo "Package { name: \"programs\", $CAPS, deps: [$2], $FFI }" > "$to/programs/package.blood"

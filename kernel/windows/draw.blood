@@ -75,7 +75,9 @@ const CIRCLE_INSIDE: u64 = 12 // leaves a ring when it's on top of the other
 const MARK: u64 = 13
 const HALF_CIRCLE: u64 = 14 // a ring with its left half filled, for the word that opens the list of modes
 const DROP: u64 = 15 // for the desktop's pattern
-const FIRST_LETTER: u64 = 16 // then the letters of the smallest size, and so on
+const HAND_EDGE: u64 = 16 // the pointer over something to click, in a program's window
+const HAND_INSIDE: u64 = 17
+const FIRST_LETTER: u64 = 18 // then the letters of the smallest size, and so on
 const FIRST_LABEL: u64 = FIRST_LETTER + TEXT_SIZES * LETTER_COUNT // the letters for titles, then for menus
 const SHADOW_TOP_RIGHT: u64 = FIRST_LABEL + 2 * LETTER_COUNT
 const SHADOW_LOW_LEFT: u64 = SHADOW_TOP_RIGHT + 1
@@ -85,6 +87,7 @@ const SHADOW_BELOW: u64 = SHADOW_TOP_RIGHT + 4 // as wide as you like
 const SHAPE_COUNT: u64 = SHADOW_TOP_RIGHT + 5
 const NOTHING: u64 = 5000
 const TERMINAL_TEXT: u64 = 10000 // plus the terminal's number
+const PROGRAM_PICTURE: u64 = 20000 // the same, for what a program drew: see pictures.blood
 
 // How big the shapes before the letters can be.
 const SHAPE_WIDTH: u64 = 12
@@ -218,10 +221,21 @@ fn describe_desktop(desktop: u64, program: u64) -> Frame needs { Cpu, Place } {
     if Cpu.load64(desktop + POINTER_SHOWN) == 1 {
         let x = Cpu.load64(desktop + POINTER_X)
         let y = Cpu.load64(desktop + POINTER_Y)
-        add_shape(mut frame.pieces, POINTER_EDGE, x, y, SHAPE_WIDTH, SHAPE_HEIGHT, look.paper)
-        add_shape(mut frame.pieces, POINTER_INSIDE, x, y, SHAPE_WIDTH, SHAPE_HEIGHT, look.ink)
+        let is_hand = is_over_link(desktop, x, y)
+        let left = if is_hand { less(x, 4) } else { x } // so that the finger points at the same place
+        add_shape(mut frame.pieces, if is_hand { HAND_EDGE } else { POINTER_EDGE }, left, y, SHAPE_WIDTH, SHAPE_HEIGHT, look.paper)
+        add_shape(mut frame.pieces, if is_hand { HAND_INSIDE } else { POINTER_INSIDE }, left, y, SHAPE_WIDTH, SHAPE_HEIGHT, look.ink)
     }
     frame
+}
+
+/// Whether the program in front wants a hand for the pointer, and that's over its picture.
+fn is_over_link(desktop: u64, x: u64, y: u64) -> bool needs { Cpu } {
+    let count = Cpu.load64(desktop + WINDOW_COUNT)
+    if count == 0 || Cpu.load64(desktop + MENU_OPEN) != NO_MENU { return false }
+    let t = terminal_in(desktop, window_at_place(desktop, count - 1))
+    Cpu.load64(t + T_PICTURE) != 0 && Cpu.load64(t + T_HAND) == 1 &&
+        is_inside(x, y, Cpu.load64(t + T_X) + 1, Cpu.load64(t + T_Y) + TITLE_HEIGHT, picture_width(t), picture_height(t))
 }
 
 fn add_panel(mut pieces: Vec<Piece>, desktop: u64, is_empty: bool, look: Look) needs { Cpu, Place } {
@@ -313,6 +327,11 @@ fn add_window(mut pieces: Vec<Piece>, t: u64, number: u64, in_front: bool, look:
     add_ring(mut pieces, x + ZOOM_AT, y + BUTTON_DOWN, if in_front { look.ink } else { look.dim }, look.paper)
     let title_text = if in_front { look.ink } else { look.dim }
     let title_y = y + (TITLE_HEIGHT - LABEL_HEIGHT) / 2
+    if Cpu.load64(t + T_PICTURE) != 0 {
+        add_title(mut pieces, t, x, title_y, width, title_text)
+        add_shape(mut pieces, PROGRAM_PICTURE + number, x + 1, body, picture_width(t), picture_height(t), look.only)
+        return
+    }
     let after = add_label(mut pieces, TITLES, x + (width - 74) / 2, title_y, "Terminal ", 9, title_text)
     let _ = add_label_number(mut pieces, TITLES, after, title_y, number + 1, title_text)
 
@@ -337,6 +356,29 @@ fn add_window(mut pieces: Vec<Piece>, t: u64, number: u64, in_front: bool, look:
     if under != NOTHING { add_shape(mut pieces, under, at_x, at_y, across, down, look.on_accent) }
 }
 
+/// The title that a program gave its window, in the middle between the buttons and the right. As much as fits.
+fn add_title(mut pieces: Vec<Piece>, t: u64, x: u64, y: u64, width: u64, colour: u64) needs { Cpu, Place } {
+    let room = less(width, 2 * TITLE_FROM_LEFT)
+    let size = smaller(Cpu.load64(t + T_TITLE_SIZE), LONGEST_TITLE)
+    let count: u64 = 0
+    let wide: u64 = 0
+    while count < size {
+        let next = label_width(TITLES, title_letter(t, count))
+        if wide + next > room { break }
+        wide += next
+        count += 1
+    }
+    let at = x + (width - wide) / 2
+    for i: u64 in 0..count { at = add_label_letter(mut pieces, TITLES, at, y, title_letter(t, i), colour) }
+}
+const TITLE_FROM_LEFT: u64 = 60
+
+/// We only have pictures of ASCII letters.
+fn title_letter(t: u64, i: u64) -> u64 needs { Cpu } {
+    let letter = Cpu.load8(t + T_TITLE + i)
+    if letter < 32 || letter > 126 { 63 } else { letter }
+}
+
 /// How much of a pixel a shape covers, from 0 to 255.
 fn coverage(shape: u64, x: u64, y: u64) -> u64 needs { Cpu, Place } {
     if shape == SOLID { return 255 }
@@ -349,6 +391,11 @@ fn coverage(shape: u64, x: u64, y: u64) -> u64 needs { Cpu, Place } {
     if shape == POINTER_EDGE || shape == POINTER_INSIDE {
         if y >= POINTER.len() || x >= SHAPE_WIDTH { return 0 }
         return if POINTER[y].byte(x).to_u64() == if shape == POINTER_EDGE { 88 } else { 46 } { 255 } else { 0 } // X or .
+    }
+
+    if shape == HAND_EDGE || shape == HAND_INSIDE {
+        if y >= HAND.len() || x >= SHAPE_WIDTH { return 0 }
+        return if HAND[y].byte(x).to_u64() == if shape == HAND_EDGE { 88 } else { 46 } { 255 } else { 0 }
     }
 
     if shape == DROP { return drop_coverage(x, y) }
@@ -437,4 +484,24 @@ const POINTER: [str; 19] = [
     "X     X..X  ",
     "      X..X  ",
     "       XX   ",
+]
+
+const HAND: [str; 17] = [
+    "   XX       ",
+    "  X..X      ",
+    "  X..X      ",
+    "  X..X      ",
+    "  X..X      ",
+    "  X..XXX    ",
+    "  X..X..XX  ",
+    "  X..X..X.X ",
+    "X X..X..X..X",
+    "..X........X",
+    "X..........X",
+    " X.........X",
+    " X.........X",
+    "  X........X",
+    "   X......X ",
+    "   X......X ",
+    "   XXXXXXXX ",
 ]

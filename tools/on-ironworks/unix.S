@@ -12,6 +12,7 @@
     address system_argument_count, __blood_argc
     address system_arguments, __blood_argv
     address system_files, files
+    address system_names, names
     address system_variables, environ
     address system_own_variables, own_variables
 .global fma, fmaf
@@ -37,6 +38,32 @@ own_variables: .quad v1, v2, v3, v4, v5, v6, v7, 0
 .bss
 .balign 64
 files: .skip 64 + 240 * 48
+.balign 64
+names: .skip 128 + 4096 * 8                 // see sockets.blood
+
+.text
+// What's left after dividing. files.blood works it out from the bits of the numbers.
+.global fmod
+fmod:
+    stp     x29, x30, [sp, -16]!
+    mov     x29, sp
+    .long   0x9e660000              // fmov x0, d0
+    .long   0x9e660021              // fmov x1, d1
+    bl      program_remainder
+    .long   0x9e670000              // fmov d0, x0
+    ldp     x29, x30, [sp], 16
+    ret
+
+.global fmodf // the same, for smaller numbers. Nothing gets lost on the way there or back
+fmodf:
+    stp     x29, x30, [sp, -16]!
+    mov     x29, sp
+    .long   0x1e22c000              // fcvt d0, s0
+    .long   0x1e22c021              // fcvt d1, s1
+    bl      fmod
+    .long   0x1e624000              // fcvt s0, d0
+    ldp     x29, x30, [sp], 16
+    ret
 
 // Things Ironworks doesn't have. Each prints its name and fails, so it's clear what was missing.
 .macro missing name
@@ -53,23 +80,16 @@ name_\name: .asciz "[missing: \name]\n"
     missing bind
     missing chdir
     missing clearenv
-    missing connect
     missing dladdr
     missing dlclose
     missing dlinfo
     missing dlopen
     missing dup2
     missing dup3
-    missing epoll_create1
-    missing epoll_wait
     missing execve
-    missing fmod
-    missing fmodf
     missing fork
     missing getpgid
     missing getsid
-    missing getsockopt
-    missing ioctl
     missing kill
     missing listen
     missing pipe
@@ -91,14 +111,11 @@ name_\name: .asciz "[missing: \name]\n"
     missing putchar
     missing raise
     missing recvmsg
-    missing send
     missing sendmsg
     missing setenv
     missing setpgid
     missing setsid
-    missing setsockopt
     missing sigtimedwait
-    missing socket
     missing usleep
     missing wait4
     missing waitid

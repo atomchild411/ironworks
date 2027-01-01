@@ -332,7 +332,7 @@ fn open_entry(entry: u64, path: u64, flags: u64, facts: u64) -> u64 needs { Syst
 pub fn close(file: i32) -> i64 needs { System, FileTable } {
     if file >= 0 && file < FIRST_FILE.to_i32() { return 0 }
     let entry = find_file(file)
-    if entry == 0 { return fail_with(BAD_NUMBER) }
+    if entry == 0 { return close_special(file) }
     let problem = System.call(CALL_CLOSE, System.load64(entry + F_HANDLE), 0, 0, 0)
     release(System.load64(entry + F_PATH))
     System.store64(entry + F_IS_LOCKED, 0)
@@ -345,10 +345,10 @@ const GET_FLAGS: i32 = 3
 const COPY_NUMBER_TOO: i32 = 1030
 
 @c_fn("program_fcntl", signal_safe: true)
-pub fn fcntl(file: i32, what: i32) -> i64 needs { System, FileTable } {
+pub fn fcntl(file: i32, what: i32, value: u64) -> i64 needs { System, FileTable } {
     if file >= 0 && file < FIRST_FILE.to_i32() { return if what == COPY_NUMBER || what == COPY_NUMBER_TOO { fail_with(NOT_SUPPORTED) } else if what == GET_FLAGS { 2 } else { 0 } }
     let entry = find_file(file)
-    if entry == 0 { return fail_with(BAD_NUMBER) }
+    if entry == 0 { return change_special(file, what, value) }
     if what == GET_FLAGS { return System.load64(entry + F_FLAGS).to_i64() }
     if what != COPY_NUMBER && what != COPY_NUMBER_TOO { return 0 } // what to do when starting a program, which never gets these
     let number = take_number()
@@ -407,18 +407,18 @@ fn write_to(entry: u64, address: u64, size: u64, at: u64) -> i64 needs { System 
 pub fn read_file(file: i32, address: u64, size: u64) -> i64 needs { System, FileTable } {
     if file == 0 { return read(file, address, size) }
     let entry = find_file(file)
-    if entry == 0 { return fail_with(BAD_NUMBER) }
+    if entry == 0 { return read_special(file, address, size) }
     let count = read_from(entry, address, size, System.load64(entry + F_POSITION))
     if count > 0 { System.store64(entry + F_POSITION, System.load64(entry + F_POSITION) + count.to_u64()) }
     count
 }
 
 @c_fn("program_write_file", signal_safe: true)
-pub fn write_file(file: i32, address: u64, size: u64) -> i64 needs { System, FileTable } {
+pub fn write_file(file: i32, address: u64, size: u64) -> i64 needs { System, FileTable, NameTable } {
     if file == 1 && System.load64(FileTable.start() + IS_QUIET) == 1 { return size.to_i64() }
     if file == 1 || file == 2 { return write(file, address, size) }
     let entry = find_file(file)
-    if entry == 0 { return fail_with(BAD_NUMBER) }
+    if entry == 0 { return write_special(file, address, size) }
     let at = if System.load64(entry + F_FLAGS) & OPEN_APPEND != 0 { size_of_file(entry) } else { System.load64(entry + F_POSITION) }
     let count = write_to(entry, address, size, at)
     if count > 0 { System.store64(entry + F_POSITION, at + count.to_u64()) }
@@ -704,6 +704,7 @@ const LOCK_OR_FAIL: u64 = 4
 pub fn flock(file: i32, how: u32) -> i64 needs { System, FileTable } {
     let entry = find_file(file)
     if entry == 0 { return fail_with(BAD_NUMBER) }
+    if System.load64(entry + F_KIND) >= IS_SOCKET { return fail_with(BAD_NUMBER) }
     let wants = how.to_u64() & (LOCK_SHARED | LOCK_ALONE)
     if wants == 0 { System.store64(entry + F_IS_LOCKED, 0); return 0 }
     while true {
@@ -711,6 +712,7 @@ pub fn flock(file: i32, how: u32) -> i64 needs { System, FileTable } {
         let is_free = true
         for i: u64 in FIRST_FILE..MOST_FILES {
             let other = file_at(i)
+            if System.load64(other + F_KIND) >= IS_SOCKET { continue } // those keep other things there
             let held = System.load64(other + F_IS_LOCKED)
             if other == entry || held == 0 || held == LOCK_SHARED && wants == LOCK_SHARED { continue }
             if is_same_text(System.load64(other + F_PATH), System.load64(entry + F_PATH)) { is_free = false }
@@ -785,13 +787,47 @@ pub fn get_key(key: u32) -> u64 needs { System } { if key.to_u64() >= MOST_KEYS 
 const LINUX_LIST: u64 = 61
 const LINUX_RENAME: u64 = 276
 const LINUX_RANDOM: u64 = 278
+const LINUX_WATCH: u64 = 441
 
 /// Linux calls that Blood makes by number.
 @c_fn("program_linux_call_too", signal_safe: true)
-pub fn linux_call_too(number: u64, a: u64, b: u64, c: u64, d: u64, e: u64) -> i64 needs { System, FileTable } {
+pub fn linux_call_too(number: u64, a: u64, b: u64, c: u64, d: u64, e: u64) -> i64 needs { System, FileTable, NameTable } {
+    if number == LINUX_WATCH { return watch(folder_number(a), b, (c & 0xffff).to_i32(), if d == 0 { BIGGEST } else { System.load64(d) * 1000000000 + System.load64(d + 8) }) }
     if number == LINUX_LIST { return list_entries((a & 0x7fffffff).to_i32(), b, c) }
     if number == LINUX_RENAME { return if e > 1 { fail_with(WRONG_VALUE) } else { move_from(folder_number(a), b, folder_number(c), d, e == 1) } }
     if number == LINUX_RANDOM { return if fill_with_random(a, b) { b.to_i64() } else { fail_with(DISK_ERROR) } }
     linux_call(number, a, b, c, d)
 }
 fn folder_number(n: u64) -> i32 { if n & 0x80000000 != 0 { FROM_HERE } else { (n & 0x7fffffff).to_i32() } }
+
+// ---- Numbers ----
+
+/// What's left of a after taking away b as often as it fits. It has a's sign, and it's exact: no rounding anywhere.
+/// It gets the bits of two decimal numbers, and answers with those of another. unix.S makes fmod and fmodf of it.
+@c_fn("program_remainder", signal_safe: true)
+pub fn remainder_of(a: u64, b: u64) -> u64 {
+    let sign = a & 1 << 63
+    let x = a & ~(1u64 << 63)
+    let y = b & ~(1u64 << 63)
+    let none: u64 = 0x7ff << 52
+    if y == 0 || y > none || x >= none { return 0x7ff8 << 48 } // there's no answer
+    if x < y { return a }
+    // Each is a whole number times a power of two. Very small ones have no leading 1.
+    let power_x = larger_of(x >> 52, 1)
+    let power_y = larger_of(y >> 52, 1)
+    let left = (x & FRACTION) | (if x >> 52 == 0 { 0 } else { 1 << 52 })
+    let by = (y & FRACTION) | (if y >> 52 == 0 { 0 } else { 1 << 52 })
+    left %= by
+    while power_x > power_y && left != 0 {
+        // As many steps at once as there's room for.
+        let steps = power_x - power_y
+        if steps > 11 { steps = 11 }
+        left = (left << steps) % by
+        power_x -= steps
+    }
+    if left == 0 { return sign }
+    while left < 1 << 52 && power_y > 1 { left <<= 1; power_y -= 1 }
+    sign | (if left < 1 << 52 { left } else { (left & FRACTION) | power_y << 52 })
+}
+const FRACTION: u64 = 0xfffffffffffff
+fn larger_of(a: u64, b: u64) -> u64 { if a > b { a } else { b } }

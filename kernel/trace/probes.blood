@@ -47,7 +47,9 @@ const MOST_TOGETHER: u64 = 32
 const TRACE_SAMPLES: u64 = 17280
 const SAMPLE_COUNT: u64 = 8192 // places in the code that were seen, for each core
 const SAMPLE_SIZE: u64 = 24 // where, how often, and how often while no other core was busy
-const TRACE_AREA_SIZE: u64 = 213888 // all of it, in whole cache lines
+const TRACE_CRASH: u64 = 213888 // how many places there are, then those. See trace_crash
+const MOST_CALLERS: u64 = 15
+const TRACE_AREA_SIZE: u64 = 214016 // all of it, in whole cache lines
 
 fn trace_fact(what: u64) -> u64 needs { Cpu, Place } { Cpu.load64(Place.trace().raw() + what) }
 
@@ -143,4 +145,25 @@ fn trace_sample(place: u64) needs { Cpu, Place } {
         at = (at + 1) % SAMPLE_COUNT
     }
     set64(area, TRACE_LOST, get64(area, TRACE_LOST) + 1)
+}
+
+/// Notes where a program was when it broke a rule, and who called that. Keeps the last one on each core.
+fn trace_crash(program: u64, registers: Memory) needs { Cpu, Place } {
+    if !is_tracing() { return }
+    let crash = part_of(own_area(), TRACE_CRASH, 8 + MOST_CALLERS * 8)
+    set64(crash, 8, get64(registers, FRAME_START_AT))
+    set64(crash, 16, get64(registers, FRAME_CALLER) - smaller(get64(registers, FRAME_CALLER), 4))
+    let count: u64 = 2
+    // Each function keeps where its caller's two numbers are, and where to go back to. It's the program's memory, so they can be anything.
+    let at = get64(registers, FRAME_OF_CALLER)
+    while count < MOST_CALLERS && at % 16 == 0 && can_use(program, at, 16, false) {
+        let back = Cpu.load64(find_in_program(program, at + 8, false))
+        let next = Cpu.load64(find_in_program(program, at, false))
+        if back < 4 { break }
+        count += 1
+        set64(crash, count * 8, back - 4) // the call, rather than what comes after it
+        if next <= at { break }
+        at = next
+    }
+    set64(crash, 0, count)
 }

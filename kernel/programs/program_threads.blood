@@ -24,6 +24,8 @@ const V_IS_FIRST: u64 = 856
 
 const FRAME_CALL_NUMBER: u64 = 64 // x8
 const FRAME_PROGRAM_STACK: u64 = 800
+const FRAME_OF_CALLER: u64 = 232 // x29
+const FRAME_CALLER: u64 = 240 // x30
 const IN_A_PROGRAM: u64 = 0x340 // outside the kernel, with interrupts allowed
 const FOREVER: u64 = 0xffffffffffffffff
 
@@ -92,10 +94,10 @@ fn run_visit(program: u64, visit: u64) needs { Cpu, Place, VisitThread } {
             let result = supply_in_turn(program, get64(record, V_ADDRESS))
             probe_end(PROBE_MEMORY_SUPPLY, since)
             if result == SUPPLIED { continue }
-            if result == IS_BLOCKED { end_program(program, STACK_OVERFLOWED, 0); return }
+            if result == IS_BLOCKED { trace_crash(program, registers); end_program(program, STACK_OVERFLOWED, 0); return }
             if result == NOTHING_LEFT { end_program(program, USED_ALL_MEMORY, 0); return }
         }
-        if kind != 0x15 { end_program(program, rule_for(kind), get64(record, V_ADDRESS)); return } // not svc
+        if kind != 0x15 { trace_crash(program, registers); end_program(program, rule_for(kind), get64(record, V_ADDRESS)); return } // not svc
         if Cpu.load64(program + P_PERSONALITY) != FOR_IRONWORKS || reason & 0xffff != IRONWORKS_SVC {
             end_program(program, WRONG_SVC, reason & 0xffff)
             return

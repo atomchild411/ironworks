@@ -1,0 +1,111 @@
+/// What the window asks the engine, besides what it already offers.
+namespace web
+
+/// Changes when the page would look different. From Blood Browser's screencast.
+pub fn Page.looks(mut p: Page) -> u64 {
+    let back = p.host.at
+    let h = std.bytes.Bytes.new()
+    for d in 0u32..p.host.documents() {
+        p.host.enter(d)
+        if p.host.view.retired { continue }
+        h.push_u64_le(p.host.doc.version)
+        h.push_u32_le(p.host.view.style_pass.to_u32())
+        h.push_u32_le(p.host.view.scroll.x.to_bits())
+        h.push_u32_le(p.host.view.scroll.y.to_bits())
+        h.push_u32_le(p.host.view.size.w.to_bits())
+        h.push_u32_le(p.host.view.size.h.to_bits())
+        h.push_u32_le(p.host.view.images.len().to_u32())
+        if !p.host.cssom.anims.is_empty() { h.push_u64_le(std.perf.now_ns()) }
+    }
+    p.host.enter(back)
+    std.bytes.load_u64_le(std.hash.blake3(h), 0)
+}
+
+/// The topmost node at a point of the window, looking into frames: its document, the node, and the point in that document.
+pub fn Page.node_at(mut p: Page, x: f32, y: f32) -> (u32, base.NodeId, base.Point) {
+    let at = base.Point { x, y }
+    let doc = p.top
+    let node = base.NO_NODE
+    for _i in 0..32 {
+        p.host.enter(doc)
+        node = pointer_hit(mut p.host, at.x, at.y)
+        if node.is_none() { break }
+        let .Some(d) = p.host.view.frames.lookup(node.ix) else { break }
+        let .Some(inner) = into_frame(mut p.host, node, at) else { break }
+        at = inner
+        doc = d
+    }
+    p.host.enter(doc)
+    if node.is_none() { node = root_element(p.host.doc) } // between the boxes of a page lies its root
+    p.host.enter(p.top)
+    (doc, node, at)
+}
+
+/// Whether a click there does something, as far as one can tell from the outside.
+pub fn Page.is_clickable(mut p: Page, doc: u32, node: base.NodeId) -> bool {
+    p.host.enter(doc)
+    let n = node
+    let yes = false
+    for _ in 0..40 {
+        if n.is_none() { break }
+        let tag = html_tag(p.host.doc, n)
+        if tag == "a" && has_html(p.host.doc, n, "href") || tag is "button" | "summary" | "select" | "label" { yes = true; break }
+        n = p.host.doc.at(n).parent
+    }
+    p.host.enter(p.top)
+    yes
+}
+
+/// Whether keys go into some text on the page.
+pub fn Page.is_typing(mut p: Page) -> bool {
+    p.host.enter(p.top)
+    let n = input_focused(p.host)
+    if n.is_none() { return false }
+    if p.host.view.frames.lookup(n.ix) is .Some(_) { return true } // it's in a frame, which knows itself
+    html_tag(p.host.doc, n) is "input" | "textarea" | "select" || ElementContentEditable_is_content_editable(p.host.doc, n)
+}
+
+/// The window has another size, or shows things bigger or smaller, or prefers other colours.
+pub fn Page.resize(mut p: Page, w: f32, h: f32, scale: f32, dark: bool) {
+    let back = p.host.at
+    p.host.enter(p.top)
+    p.host.o.width = w
+    p.host.o.height = h
+    p.host.o.scale = scale
+    p.host.o.dark = dark
+    p.host.view.size = base.Size { w, h }
+    p.host.view.phone_dirty = true
+    for d in 0u32..p.host.documents() {
+        p.host.enter(d)
+        if p.host.view.retired { continue }
+        let size = p.host.view.size
+        p.host.view.css.media = media_of(p.host.o, size)
+        p.host.view.sheets_dirty = true
+        p.host.view.layout_dirty = true
+    }
+    p.host.enter(back)
+    if p.open_heap(p.top) is .Some(heap) { user_resized(mut p.runtimes[heap.ix]); p.close_heap(heap) }
+}
+
+/// Why the page couldn't be loaded, once.
+pub fn Page.take_failure(mut p: Page) -> Option<str> {
+    p.host.enter(p.top)
+    if !(p.host.view.phase is .Failed) { return .None }
+    let e = std.mem.take(mut p.host.view.error) ?? return .None
+    .Some(e.message)
+}
+
+pub fn Page.is_loading(p: Page) -> bool { p.host.view.phase is .Requested | .Loading | .Interactive }
+
+/// Where the window has been, and which of those is showing.
+pub fn Page.places(p: Page) -> (Vec<str>, u64) { p.host.page_history(p.host.window_of(p.top)) }
+
+pub fn Page.go_by(mut p: Page, steps: i64) {
+    p.hops = 0
+    let window = p.host.window_of(p.top)
+    p.host.travel(window, steps)
+    p.make_journeys()
+}
+
+/// A person did something, so this isn't a page that sends itself around in circles.
+pub fn Page.forgive_hops(mut p: Page) { p.hops = 0 }

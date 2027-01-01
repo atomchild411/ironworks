@@ -52,6 +52,7 @@ fn release_keys(mut keyboard: Keyboard) {
 /// A report is a byte for Shift, Ctrl and so on, an unused byte, then up to six keys.
 fn handle_keys(mut keyboard: Keyboard, report: Memory) needs { Cpu, Place } {
     keyboard.modifiers = get8(report, 0)
+    note_keys_held(keyboard.modifiers)
     let down: Vec<u64> = []
     for i: u64 in 0..KEYS_AT_ONCE {
         let key = get8(report, 2 + i)
@@ -84,6 +85,7 @@ fn repeat_key(mut keyboard: Keyboard) needs { Cpu, Place } {
 /// Ctrl or Command with some keys is for the desktop. Returns whether this was one.
 fn use_shortcut(keyboard: Keyboard, key: u64) -> bool needs { Cpu, Place } {
     if keyboard.modifiers & (CTRL | COMMAND) == 0 { return false }
+    if key != KEY_N && key != KEY_W && key != KEY_TAB && has_picture_in_front() { return false } // it may use these itself
     if key == KEY_N { change_windows(OPEN) }
     else if key == KEY_W { change_windows(CLOSE) }
     else if key == KEY_TAB { change_windows(NEXT) }
@@ -94,8 +96,21 @@ fn use_shortcut(keyboard: Keyboard, key: u64) -> bool needs { Cpu, Place } {
     true
 }
 
-/// Passes on what a key means, in the form a terminal would send over the serial port.
+/// The letter or sign on a key, or 0. Escape, Enter, Tab and Backspace count too.
+fn letter_on(keyboard: Keyboard, key: u64) -> u64 {
+    if key >= FIRST_PAD_KEY && key - FIRST_PAD_KEY < NUMBER_PAD.len() { return NUMBER_PAD.byte(key - FIRST_PAD_KEY).to_u64() }
+    if key < FIRST_KEY || key - FIRST_KEY >= PLAIN.len() { return 0 }
+    let byte = PLAIN.byte(key - FIRST_KEY).to_u64()
+    let is_letter = byte >= 97 && byte <= 122
+    let shift = keyboard.modifiers & SHIFT != 0
+    if shift != (is_letter && keyboard.caps_lock) { SHIFTED.byte(key - FIRST_KEY).to_u64() } else { byte }
+}
+
+/// Passes on what a key means, in the form a terminal would send over the serial port. A program with a window of its own
+/// gets the key itself.
 fn send_key(keyboard: Keyboard, key: u64) needs { Cpu, Place } {
+    if give_key_to_picture(key, keyboard.modifiers, letter_on(keyboard, key)) { return }
+    if keyboard.modifiers & COMMAND != 0 { return }
     if key >= ARROW_RIGHT && key <= ARROW_UP {
         add_key(27)
         add_key(91) // [
@@ -109,15 +124,8 @@ fn send_key(keyboard: Keyboard, key: u64) needs { Cpu, Place } {
         add_key(126) // ~
         return
     }
-    let byte: u64 = 0
-    if key - FIRST_KEY < PLAIN.len() {
-        let shift = keyboard.modifiers & SHIFT != 0
-        byte = PLAIN.byte(key - FIRST_KEY).to_u64()
-        let is_letter = byte >= 97 && byte <= 122
-        if shift != (is_letter && keyboard.caps_lock) { byte = SHIFTED.byte(key - FIRST_KEY).to_u64() }
-        if is_letter && keyboard.modifiers & CTRL != 0 { byte = byte & 31 }
-    } else if key >= FIRST_PAD_KEY && key - FIRST_PAD_KEY < NUMBER_PAD.len() {
-        byte = NUMBER_PAD.byte(key - FIRST_PAD_KEY).to_u64()
-    }
+    let byte = letter_on(keyboard, key)
+    let is_letter = key >= FIRST_KEY && key < FIRST_KEY + 26
+    if is_letter && keyboard.modifiers & CTRL != 0 { byte = byte & 31 }
     if byte != 0 { add_key(byte) }
 }

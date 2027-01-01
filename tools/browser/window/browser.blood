@@ -1,0 +1,543 @@
+/// A web browser in a window: browser example.com
+///
+/// Blood Browser's engine reads the pages, runs their scripts and draws them. This is the rest: the bar at the top, and passing on
+/// the mouse, the keys and the window's size. One thread does all of that. Another one talks to the network, see pkg/netio.
+///
+/// A page comes from someone else, and so does everything it draws. So nothing of it is drawn in the bar, except its address.
+namespace programs
+
+extern service Keep { @c_symbol("program_browser") fn browser() -> std.ffi.CFn<u64> }
+
+@export("program_keep")
+pub fn keep() -> bool { provide { Keep } { Keep.browser().is_null() } }
+
+const BAR: f32 = 40.0
+const ADDRESS_LEFT: f32 = 118.0
+const BUTTON_WIDTH: f32 = 34.0
+const SEARCH: str = "https://html.duckduckgo.com/html/?q="
+const MILLISECOND: u64 = 1000000
+const CERTIFICATE_FILE: str = "/bin/library/certificates.pem"
+
+const START_PAGE: str = "<!doctype html><title>New page</title><style>:root{color-scheme:light dark}body{font:17px/1.6 sans-serif;max-width:34em;margin:12vh auto;padding:0 1.5em}h1{font-weight:500;font-size:26px}td{padding:.15em 1.6em .15em 0}</style><h1>Where to?</h1><p>Type an address at the top and press Enter. Anything else you type there is looked up with DuckDuckGo.</p><table><tr><td>Ctrl-L<td>Type an address<tr><td>Alt-Left, Alt-Right<td>Back and forward<tr><td>Ctrl-R<td>Load the page again<tr><td>Ctrl-Plus, Ctrl-Minus, Ctrl-0<td>Bigger, smaller, as usual<tr><td>Ctrl-Q<td>Close the browser</table>"
+
+struct Look { paper: base.Color, ink: base.Color, dim: base.Color, line: base.Color, accent: base.Color, on_accent: base.Color, is_dark: bool }
+
+struct Ui {
+    width: u64, height: u64,
+    look: Look,
+    fonts: fonts.FontDb,
+    zoom: f32,
+    is_typing: bool, // in the address
+    is_all_chosen: bool,
+    address: str,
+    caret: u64,
+    title: str,
+    is_hand: bool,
+    mouse_x: f32, mouse_y: f32, // where it was last, or below 0 if it isn't in the window
+    pressed_in: u64, // what the button went down on: one of these
+    clicks: u64, last_click: u64, last_x: f32, last_y: f32,
+    bar_changed: bool,
+    shown: u64, // what Page.looks said of the picture in the window
+    is_over: bool,
+}
+const NOTHING: u64 = 0
+const THE_PAGE: u64 = 1
+const THE_BAR: u64 = 2
+
+fn color_from(rgb: u64) -> base.Color { base.Color { r: (rgb >> 16 & 255).to_u8(), g: (rgb >> 8 & 255).to_u8(), b: (rgb & 255).to_u8(), a: 255 } }
+
+fn between(a: base.Color, b: base.Color) -> base.Color { base.Color { r: mean(a.r, b.r), g: mean(a.g, b.g), b: mean(a.b, b.b), a: 255 } }
+fn mean(a: u8, b: u8) -> u8 { ((a.to_u64() + b.to_u64() * 2) / 3).to_u8() }
+
+fn look_from(e: WindowEvent) -> Look {
+    Look { paper: color_from(e.a), ink: color_from(e.b), dim: color_from(e.c), line: color_from(e.d), accent: color_from(e.e), on_accent: color_from(e.f), is_dark: e.g & 1 == 1 }
+}
+
+// ---- The bar ----
+
+fn font(mut ui: Ui) -> fonts.FaceId { ui.fonts.select(fonts.Query { families: ["sans-serif"] }, 97) }
+
+fn text_width(mut ui: Ui, text: str) -> f32 {
+    let face = font(mut ui)
+    ui.fonts.shape(text, face, fonts.ShapeOptions { size: 14.0, ligatures: false }).width
+}
+
+fn draw_words(mut ui: Ui, mut c: raster.Canvas, text: str, x: f32, y: f32, color: base.Color) {
+    let face = font(mut ui)
+    let run = ui.fonts.shape(text, face, fonts.ShapeOptions { size: 14.0, ligatures: false })
+    let at = x
+    for g in run.glyphs {
+        // An outline's numbers are for letters of 1 pixel, and go up.
+        let outline = ui.fonts.outline(run.face, g.id)
+        let placed = outline.transformed(base.Affine { a: 14.0, b: 0.0, c: 0.0, d: -14.0, e: at + g.dx, f: y - g.dy })
+        c.fill(placed, .NonZero, .Solid(color), .SrcOver)
+        at += g.advance
+    }
+}
+
+fn shape_of(points: Vec<(f32, f32)>) -> raster.Path {
+    let p = raster.Path { verbs: [], pts: [] }
+    for i in 0..points.len() {
+        p.verbs.push(if i == 0 { .Move } else { .Line })
+        p.pts.push(base.Point { x: points[i].0, y: points[i].1 })
+    }
+    p.verbs.push(.Close)
+    p
+}
+
+fn draw_arrow(mut c: raster.Canvas, x: f32, points_left: bool, color: base.Color) {
+    let s: f32 = if points_left { 1.0 } else { -1.0 }
+    let y = BAR / 2.0
+    c.fill(shape_of([(x - 6.0 * s, y), (x + 1.0 * s, y - 7.0), (x + 2.4 * s, y - 5.6), (x - 2.2 * s, y - 1.0), (x + 7.0 * s, y - 1.0), (x + 7.0 * s, y + 1.0), (x - 2.2 * s, y + 1.0), (x + 2.4 * s, y + 5.6), (x + 1.0 * s, y + 7.0)]), .NonZero, .Solid(color), .SrcOver)
+}
+
+/// A circle with an arrow to load again, or a cross to stop.
+fn draw_reload(mut c: raster.Canvas, x: f32, is_loading: bool, color: base.Color) {
+    let y = BAR / 2.0
+    if is_loading {
+        c.fill(shape_of([(x - 5.0, y - 6.2), (x, y - 1.2), (x + 5.0, y - 6.2), (x + 6.2, y - 5.0), (x + 1.2, y), (x + 6.2, y + 5.0), (x + 5.0, y + 6.2), (x, y + 1.2), (x - 5.0, y + 6.2), (x - 6.2, y + 5.0), (x - 1.2, y), (x - 6.2, y - 5.0)]), .NonZero, .Solid(color), .SrcOver)
+        return
+    }
+    let ring: Vec<(f32, f32)> = []
+    for i in 0..33 { let a = 0.6 + i.to_f32() * 0.16; ring.push((x + 6.9 * std.f32.cos(a), y + 6.9 * std.f32.sin(a))) }
+    for i in 0..33 { let a = 0.6 + (32 - i).to_f32() * 0.16; ring.push((x + 5.1 * std.f32.cos(a), y + 5.1 * std.f32.sin(a))) }
+    c.fill(shape_of(ring), .NonZero, .Solid(color), .SrcOver)
+    c.fill(shape_of([(x + 7.8, y - 7.5), (x + 7.8, y - 1.0), (x + 1.6, y - 1.0)]), .NonZero, .Solid(color), .SrcOver)
+}
+
+fn draw_bar(mut ui: Ui, page: web.Page) -> raster.Bitmap {
+    let width = ui.width.to_f32()
+    let c = raster.Canvas.new(ui.width.to_u32(), BAR.to_u32())
+    c.fill_rect(base.Rect { x: 0.0, y: 0.0, w: width, h: BAR }, ui.look.paper)
+    let (places, at) = page.places()
+    draw_arrow(mut c, 24.0, true, if at > 0 { ui.look.ink } else { between(ui.look.dim, ui.look.paper) })
+    draw_arrow(mut c, 58.0, false, if at + 1 < places.len() { ui.look.ink } else { between(ui.look.dim, ui.look.paper) })
+    draw_reload(mut c, 92.0, page.is_loading(), ui.look.ink)
+
+    let box = base.Rect { x: ADDRESS_LEFT, y: 7.0, w: std.f32.max(width - ADDRESS_LEFT - 10.0, 20.0), h: BAR - 14.0 }
+    let edge = if ui.is_typing { ui.look.accent } else { ui.look.line }
+    c.fill_rect(box, edge)
+    let inside = base.Rect { x: box.x + 1.0, y: box.y + 1.0, w: box.w - 2.0, h: box.h - 2.0 }
+    c.fill_rect(inside, ui.look.paper)
+    c.save()
+    c.clip_rect(base.Rect { x: inside.x + 6.0, y: inside.y, w: std.f32.max(inside.w - 12.0, 1.0), h: inside.h })
+    let text = if ui.is_typing { ui.address.clone() } else { shown_address(page) }
+    let left = inside.x + 8.0
+    let caret = if ui.is_typing { text_width(mut ui, ui.address[0..ui.caret].clone()) } else { 0.0 }
+    let room = inside.w - 18.0
+    if caret > room { left -= caret - room }
+    if ui.is_typing && ui.is_all_chosen && text.len() > 0 {
+        c.fill_rect(base.Rect { x: left - 1.0, y: inside.y + 3.0, w: text_width(mut ui, text) + 2.0, h: inside.h - 6.0 }, ui.look.accent)
+        draw_words(mut ui, mut c, text, left, 25.0, ui.look.on_accent)
+    } else {
+        draw_words(mut ui, mut c, text, left, 25.0, if ui.is_typing { ui.look.ink } else { ui.look.dim })
+        if ui.is_typing { c.fill_rect(base.Rect { x: left + caret, y: inside.y + 4.0, w: 1.0, h: inside.h - 8.0 }, ui.look.ink) }
+    }
+    c.restore()
+    c.fill_rect(base.Rect { x: 0.0, y: BAR - 1.0, w: width, h: 1.0 }, if page.is_loading() { ui.look.accent } else { ui.look.line })
+    c.finish()
+}
+
+fn shown_address(page: web.Page) -> str {
+    let url = page.loaded().url
+    if url == "about:blank" || url.starts_with("about:start") { "" } else { url }
+}
+
+// ---- Showing things ----
+
+/// Puts a picture in the window. It has red first, and the window wants blue first.
+fn show_bitmap(b: raster.Bitmap, y: u64) needs { System } {
+    let count = b.w.to_u64() * b.h.to_u64()
+    if count == 0 { return }
+    let pixels = get_memory(count * 4, 0)
+    if pixels == 0 { return }
+    let i: u64 = 0
+    while i < count {
+        let k = i * 4
+        System.store32(pixels + k, b.px[k].to_u64() << 16 | b.px[k + 1].to_u64() << 8 | b.px[k + 2].to_u64())
+        i += 1
+    }
+    let _ = show_in_window(THE_TERMINAL, pixels, 0, y, b.w.to_u64(), b.h.to_u64(), b.w.to_u64() * 4)
+    let _ = munmap(pixels, count * 4)
+}
+
+fn redraw(mut ui: Ui, mut page: web.Page) needs { System } {
+    let title = page.title()
+    if title == "" { title = shown_address(page) }
+    if title != ui.title { ui.title = title.clone(); set_window_title(THE_TERMINAL, plain(title)) }
+    if ui.bar_changed { ui.bar_changed = false; show_bitmap(draw_bar(mut ui, page), 0) }
+    let looks = page.looks()
+    if looks == ui.shown { return }
+    match move (try page.screenshot(web.ShotOptions {})) {
+        .Ok(b) => show_bitmap(b, BAR.to_u64())
+        .Err(_) => ()
+    }
+    point_again(mut ui, mut page)
+    ui.shown = page.looks() // drawing works out styles, which also counts as a change
+}
+
+// ---- Going places ----
+
+/// What was typed, as an address: what looks like one, or a search.
+fn address_from(typed: str) -> str {
+    let text = typed.trim().clone()
+    if text.starts_with("http://") || text.starts_with("https://") || text.starts_with("about:") { return text }
+    let name = first_part(text, 47)
+    let is_name = first_part(name, 32).len() == name.len() && (first_part(name, 46).len() < name.len() || name.starts_with("localhost"))
+    if is_name { return "https://$text" }
+    let coded: Vec<u8> = []
+    for i: u64 in 0..text.len() {
+        let b = text.byte(i)
+        let plain = b >= 48 && b <= 57 || b >= 65 && b <= 90 || b >= 97 && b <= 122
+        if plain { coded.push(b); continue }
+        coded.push(37)
+        for half in [b >> 4, b & 15] { coded.push(if half < 10 { 48 + half } else { 55 + half }) }
+    }
+    "$SEARCH${text_from(coded)}"
+}
+
+/// Starts loading a page. The main loop does the rest as it comes in.
+fn go(mut ui: Ui, mut page: web.Page, address: str) {
+    ui.is_typing = false
+    ui.bar_changed = true
+    let _ = try page.goto_timed(address, 0)
+    page.host.deadline = std.u64.MAX
+    if page.take_failure() is .Some(why) { show_failure(mut page, address, why) }
+}
+
+fn show_failure(mut page: web.Page, address: str, why: str) {
+    let _ = page.set_content("<!doctype html><title>Not loaded</title><style>:root{color-scheme:light dark}body{font:17px/1.6 sans-serif;max-width:34em;margin:12vh auto;padding:0 1.5em}h1{font-weight:500;font-size:26px}</style><h1>This page couldn't be loaded</h1><p>${escaped(why)}</p><p>${escaped(address)}</p>", address)
+}
+
+fn escaped(text: str) -> str {
+    let out: Vec<u8> = []
+    for i: u64 in 0..text.len() {
+        let b = text.byte(i)
+        if b == 60 { out.push_bytes("&lt;") } else if b == 38 { out.push_bytes("&amp;") } else { out.push(b) }
+    }
+    text_from(out)
+}
+
+fn travel(mut ui: Ui, mut page: web.Page, by: i64) {
+    ui.is_typing = false
+    ui.bar_changed = true
+    page.go_by(by)
+}
+
+// ---- The mouse ----
+
+const KEY_SHIFT: u64 = 0x22
+const KEY_CONTROL: u64 = 0x11
+const KEY_ALT: u64 = 0x44
+const KEY_COMMAND: u64 = 0x88
+
+fn pointer_from(at: base.Point, button: u64, buttons: u64, count: u64, keys: u64) -> web.Pointer {
+    web.Pointer {
+        at, button: if button == 2 { 2 } else if button == 4 { 1 } else { 0 }, buttons: (buttons & 7).to_u16(), count: count.to_i32(),
+        shift: keys & KEY_SHIFT != 0, ctrl: keys & KEY_CONTROL != 0, alt: keys & KEY_ALT != 0, meta: keys & KEY_COMMAND != 0,
+    }
+}
+
+fn handle_mouse(mut ui: Ui, mut page: web.Page, e: WindowEvent) needs { System } {
+    let x = e.a.to_f32()
+    let y = e.b.to_f32()
+    let in_bar = y < BAR
+    ui.mouse_x = x
+    ui.mouse_y = y
+    if e.kind == EVENT_BUTTON_DOWN {
+        let near = std.f32.abs(x - ui.last_x) < 4.0 && std.f32.abs(y - ui.last_y) < 4.0 && std.perf.now_ns() - ui.last_click < 400 * MILLISECOND
+        ui.clicks = if near { ui.clicks + 1 } else { 1 }
+        ui.last_click = std.perf.now_ns()
+        ui.last_x = x
+        ui.last_y = y
+        ui.pressed_in = if in_bar { THE_BAR } else { THE_PAGE }
+        if in_bar { if e.e == 1 { click_bar(mut ui, mut page, x) }; return }
+        if ui.is_typing { ui.is_typing = false; ui.bar_changed = true }
+    }
+    if e.kind == EVENT_BUTTON_UP && ui.pressed_in == THE_BAR { ui.pressed_in = NOTHING; return }
+    if in_bar && ui.pressed_in != THE_PAGE {
+        point(mut ui, false)
+        return
+    }
+
+    // The engine measures in its own pixels, which are bigger when the page is.
+    let (doc, node, at) = page.node_at(x / ui.zoom, (y - BAR) / ui.zoom)
+    if e.kind == EVENT_MOUSE_MOVED { point(mut ui, page.is_clickable(doc, node)) }
+    let .Some(h) = page.open_heap(doc) else { return }
+    if e.kind == EVENT_WHEEL {
+        let down = (e.c.to_f32() - e.d.to_f32()) * 60.0
+        let right = (e.e.to_f32() - e.f.to_f32()) * 60.0
+        let _ = web.user_wheel(mut page.runtimes[h.ix], node, pointer_from(at, 0, 0, 0, e.g), right, down)
+    } else if e.kind == EVENT_MOUSE_MOVED {
+        web.user_move(mut page.runtimes[h.ix], node, pointer_from(at, if e.c & 1 != 0 { 1 } else { 0 }, e.c, 0, e.d))
+    } else if e.kind == EVENT_BUTTON_DOWN {
+        web.user_down(mut page.runtimes[h.ix], node, pointer_from(at, e.e, e.c, ui.clicks, e.d))
+    } else {
+        web.user_up(mut page.runtimes[h.ix], node, pointer_from(at, e.e, e.c, ui.clicks, e.d))
+        ui.pressed_in = NOTHING
+    }
+    page.close_heap(h)
+    page.forgive_hops() // a person did this, so it isn't a page that sends itself around in circles
+}
+
+fn point(mut ui: Ui, hand: bool) needs { System } {
+    if hand != ui.is_hand { ui.is_hand = hand; set_window_pointer(THE_TERMINAL, hand) }
+}
+
+/// The page moved under the mouse, so something else may be there now.
+fn point_again(mut ui: Ui, mut page: web.Page) needs { System } {
+    if ui.mouse_x < 0.0 || ui.mouse_y < BAR { return }
+    let (doc, node, _) = page.node_at(ui.mouse_x / ui.zoom, (ui.mouse_y - BAR) / ui.zoom)
+    point(mut ui, page.is_clickable(doc, node))
+}
+
+fn click_bar(mut ui: Ui, mut page: web.Page, x: f32) {
+    if x < 7.0 { return }
+    if x < 7.0 + BUTTON_WIDTH { travel(mut ui, mut page, -1); return }
+    if x < 7.0 + BUTTON_WIDTH * 2.0 { travel(mut ui, mut page, 1); return }
+    if x < ADDRESS_LEFT - 4.0 { reload(mut ui, mut page); return }
+    if !ui.is_typing { start_typing(mut ui, page); return }
+    // Put the caret at the nearest letter.
+    ui.is_all_chosen = false
+    let best: u64 = 0
+    let distance: f32 = 1000000.0
+    for i: u64 in 0..ui.address.len() + 1 {
+        if i < ui.address.len() && ui.address.byte(i) & 0xC0 == 0x80 { continue }
+        let d = std.f32.abs(ADDRESS_LEFT + 9.0 + text_width(mut ui, ui.address[0..i].clone()) - x)
+        if d < distance { distance = d; best = i }
+    }
+    ui.caret = best
+    ui.bar_changed = true
+}
+
+fn reload(mut ui: Ui, mut page: web.Page) {
+    let (places, at) = page.places()
+    if at < places.len() { travel(mut ui, mut page, 0) }
+}
+
+fn start_typing(mut ui: Ui, page: web.Page) {
+    ui.is_typing = true
+    ui.is_all_chosen = true
+    ui.address = shown_address(page)
+    ui.caret = ui.address.len()
+    ui.bar_changed = true
+}
+
+// ---- Keys ----
+
+/// A key's name, as pages know it, and the number they used before it had one.
+fn named_key(usb: u64, letter: u64) -> (str, u32) {
+    if usb == 40 || usb == 88 || usb == 0 && letter == 13 { return ("Enter", 13) }
+    if usb == 41 || usb == 0 && letter == 27 { return ("Escape", 27) }
+    if usb == 42 || usb == 0 && (letter == 8 || letter == 127) { return ("Backspace", 8) }
+    if usb == 43 || usb == 0 && letter == 9 { return ("Tab", 9) }
+    match usb {
+        73 => ("Insert", 45), 74 => ("Home", 36), 75 => ("PageUp", 33), 76 => ("Delete", 46), 77 => ("End", 35), 78 => ("PageDown", 34)
+        79 => ("ArrowRight", 39), 80 => ("ArrowLeft", 37), 81 => ("ArrowDown", 40), 82 => ("ArrowUp", 38), 62 => ("F5", 116)
+        _ => ("", 0)
+    }
+}
+
+fn handle_key(mut ui: Ui, mut page: web.Page, e: WindowEvent) needs { System } {
+    let (name, number) = named_key(e.a, e.c)
+    let keys = e.b
+    let letter = e.c
+    // Over the serial port, Ctrl-L is just the letter 12.
+    if e.a == 0 && name == "" && letter > 0 && letter < 27 { keys = keys | 1; letter += 96 }
+    let held = keys & (KEY_CONTROL | KEY_COMMAND) != 0
+    // With Ctrl held, a keyboard's key may come without a letter.
+    if held && letter == 0 && e.a >= 4 && e.a < 30 { letter = 93 + e.a }
+
+    if name == "F5" || held && letter == 114 { reload(mut ui, mut page); return }
+    if held && letter == 108 { start_typing(mut ui, page); return }
+    if held && letter == 113 { ui.is_over = true; return }
+    if keys & KEY_ALT != 0 && name == "ArrowLeft" || held && e.a == 47 { travel(mut ui, mut page, -1); return }
+    if keys & KEY_ALT != 0 && name == "ArrowRight" || held && e.a == 48 { travel(mut ui, mut page, 1); return }
+    if held && (e.a == 46 || e.a == 87) { set_zoom(mut ui, mut page, ui.zoom * 1.1); return }
+    if held && (e.a == 45 || e.a == 86) { set_zoom(mut ui, mut page, ui.zoom / 1.1); return }
+    if held && e.a == 39 { set_zoom(mut ui, mut page, 1.0); return }
+    if ui.is_typing { type_address(mut ui, mut page, name, if held { 0 } else { letter }, held && letter == 97); return }
+
+    let text = if name == "" && letter >= 32 && letter < 127 { text_from([letter.to_u8()]) } else { "" }
+    if name == "" && text == "" { return }
+    let doc = page.top
+    page.host.enter(doc)
+    let typing = page.is_typing()
+    let key = web.Key {
+        key: if name == "" { text.clone() } else { name.clone() }, vk: if name != "" { number } else if letter >= 97 && letter <= 122 { (letter - 32).to_u32() } else { letter.to_u32() },
+        code: if name != "" { name.clone() } else if letter == 32 { "Space" } else { "" },
+        text: if held { "" } else if name == "Enter" { "\r" } else { text },
+        shift: keys & KEY_SHIFT != 0, ctrl: keys & KEY_CONTROL != 0, alt: keys & KEY_ALT != 0, meta: keys & KEY_COMMAND != 0,
+    }
+    if page.open_heap(doc) is .Some(h) {
+        web.user_key_down(mut page.runtimes[h.ix], key)
+        web.user_key_up(mut page.runtimes[h.ix], key)
+        page.close_heap(h)
+    }
+    page.forgive_hops()
+    if !typing && !held { scroll_by_key(mut ui, mut page, name, letter, keys & KEY_SHIFT != 0) }
+}
+
+fn scroll_by_key(mut ui: Ui, mut page: web.Page, name: str, letter: u64, shift: bool) {
+    let full = (ui.height.to_f32() - BAR) / ui.zoom * 0.9
+    let by: f32 = match name { "ArrowDown" => 60.0, "ArrowUp" => -60.0, "PageDown" => full, "PageUp" => -full, "Home" => -10000000.0, "End" => 10000000.0, _ => if letter == 32 { if shift { -full } else { full } } else { 0.0 } }
+    if by == 0.0 { return }
+    let (doc, node, at) = page.node_at(ui.width.to_f32() / ui.zoom / 2.0, full / 2.0)
+    if page.open_heap(doc) is .Some(h) {
+        let _ = web.user_wheel(mut page.runtimes[h.ix], node, pointer_from(at, 0, 0, 0, 0), 0.0, by)
+        page.close_heap(h)
+    }
+}
+
+fn type_address(mut ui: Ui, mut page: web.Page, name: str, letter: u64, choose_all: bool) {
+    ui.bar_changed = true
+    if choose_all { ui.is_all_chosen = true; ui.caret = ui.address.len(); return }
+    let had_all = ui.is_all_chosen
+    ui.is_all_chosen = false
+    let size = ui.address.len()
+    let before = if ui.caret == 0 { 0 } else { ui.caret - 1 }
+    while before > 0 && ui.address.byte(before) & 0xC0 == 0x80 { before -= 1 }
+    let after = if ui.caret < size { ui.caret + 1 } else { size }
+    while after < size && ui.address.byte(after) & 0xC0 == 0x80 { after += 1 }
+    match name {
+        "Enter" => { if ui.address.trim().len() > 0 { let to = address_from(ui.address); go(mut ui, mut page, to) } }
+        "Escape" => { ui.is_typing = false }
+        "ArrowLeft" => { ui.caret = if had_all { 0 } else { before } }
+        "ArrowRight" => { ui.caret = if had_all { size } else { after } }
+        "Home" => { ui.caret = 0 }
+        "End" => { ui.caret = size }
+        "Backspace" | "Delete" => {
+            let from = if had_all { 0 } else if name == "Backspace" { before } else { ui.caret }
+            let to = if had_all { size } else if name == "Backspace" { ui.caret } else { after }
+            ui.address = "${ui.address[0..from]}${ui.address[to..size]}"
+            ui.caret = from
+        }
+        "" => {
+            if letter < 32 || letter > 126 || size > 4000 { ui.is_all_chosen = had_all; return }
+            let typed = text_from([letter.to_u8()])
+            if had_all { ui.address = typed; ui.caret = 1 } else {
+                ui.address = "${ui.address[0..ui.caret]}$typed${ui.address[ui.caret..size]}"
+                ui.caret += 1
+            }
+        }
+        _ => { ui.is_all_chosen = had_all }
+    }
+}
+
+// ---- The window ----
+
+fn fit_page(mut ui: Ui, mut page: web.Page) {
+    let height = if ui.height > BAR.to_u64() + 10 { ui.height.to_f32() - BAR } else { 10.0 }
+    page.resize(ui.width.to_f32() / ui.zoom, height / ui.zoom, ui.zoom, ui.look.is_dark)
+    ui.shown = 0
+    ui.bar_changed = true
+}
+
+fn set_zoom(mut ui: Ui, mut page: web.Page, zoom: f32) {
+    ui.zoom = if zoom > 0.96 && zoom < 1.04 { 1.0 } else { std.f32.min(std.f32.max(zoom, 0.3), 4.0) }
+    fit_page(mut ui, mut page)
+}
+
+fn handle_events(mut ui: Ui, mut page: web.Page, events: Vec<WindowEvent>) needs { System } {
+    let refit = false
+    for e in events {
+        match e.kind {
+            EVENT_SIZE_CHANGED => { ui.width = e.a; ui.height = e.b; refit = true }
+            EVENT_LOOK_CHANGED => { ui.look = look_from(e); refit = true }
+            EVENT_MOUSE_MOVED | EVENT_BUTTON_DOWN | EVENT_BUTTON_UP | EVENT_WHEEL => handle_mouse(mut ui, mut page, e)
+            EVENT_KEY => handle_key(mut ui, mut page, e)
+            EVENT_MOUSE_LEFT => { ui.mouse_x = -1.0 }
+            _ => ()
+        }
+    }
+    if refit { fit_page(mut ui, mut page) }
+}
+
+fn run_window(mut ui: Ui, mut page: web.Page, first: str) needs { System } {
+    if first == "" {
+        let _ = page.set_content(START_PAGE, "about:start")
+        start_typing(mut ui, page)
+    } else { go(mut ui, mut page, address_from(first)) }
+    let was_loading = true
+    let drawn_at: u64 = 0
+    let wait: u64 = 0
+    while !ui.is_over {
+        handle_events(mut ui, mut page, next_window_events(THE_TERMINAL, wait))
+        // Let the page do what it can, but never so long that the window feels stuck.
+        let until = std.perf.now_ns() + 12 * MILLISECOND
+        let wake: u64 = 0
+        while wake == 0 && std.perf.now_ns() < until { wake = page.pump_ready(std.u64.MAX) }
+        if page.take_failure() is .Some(why) { let address = page.loaded().url; show_failure(mut page, address, why) }
+        if move (try page.host.tools.popups.pop()) is .Ok(other) { page.host.tools.popups.clear(); go(mut ui, mut page, other.url) } // there's one window, so it opens here
+        let loading = page.is_loading()
+        if loading != was_loading { was_loading = loading; ui.bar_changed = true }
+        // While a page comes in it changes all the time, and drawing it takes time from that.
+        let now = std.perf.now_ns()
+        if now - drawn_at > (if loading { 120 * MILLISECOND } else { 15 * MILLISECOND }) || ui.bar_changed {
+            redraw(mut ui, mut page)
+            drawn_at = now
+        }
+        now = std.perf.now_ns()
+        let most = if page.host.active > 0 || loading { 4 * MILLISECOND } else { 50 * MILLISECOND }
+        wait = if wake == 0 { 0 } else if wake <= now { MILLISECOND } else if wake - now < most { wake - now } else { most }
+    }
+}
+
+fn open_window(move io: net.Handle, first: str) -> bool needs { System } {
+        let ui = Ui {
+            width: 800, height: 600, look: Look { paper: base.WHITE, ink: base.BLACK, dim: base.BLACK, line: base.BLACK, accent: base.BLACK, on_accent: base.WHITE, is_dark: false },
+            fonts: fonts.FontDb.new(), zoom: 1.0, is_typing: false, is_all_chosen: false, address: "", caret: 0, title: "", is_hand: false, mouse_x: -1.0, mouse_y: -1.0, pressed_in: NOTHING,
+            clicks: 0, last_click: 0, last_x: 0.0, last_y: 0.0, bar_changed: true, shown: 0, is_over: false,
+        }
+        set_window_title(THE_TERMINAL, "Browser")
+        for e in next_window_events(THE_TERMINAL, 1000 * MILLISECOND) { // the size and colours come first
+            if e.kind == EVENT_SIZE_CHANGED { ui.width = e.a; ui.height = e.b }
+            if e.kind == EVENT_LOOK_CHANGED { ui.look = look_from(e) }
+        }
+        let page = web.Page.open(move io, web.PageOptions { width: ui.width.to_f32(), height: std.f32.max(ui.height.to_f32() - BAR, 10.0), scripts: true, dark: ui.look.is_dark })
+        run_window(mut ui, mut page, first)
+        web.Page.close(move page)
+        true
+}
+
+@export("program_browser")
+pub fn browser_program(_terminal: u64, _folder: u64, words: u64, size: u64) {
+    provide { System, tls.awslc.Sys, net.NetworkNames, Arguments, Variables, FileTable, std.tasks.PoolTasks, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.SystemFs, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.TlsRoots.Live } {
+        pass_words(words, size, "browser")
+        let given = words_from(words, size)
+        let problem = System.call(CALL_NEXT_EVENTS, THE_TERMINAL, 0, 0, 0)
+        if problem == NO_SCREEN_HERE { print(THE_TERMINAL, "The browser needs the desktop. Type browse to read a page as text.\n"); exit(1); return }
+        let first = if given.len() > 0 { text_from(given[0]) } else { "" }
+        let config = net.Config { allow_file: false, ca_files: [CERTIFICATE_FILE], cache_bytes: 33554432, max_body: 50331648 }
+        let _ = net.with_io(config, { move io => open_window(move io, first) })
+    }
+}
+const NO_SCREEN_HERE: u64 = 21
+
+pub fn main() {}
+
+/// Ironworks writes titles with English letters only, so this uses the nearest ones.
+fn plain(text: str) -> str {
+    let out: Vec<u8> = []
+    for i: u64 in 0..text.len() {
+        let b = text.byte(i)
+        if b >= 32 && b < 127 { out.push(b); continue }
+        if b == 9 || b == 10 { out.push(32); continue }
+        if b & 0xC0 != 0xC0 { continue } // the rest of a letter that's done already
+        let second = if i + 1 < text.len() { text.byte(i + 1) } else { 0 }
+        let third = if i + 2 < text.len() { text.byte(i + 2) } else { 0 }
+        if b == 0xC2 { out.push(if second == 0xA0 { 32 } else if second == 0xB7 { 45 } else { 63 }); continue }
+        if b != 0xE2 || second != 0x80 { out.push(63); continue }
+        out.push(if third == 0x93 || third == 0x94 || third == 0xA2 { 45 } else if third == 0x98 || third == 0x99 { 39 } else if third == 0x9C || third == 0x9D { 34 } else if third == 0xA6 { 46 } else { 63 })
+    }
+    text_from(out)
+}
+
+/// Bytes as text. Nothing, if they aren't text.
+fn text_from(bytes: Vec<u8>) -> str { str.from_utf8(bytes) ?? "" }
+
+/// The text before this letter, or all of it.
+fn first_part(text: str, letter: u8) -> str {
+    for i: u64 in 0..text.len() { if text.byte(i) == letter { return text[0..i].clone() } }
+    text.clone()
+}

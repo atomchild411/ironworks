@@ -387,7 +387,7 @@ cpu_trace:          .skip 64
 
 // The desktop, then the terminals. See desktop.blood and terminal.blood in kernel/windows.
 .global cpu_screen
-cpu_screen:         .skip 256 + 6 * 44800
+cpu_screen:         .skip 256 + 6 * 45056
 .balign 64
 mmu_settings:       .skip 64
 
@@ -425,6 +425,7 @@ cpu_machine:
     .quad 0                         // the first set of pictures on the graphics card
     .quad 0                         // no random numbers yet
     .quad 0                         // no programs' connections yet
+    .quad 0                         // no windows that programs draw in yet
 
 // The list of environment variables: empty.
 .balign 8

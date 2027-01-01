@@ -57,6 +57,9 @@ const CALL_RANDOM: u64 = 26
 const CALL_CONNECT: u64 = 27
 const CALL_WAIT_FOR_CONNECTION: u64 = 28
 const CALL_LOOK_UP: u64 = 29
+const CALL_SHOW_PICTURE: u64 = 30
+const CALL_NEXT_EVENTS: u64 = 31
+const CALL_DESCRIBE_WINDOW: u64 = 32
 const ASK_CLOCK: u64 = 0
 const ASK_TIME: u64 = 1
 const ASK_CORES: u64 = 2
@@ -289,4 +292,58 @@ fn ending_text(reason: u64) -> str {
     if reason == 11 { return "was stopped, because its stack overflowed" }
     if reason == 12 { return "ended, but couldn't save a file" }
     "was stopped, because it did something that programs can't"
+}
+
+
+// ---- A window of your own ----
+//
+// A program can draw in the window of the terminal it was started from. That happens with the first of these that it
+// uses, and when the program ends, the terminal's text is back. kernel/windows/pictures.blood has more about the events.
+
+const EVENT_SIZE_CHANGED: u64 = 1 // a is the width and b the height, in pixels. Always the first event
+const EVENT_LOOK_CHANGED: u64 = 2 // the desktop's colours, as 0xRRGGBB: a paper, b ink, c dim, d line, e accent, f on the accent. g is 1 if it's dark, plus 2 if only one colour shows
+const EVENT_MOUSE_MOVED: u64 = 3 // a and b are where, c the buttons that are down, d the keys like Shift
+const EVENT_BUTTON_DOWN: u64 = 4 // the same, and e is which button: 1, 2 for the right one, 4 for the middle one
+const EVENT_BUTTON_UP: u64 = 5
+const EVENT_WHEEL: u64 = 6 // a and b are where, then how many steps down, up, right and left. g is the keys like Shift
+const EVENT_KEY: u64 = 7 // a is the key's USB number, or 0 if it came over the serial port, b the keys like Shift, c the letter or 0
+const EVENT_MOUSE_LEFT: u64 = 8
+
+struct WindowEvent { kind: u64, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64, g: u64 }
+
+/// Waits until something happens in the window, but not longer than this. Empty if nothing did.
+fn next_window_events(terminal: u64, nanoseconds: u64) -> Vec<WindowEvent> needs { System } {
+    let events: Vec<WindowEvent> = []
+    let room: Vec<u8> = []
+    for _ in 0..32 * 64 { room.push(0) }
+    let memory = memory_with(room)
+    let problem = System.call(CALL_NEXT_EVENTS, terminal, memory, 32 * 64, nanoseconds)
+    let count = if problem == 0 { System.result() } else { 0 }
+    for i: u64 in 0..count {
+        let at = memory + i * 64
+        events.push(WindowEvent {
+            kind: System.load64(at), a: System.load64(at + 8), b: System.load64(at + 16), c: System.load64(at + 24),
+            d: System.load64(at + 32), e: System.load64(at + 40), f: System.load64(at + 48), g: System.load64(at + 56),
+        })
+    }
+    release(memory)
+    events
+}
+
+/// Shows pixels in the window, each 0xRRGGBB, line by line, with their top left corner at x and y. Returns what went wrong, or 0.
+fn show_in_window(terminal: u64, pixels: u64, x: u64, y: u64, width: u64, height: u64, line_bytes: u64) -> u64 needs { System } {
+    System.call(CALL_SHOW_PICTURE, terminal, pixels, x | y << 16 | width << 32 | height << 48, line_bytes)
+}
+
+fn set_window_title(terminal: u64, title: str) needs { System } {
+    let data: Vec<u8> = []
+    for i: u64 in 0..title.len() { if i < 128 { data.push(title.byte(i)) } }
+    let memory = memory_with(data)
+    let _ = System.call(CALL_DESCRIBE_WINDOW, terminal, 1, memory, data.len())
+    release(memory)
+}
+
+/// A hand, for over something to click, or the usual arrow.
+fn set_window_pointer(terminal: u64, is_hand: bool) needs { System } {
+    let _ = System.call(CALL_DESCRIBE_WINDOW, terminal, 2, if is_hand { 1 } else { 0 }, 0)
 }

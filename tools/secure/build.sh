@@ -29,7 +29,7 @@ sed -i '' -e '/^        archives: \[/,/^        \]/d' -e '/^        common: Link
 for package in git diff walk; do rsync -a --delete --exclude '*_tests.blood' "$SOURCE/pkg/$package/" "$OUT/pkg/$package/"; done
 rsync -a --delete tools/git/ "$OUT/gittool/"
 rsync -a --delete programs/runtime "$OUT/programs/"
-cp programs/system.blood tools/on-ironworks/{files,keep_files,arguments}.blood $HERE/links.blood "$OUT/programs/"
+cp programs/system.blood tools/on-ironworks/{files,sockets,keep_files,arguments}.blood $HERE/links.blood "$OUT/programs/"
 echo 'Package { name: "programs", caps: [.Env, .Fs, .Random, .Scheduler, .Clock], deps: [Dep { name: "gittool", caps: [.Env, .Fs], allow_ffi: true }, Dep { name: "tls", caps: [.Fs] }, Dep { name: "tls.awslc", allow_ffi: true, caps: [.Fs, .Random] }], ffi: Ffi { symbols: ["system_*", "program_*", "blood_*", "memcpy", "memset"] } }' > "$OUT/programs/package.blood"
 echo 'Workspace { members: ["std", "pkg/**", "gittool", "programs"] }' > "$OUT/workspace.blood"
 

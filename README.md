@@ -35,6 +35,7 @@ the commands, `demo` for a tour, and `off` or Ctrl-C to quit. Backspace works, C
 | **`kernel/windows/`** | **Windows** |
 | `desktop.blood` | Opens, closes, moves and resizes windows |
 | `terminal.blood` | Each terminal's text and keys, and which threads belong to it |
+| `pictures.blood` | Windows that a program draws itself, and telling it about clicks and keys |
 | `settings.blood` | Remembers the mode and resolution you picked |
 | `draw.blood` | What the desktop looks like: colours, shapes and the mouse pointer |
 | **`kernel/hardware/`** | **Devices and the CPU** |
@@ -107,7 +108,7 @@ the commands, `demo` for a tour, and `off` or Ctrl-C to quit. Backspace works, C
 | `tools/builder/` | The assembler and linker that make the kernel, the programs and the UEFI file, in Blood |
 | `tools/on-ironworks/` | Makes Blood's compiler, and that assembler and linker, run on Ironworks, so it can build itself. `docs/userland.md` says how |
 | `tools/secure/` | Programs that use secure connections: `get` and `git`. `build.sh` makes them, and says what it needs |
-| `tools/browser/` | The program `browse`, which shows web pages as text. The engine is Blood Browser's, and isn't in here. `build.sh` says how to get it |
+| `tools/browser/` | The programs `browser`, which shows web pages in a window, and `browse`, which shows their text. The engine is Blood Browser's, and isn't in here. `build.sh` says how to get it. Our changes contain pieces of it, so its MIT licence is in `LICENSE-blood-browser` |
 | `tools/git/` | Our Git. It works on the Mac too, which is how it's checked against the real one |
 
 Needs Homebrew's `qemu`, or Parallels, and two things that aren't in this repository:
@@ -268,14 +269,25 @@ there's no IPv6 yet. `fetch` is part of the kernel and has no encryption. For ht
 
 It refuses to talk to a computer that can't prove who it is.
 
-To read a page rather than see its code:
+To surf the web in a window:
+
+    browser                              # then type an address
+    browser en.wikipedia.org/wiki/IRIX
+
+Click links, scroll, fill in forms, and make the window any size. Anything you type at the top that isn't an address is looked up with
+DuckDuckGo. Ctrl-L goes to the address, Alt-Left and Alt-Right go back and forward, Ctrl-R loads the page again, Ctrl-Plus and Ctrl-Minus
+make everything bigger or smaller, and Ctrl-Q closes it. It runs scripts and follows the desktop's light or dark mode. It can't do these yet: play
+sound or video, save a download, copy and paste, show Chinese, Japanese, Arabic or emoji, have several tabs, or open sites that don't
+know TLS 1.3. It forgets cookies when you close it.
+
+To read a page as text in the terminal instead:
 
     browse news.ycombinator.com            # shows its text
     browse en.wikipedia.org/wiki/Iron iron.txt
     browse links example.com               # also says where the links go
 
 It reads the page's styles too, so what a page hides stays hidden. It doesn't run scripts, so pages that are made by scripts come out
-empty, and it doesn't show pictures.
+empty. `browser` shows those.
 
 ### Git
 
@@ -287,7 +299,7 @@ Then `git add`, `git commit -m "What I did"`, `git log`, `git diff`, `git pull` 
 your name and email address first: `git config user.name "Ada"` and `git config user.email ada@example.com`. They become part of every
 commit, so anyone who can see the repository can see them. `push` asks for an access token, which you make on GitHub's website.
 
-`get`, `git` and `browse` aren't made by `./run.sh`. `tools/secure/build.sh` makes the first two, and `tools/browser/build.sh` the last. Put them in `/bin`, with `library/certificates.pem`.
+`get`, `git`, `browser` and `browse` aren't made by `./run.sh`. `tools/secure/build.sh` makes the first two, and `tools/browser/build.sh` the others. Put them in `/bin`, with `library/certificates.pem`.
 
 `fetch.blood` is the example to copy: `connect`, `send_data`, `wait_for_data`, then `hang_up`.
 

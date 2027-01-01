@@ -47,6 +47,7 @@ fn change_resolution() -> bool needs { Cpu, Place } {
     set_machine(SCREEN_LINE, width * 4)
     fit_desktop()
     end_print(saved)
+    wake_pictures()
     remove_pictures(card, old, has_3d)
     return_memory(old_memory)
     if !has_3d { return true }

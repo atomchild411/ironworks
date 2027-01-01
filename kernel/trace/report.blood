@@ -43,6 +43,7 @@ fn report_trace(name: Vec<u8>) needs { Cpu, Place } {
     end_print(saved)
     for probe: u64 in 1..PROBE_COUNT { report_probe(probe, cores) }
     report_samples(name, cores)
+    for core: u64 in 0..cores { report_crash(name, trace_area(core)) }
 }
 
 fn put_tenths(n: u64) needs { Cpu, Place } { put_decimal(n / 10); put_text("."); put_decimal(n % 10) }
@@ -184,6 +185,37 @@ fn report_samples(name: Vec<u8>, cores: u64) needs { Cpu, Place } {
     }
     return_memory(file.data)
     if lost > 0 { print("  There was no room for some of it.\n") }
+}
+
+/// If a program broke a rule: where it was, then who called that, and so on.
+fn report_crash(name: Vec<u8>, area: Memory) needs { Cpu, Place } {
+    let count = smaller(get64(area, TRACE_CRASH), MOST_CALLERS)
+    if count == 0 { return }
+    let order: Vec<u64> = []
+    let starts: Vec<u64> = []
+    let titles: Vec<u64> = []
+    for i: u64 in 0..count {
+        order.push((get64(area, TRACE_CRASH + 8 + i * 8) & 0xffffffffffff) << 14 | i)
+        starts.push(0)
+        titles.push(0)
+    }
+    order.sort()
+    let file = if name.len() > 0 { load_file(path_of(name)) } else { Loaded { problem: "", data: no_memory() } }
+    find_functions(file.data, order, mut starts, mut titles)
+    print("\n  Where a program was stopped, and what called that:\n")
+    for i: u64 in 0..count {
+        for k: u64 in 0..count {
+            if order[k] & 16383 != i { continue }
+            let saved = begin_print()
+            put_text("    ")
+            put_hex(order[k] >> 14)
+            put_text("  ")
+            if titles[k] != 0 { put_title(file.data, titles[k]) }
+            put_text("\n")
+            end_print(saved)
+        }
+    }
+    return_memory(file.data)
 }
 
 fn put_title(file: Memory, at: u64) needs { Cpu, Place } {

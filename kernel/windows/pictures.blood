@@ -1,0 +1,400 @@
+/// Windows that a program draws itself, such as a web browser's. The program uses the window of the terminal it runs in,
+/// and when it ends, the terminal's text is back.
+///
+/// The program sends its picture, or any part that changed, and we keep a copy. So the desktop can be drawn at any time
+/// without asking the program, and a program that's busy or stuck still has a window. It hears what happens in its window,
+/// such as clicks and keys, by asking for the next of these.
+///
+/// Each terminal has a record here. The console's lock covers it, like the rest of the desktop, except what's in the
+/// picture itself: there, the worst that can happen is that half a change shows for one frame. The picture's memory is kept
+/// for the next program in that terminal, since the graphics card may still be using it.
+namespace ironworks
+
+const PICTURE_LINE: u64 = LARGEST_WIDTH * 4 // bytes, for every picture, so that a bigger window needs no new one
+const PICTURE_ROOM: u64 = PICTURE_LINE * LARGEST_HEIGHT
+const BELOW_PICTURE: u64 = ROUND // leaves room for the window's round corners
+
+const W_PROGRAM: u64 = 0 // whose window it is, or 0
+const W_MEMORY: u64 = 8 // the picture: 0xRRGGBB in four bytes for each pixel. 0 until a program first needs it
+const W_ON_CARD: u64 = 16 // 1 once the graphics card has one too
+const W_LEFT: u64 = 24 // the part that changed since the card got it. Nothing, if the right isn't past the left
+const W_TOP: u64 = 32
+const W_RIGHT: u64 = 40
+const W_BOTTOM: u64 = 48
+const W_ADDED: u64 = 56 // events. These counts only go up, as for keys
+const W_TAKEN: u64 = 64
+const W_SIZE_IS_NEW: u64 = 72 // these two are never lost, however many events there are
+const W_LOOK_IS_NEW: u64 = 80
+const W_IS_OVER: u64 = 88 // 1 while the mouse is over the picture
+const W_BUTTONS: u64 = 96 // the ones that went down over the picture, and are still down
+const W_CHANGED: u64 = 104 // a thread that waits for an event waits for this address
+const W_HAS_NEWS: u64 = 112 // 1 until that thread is woken
+const W_EVENTS: u64 = 128
+const MOST_EVENTS: u64 = 120
+const EVENT_SIZE: u64 = 64 // eight numbers: what happened, then the details
+const W_SIZE: u64 = 8192
+
+// What can happen. Places are in pixels from the picture's top left corner.
+const EVENT_SIZE_CHANGED: u64 = 1 // width, height. This is always the first
+const EVENT_LOOK_CHANGED: u64 = 2 // colours: paper, ink, dim, line, accent, on the accent. Then 1 if it's dark, plus 2 if only one colour shows
+const EVENT_MOUSE_MOVED: u64 = 3 // x, y, buttons that are down, keys like Shift that are down
+const EVENT_BUTTON_DOWN: u64 = 4 // the same, then which button: 1, 2 for the right one, 4 for the middle one
+const EVENT_BUTTON_UP: u64 = 5
+const EVENT_WHEEL: u64 = 6 // x, y, how far down, up, right and left, keys like Shift
+const EVENT_KEY: u64 = 7 // which key, as USB numbers them, or 0 if it came over the serial port; keys like Shift; the letter, or 0
+const EVENT_MOUSE_LEFT: u64 = 8
+
+// What a program can say about its window.
+const WINDOW_TITLE: u64 = 1 // address and size of some text
+const WINDOW_POINTER: u64 = 2 // 0 for the usual one, 1 for a hand
+
+fn picture_record(number: u64) -> Memory needs { Cpu, Place } {
+    part_of(Memory { start: machine(PICTURES), size: MOST_TERMINALS * W_SIZE }, number * W_SIZE, W_SIZE)
+}
+fn has_pictures() -> bool needs { Cpu, Place } { machine(PICTURES) != 0 }
+
+/// The size of the picture in a window.
+fn picture_width(t: u64) -> u64 needs { Cpu } { smaller(window_width(t) - 2, LARGEST_WIDTH) }
+fn picture_height(t: u64) -> u64 needs { Cpu } { smaller(window_height(t) - TITLE_HEIGHT - BELOW_PICTURE, LARGEST_HEIGHT) }
+
+fn start_pictures() needs { Cpu, Place } {
+    let records = shared_memory(MOST_TERMINALS * W_SIZE)
+    if records.size > 0 { set_machine(PICTURES, records.start) }
+}
+
+// ---- What programs ask ----
+
+/// Makes this thread's terminal the program's own to draw in, if it isn't yet. Returns what's wrong, or ANSWER_FINE.
+fn take_window(program: u64) -> u64 needs { Cpu, Place } {
+    if !has_pictures() || machine(SCREEN) == 0 { return ANSWER_NO_SCREEN }
+    let number = this_terminal()
+    let w = picture_record(number)
+    let t = terminal_at(number)
+    let saved = begin_print()
+    let owner = get64(w, W_PROGRAM)
+    let has_memory = get64(w, W_MEMORY) != 0
+    end_print(saved)
+    if owner == program { return ANSWER_FINE }
+    if owner != 0 { return ANSWER_TOO_MANY }
+
+    let fresh = no_memory()
+    if !has_memory {
+        if !has_memory_for(PICTURE_ROOM * 2) { return ANSWER_TOO_BIG }
+        fresh = shared_memory(PICTURE_ROOM)
+        if fresh.size == 0 { return ANSWER_TOO_BIG }
+    }
+    let again = begin_print()
+    let taken = get64(w, W_PROGRAM) != 0 || is_program_ending(Cpu.this_thread())
+    if !taken {
+        if get64(w, W_MEMORY) == 0 { set64(w, W_MEMORY, fresh.start); fresh = no_memory() }
+        set64(w, W_PROGRAM, program)
+        set64(w, W_TAKEN, get64(w, W_ADDED))
+        set64(w, W_SIZE_IS_NEW, 1)
+        set64(w, W_LOOK_IS_NEW, 1)
+        set64(w, W_IS_OVER, 0)
+        set64(w, W_BUTTONS, 0)
+    }
+    let picture = Memory { start: get64(w, W_MEMORY), size: PICTURE_ROOM }
+    end_print(again)
+    if fresh.size > 0 { return_memory(fresh) }
+    if taken { return ANSWER_TOO_MANY }
+
+    // Start with empty paper, so that nobody sees the last program's picture. That takes too long to do under the lock.
+    let paper = look_of(Cpu.load64(Place.screen().raw() + MODE)).paper
+    for x: u64 in 0..LARGEST_WIDTH { set32(picture, x * 4, paper) }
+    for y: u64 in 1..LARGEST_HEIGHT { copy_into(picture, y * PICTURE_LINE, part_of(picture, 0, PICTURE_LINE)) }
+    let last = begin_print()
+    note_change_in_picture(w, 0, 0, LARGEST_WIDTH, LARGEST_HEIGHT)
+    Cpu.store64(t + T_TITLE_SIZE, 0)
+    Cpu.store64(t + T_HAND, 0)
+    Cpu.store64(t + T_PICTURE, picture.start)
+    if Cpu.load64(t + T_SHOWN) == 0 { bring_to_front(number) }
+    changed()
+    end_print(last)
+    ANSWER_FINE
+}
+
+/// The program is done with its window. Every program's end comes here.
+fn give_back_window(program: u64) needs { Cpu, Place } {
+    if !has_pictures() { return }
+    for number: u64 in 0..MOST_TERMINALS {
+        let w = picture_record(number)
+        let saved = begin_print()
+        if get64(w, W_PROGRAM) == program {
+            set64(w, W_PROGRAM, 0)
+            let t = terminal_at(number)
+            Cpu.store64(t + T_PICTURE, 0)
+            Cpu.store64(t + T_HAND, 0)
+            changed()
+        }
+        end_print(saved)
+    }
+}
+
+/// Copies a part of a program's picture to its window. `place` has the part's left, top, width and height, each in 16 bits
+/// from the lowest up. Lines in the program's memory are `line` bytes apart. What's outside the window is skipped.
+fn show_picture(program: u64, address: u64, place: u64, line: u64) -> Answer needs { Cpu, Place } {
+    let problem = take_window(program)
+    if problem != ANSWER_FINE { return refuse(problem) }
+    let left = place & 0xffff
+    let top = place >> 16 & 0xffff
+    let width = place >> 32 & 0xffff
+    let height = place >> 48
+    if line < width * 4 || line > WIDEST_LINE || address >= PROGRAMS_END { return refuse(ANSWER_TOO_BIG) }
+    let w = picture_record(this_terminal())
+    let right = smaller(left + width, LARGEST_WIDTH)
+    let bottom = smaller(top + height, LARGEST_HEIGHT)
+    if right <= left || bottom <= top { return fine(0) }
+    let picture = Memory { start: get64(w, W_MEMORY), size: PICTURE_ROOM }
+    for y: u64 in top..bottom {
+        let to = part_of(picture, y * PICTURE_LINE + left * 4, (right - left) * 4)
+        if !copy_from_program(program, address + (y - top) * line, to) { return refuse(ANSWER_BAD_MEMORY) }
+        if y % 64 == 0 && is_program_ending(Cpu.this_thread()) { break }
+    }
+    let saved = begin_print()
+    note_change_in_picture(w, left, top, right, bottom)
+    changed()
+    end_print(saved)
+    fine(0)
+}
+const WIDEST_LINE: u64 = 0x40000
+
+/// The caller holds the lock.
+fn note_change_in_picture(w: Memory, left: u64, top: u64, right: u64, bottom: u64) needs { Cpu } {
+    let is_first = get64(w, W_RIGHT) <= get64(w, W_LEFT)
+    set64(w, W_LEFT, if is_first { left } else { smaller(left, get64(w, W_LEFT)) })
+    set64(w, W_TOP, if is_first { top } else { smaller(top, get64(w, W_TOP)) })
+    set64(w, W_RIGHT, if is_first { right } else { larger(right, get64(w, W_RIGHT)) })
+    set64(w, W_BOTTOM, if is_first { bottom } else { larger(bottom, get64(w, W_BOTTOM)) })
+}
+
+/// Waits until something happens in the program's window, and says what. The result is how many events there are: as many
+/// as fit, and at least one.
+fn next_events(program: u64, address: u64, size: u64, nanoseconds: u64) -> Answer needs { Cpu, Place } {
+    let problem = take_window(program)
+    if problem != ANSWER_FINE { return refuse(problem) }
+    if size < EVENT_SIZE || size > LONGEST_COPY { return refuse(ANSWER_TOO_BIG) }
+    if !can_use(program, address, size, true) { return refuse(ANSWER_BAD_MEMORY) }
+    let w = picture_record(this_terminal())
+    let events = take_memory(smaller(size / EVENT_SIZE, MOST_EVENTS) * EVENT_SIZE)
+    if events.size == 0 { return refuse(ANSWER_FAILED) }
+    clear(events)
+    let thread = Cpu.this_thread()
+    let until = clock_after(nanoseconds)
+    let count: u64 = 0
+    while true {
+        note_wait(thread, w.start + W_CHANGED) // say that we're waiting before looking, as in wait_in_program
+        count = take_events(w, events)
+        if count > 0 || is_program_ending(thread) || Cpu.clock() >= until { break }
+        Cpu.request(REQUEST_WAIT_FOR_WAKE, until)
+    }
+    let _ = note_wait(thread, 0)
+    let good = count == 0 || copy_to_program(program, address, part_of(events, 0, count * EVENT_SIZE))
+    return_memory(events)
+    if count == 0 { refuse(ANSWER_TIME_UP) } else if good { fine(count) } else { refuse(ANSWER_BAD_MEMORY) }
+}
+
+fn take_events(w: Memory, events: Memory) -> u64 needs { Cpu, Place } {
+    let number = this_terminal()
+    let t = terminal_at(number)
+    let most = events.size / EVENT_SIZE
+    let count: u64 = 0
+    let saved = begin_print()
+    if get64(w, W_SIZE_IS_NEW) == 1 {
+        set64(w, W_SIZE_IS_NEW, 0)
+        write_event(part_of(events, 0, EVENT_SIZE), [EVENT_SIZE_CHANGED, picture_width(t), picture_height(t), 0, 0, 0, 0, 0])
+        count += 1
+    }
+    if get64(w, W_LOOK_IS_NEW) == 1 && count < most {
+        set64(w, W_LOOK_IS_NEW, 0)
+        let mode = Cpu.load64(Place.screen().raw() + MODE)
+        let look = look_of(mode)
+        let kind = (if look.paper >> 8 & 0xff < 0x80 { 1 } else { 0 }) + if look.only == 0 { 0 } else { 2 }
+        write_event(part_of(events, count * EVENT_SIZE, EVENT_SIZE), [EVENT_LOOK_CHANGED, look.paper, look.ink, look.dim, look.line, look.accent, look.on_accent, kind])
+        count += 1
+    }
+    while count < most && get64(w, W_TAKEN) != get64(w, W_ADDED) {
+        let at = get64(w, W_TAKEN)
+        copy_into(events, count * EVENT_SIZE, event_at(w, at))
+        set64(w, W_TAKEN, at + 1)
+        count += 1
+    }
+    end_print(saved)
+    // What's typed over the serial port waits with the terminal's keys.
+    while count < most {
+        let key = take_waiting_key(number)
+        if key == NO_KEY { break }
+        write_event(part_of(events, count * EVENT_SIZE, EVENT_SIZE), [EVENT_KEY, 0, 0, key, 0, 0, 0, 0])
+        count += 1
+    }
+    count
+}
+
+fn write_event(to: Memory, what: [u64; 8]) needs { Cpu } { for i: u64 in 0..8 { set64(to, i * 8, what[i]) } }
+
+/// Sets the window's title or pointer.
+fn describe_window(program: u64, what: u64, a: u64, b: u64) -> Answer needs { Cpu, Place } {
+    let problem = take_window(program)
+    if problem != ANSWER_FINE { return refuse(problem) }
+    let t = terminal_at(this_terminal())
+    if what == WINDOW_POINTER {
+        if a > 1 { return refuse(ANSWER_NO_SUCH_CALL) }
+        let saved = begin_print()
+        if Cpu.load64(t + T_HAND) != a { Cpu.store64(t + T_HAND, a); changed() }
+        end_print(saved)
+        return fine(0)
+    }
+    if what != WINDOW_TITLE { return refuse(ANSWER_NO_SUCH_CALL) }
+    if b > LONGEST_TITLE { return refuse(ANSWER_TOO_BIG) }
+    let text = take_memory(LONGEST_TITLE)
+    if text.size == 0 { return refuse(ANSWER_FAILED) }
+    let good = b == 0 || copy_from_program(program, a, part_of(text, 0, b))
+    if good {
+        let saved = begin_print()
+        for i: u64 in 0..b { Cpu.store8(t + T_TITLE + i, get8(text, i)) }
+        Cpu.store64(t + T_TITLE_SIZE, b)
+        changed()
+        end_print(saved)
+    }
+    return_memory(text)
+    if good { fine(0) } else { refuse(ANSWER_BAD_MEMORY) }
+}
+
+// ---- What the desktop tells us ----
+//
+// The caller holds the lock for these, except for the last two.
+
+/// The terminal in front, if a program draws its window. Otherwise NO_WINDOW.
+fn picture_in_front() -> u64 needs { Cpu, Place } {
+    let front = front_window()
+    if front == NO_WINDOW || Cpu.load64(terminal_at(front) + T_PICTURE) == 0 { NO_WINDOW } else { front }
+}
+
+fn add_event(number: u64, what: [u64; 8]) needs { Cpu, Place } {
+    let w = picture_record(number)
+    let added = get64(w, W_ADDED)
+    let waiting = added - get64(w, W_TAKEN)
+    let at = added
+    if what[0] == EVENT_MOUSE_MOVED && waiting > 0 && get64(event_at(w, added - 1), 0) == EVENT_MOUSE_MOVED { at = added - 1 } // only the last place matters
+    else if waiting >= MOST_EVENTS { return } // nobody has looked for a while
+    else { set64(w, W_ADDED, added + 1) }
+    write_event(event_at(w, at), what)
+    set64(w, W_HAS_NEWS, 1)
+}
+fn event_at(w: Memory, n: u64) -> Memory needs { Cpu } { part_of(w, W_EVENTS + n % MOST_EVENTS * EVENT_SIZE, EVENT_SIZE) }
+
+/// The window's size changed.
+fn note_picture_size(t: u64) needs { Cpu, Place } {
+    if Cpu.load64(t + T_PICTURE) == 0 { return }
+    let w = picture_record((t - terminal_at(0)) / TERMINAL_SIZE)
+    set64(w, W_SIZE_IS_NEW, 1)
+    set64(w, W_HAS_NEWS, 1)
+}
+
+/// The mode changed.
+fn note_new_look() needs { Cpu, Place } {
+    if !has_pictures() { return }
+    for number: u64 in 0..MOST_TERMINALS {
+        let w = picture_record(number)
+        if get64(w, W_PROGRAM) == 0 { continue }
+        set64(w, W_LOOK_IS_NEW, 1)
+        set64(w, W_HAS_NEWS, 1)
+    }
+}
+
+/// Tells the program whose window is in front about the mouse. `free` says that the desktop isn't using the mouse itself.
+/// A button that went down over the picture belongs to the program until it's up again.
+fn tell_picture(x: u64, y: u64, was: u64, buttons: u64, wheel: Wheel, free: bool) needs { Cpu, Place } {
+    let number = picture_in_front()
+    if number == NO_WINDOW { return }
+    let t = terminal_at(number)
+    let w = picture_record(number)
+    let left = Cpu.load64(t + T_X) + 1
+    let top = Cpu.load64(t + T_Y) + TITLE_HEIGHT
+    let is_over = free && is_inside(x, y, left, top, picture_width(t), picture_height(t))
+    let held = get64(w, W_BUTTONS)
+    let keys = Cpu.load64(Place.screen().raw() + KEYS_HELD)
+    let px = smaller(less(x, left), picture_width(t) - 1)
+    let py = smaller(less(y, top), picture_height(t) - 1)
+    if is_over || held != 0 {
+        set64(w, W_IS_OVER, 1)
+        add_event(number, [EVENT_MOUSE_MOVED, px, py, held, keys, 0, 0, 0])
+    } else if get64(w, W_IS_OVER) == 1 {
+        set64(w, W_IS_OVER, 0)
+        add_event(number, [EVENT_MOUSE_LEFT, 0, 0, 0, 0, 0, 0, 0])
+    }
+    for i: u64 in 0..3 {
+        let button: u64 = 1 << i
+        if buttons & button != 0 && was & button == 0 && is_over {
+            held = held | button
+            add_event(number, [EVENT_BUTTON_DOWN, px, py, held, keys, button, 0, 0])
+        }
+        if buttons & button == 0 && held & button != 0 {
+            held = held & (7 - button)
+            add_event(number, [EVENT_BUTTON_UP, px, py, held, keys, button, 0, 0])
+        }
+    }
+    set64(w, W_BUTTONS, held)
+    if is_over && wheel.down + wheel.up + wheel.right + wheel.left > 0 {
+        add_event(number, [EVENT_WHEEL, px, py, wheel.down, wheel.up, wheel.right, wheel.left, keys])
+    }
+}
+
+/// How far the mouse wheel turned, in steps.
+struct Wheel { down: u64, up: u64, right: u64, left: u64 }
+fn no_wheel() -> Wheel { Wheel { down: 0, up: 0, right: 0, left: 0 } }
+
+fn has_picture_in_front() -> bool needs { Cpu, Place } {
+    if machine(SCREEN) == 0 || !has_pictures() { return false }
+    let saved = begin_print()
+    let number = picture_in_front()
+    end_print(saved)
+    number != NO_WINDOW
+}
+
+/// Gives a key to the program whose window is in front. Returns whether there's one.
+fn give_key_to_picture(key: u64, held: u64, letter: u64) -> bool needs { Cpu, Place } {
+    if machine(SCREEN) == 0 || !has_pictures() { return false }
+    let saved = begin_print()
+    let number = picture_in_front()
+    if number != NO_WINDOW { add_event(number, [EVENT_KEY, key, held, letter, 0, 0, 0, 0]) }
+    end_print(saved)
+    wake_pictures()
+    number != NO_WINDOW
+}
+
+/// Wakes the programs that have something to hear. Not under the lock, because waking takes another.
+fn wake_pictures() needs { Cpu, Place } {
+    if !has_pictures() { return }
+    for number: u64 in 0..MOST_TERMINALS {
+        let w = picture_record(number)
+        let saved = begin_print()
+        let program = if get64(w, W_HAS_NEWS) == 1 { get64(w, W_PROGRAM) } else { 0 }
+        set64(w, W_HAS_NEWS, 0)
+        end_print(saved)
+        if program != 0 { let _ = wake_in_program(program, w.start + W_CHANGED, MOST_VISITS) }
+    }
+}
+
+/// Whether a thread that waits for an event has one from the serial port. Those come from an interrupt, which wakes nobody.
+/// The scheduler uses this, so it takes no lock, as in key_waits_for.
+fn waits_for_typing(thread: u64) -> bool needs { Cpu, Place } {
+    let t = terminal_at(Cpu.load64(thread + THREAD_TERMINAL))
+    Cpu.load64(t + T_PICTURE) != 0 && Cpu.load64(thread + THREAD_WAIT_ADDRESS) >= machine(PICTURES) && Cpu.load64(thread + THREAD_WAIT_ADDRESS) < machine(PICTURES) + MOST_TERMINALS * W_SIZE &&
+        Cpu.load64(t + T_KEYS_ADDED) != Cpu.load64(t + T_KEYS_TAKEN)
+}
+
+// ---- Drawing ----
+
+/// Where the part of a picture is that the card doesn't have yet. From now on it counts as sent.
+struct ChangedPart { left: u64, top: u64, right: u64, bottom: u64 }
+
+fn take_changed_part(number: u64) -> ChangedPart needs { Cpu, Place } {
+    let w = picture_record(number)
+    let saved = begin_print()
+    let part = ChangedPart { left: get64(w, W_LEFT), top: get64(w, W_TOP), right: get64(w, W_RIGHT), bottom: get64(w, W_BOTTOM) }
+    set64(w, W_LEFT, 0)
+    set64(w, W_RIGHT, 0)
+    end_print(saved)
+    part
+}

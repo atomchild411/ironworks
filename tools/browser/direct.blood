@@ -1,0 +1,173 @@
+/// A secure connection that its owner keeps itself. tls.awslc.Live keeps them all in one place, for a service that many threads
+/// share. The browser has one thread for its connections, and nowhere to put a service. The checks are the same ones.
+///
+/// The owner must end with Direct.release, once. Afterwards everything here fails politely.
+namespace tls.awslc
+
+pub struct Direct { priv raw: Option<ConnHandle>, priv is_open: bool, priv has_pending: bool, priv is_over: bool }
+
+pub enum DirectStep { NeedMore, Open { alpn: str }, Over }
+
+pub fn Direct.start(name: tls.ServerName, roots: tls.TrustStore, alpn: [str], now: i64) -> Direct needs { Sys } fails { tls.Error } {
+    start_direct(name, roots, alpn, now)?
+}
+
+priv fn start_direct(name: tls.ServerName, roots: tls.TrustStore, alpn: [str], now: i64) -> Direct needs { Sys } fails { tls.Error } {
+    let (kind, name_bytes) = encode_server_name(name)?
+    let alpn_wire = encode_alpn_wire(alpn)?
+    let sig_codes = encode_sig_codes([])?
+    let .Some(ctx) = Sys.ctx_new() else { fail internal_error(.ClientHello) }
+    let err = empty_error()
+    let made = Sys.conn_new(ctx, kind, name_bytes.view_of(), alpn_wire.view_of(), sig_codes.view_of(), now, mut err)
+    Sys.ctx_free(ctx) // only asked whether it's there
+    let .Some(handle) = made else { fail decode_error(err, .ClientHello) }
+    try { add_anchors(handle, roots)? } catch { e => { Sys.conn_free(handle); fail e } }
+    Direct { raw: .Some(handle), is_open: false, has_pending: false, is_over: false }
+}
+
+/// Goes on with agreeing on keys. `rx` is what arrived, and loses what was used. Adds what's to be sent to `tx`.
+pub fn Direct.step(mut d: Direct, roots: tls.TrustStore, mut rx: Vec<u8>, mut tx: Vec<u8>) -> DirectStep needs { Sys } fails { tls.Error } {
+    let .Some(handle) = d.raw else { fail internal_error(.ClientHello) }
+    if d.is_open { fail internal_error(.Connected) }
+    let r = try step_direct(handle, roots, mut rx, mut tx)
+    match move r {
+        .Ok(.Open { alpn }) => { d.is_open = true; .Open { alpn } }
+        .Ok(s) => s
+        .Err(e) => { d.release(); fail e }
+    }
+}
+
+priv fn step_direct(handle: ConnHandle, roots: tls.TrustStore, mut rx: Vec<u8>, mut tx: Vec<u8>) -> DirectStep needs { Sys } fails { tls.Error } {
+    let alpn_buf: Vec<u8> = Vec.filled(MAX_ALPN_PROTO_LEN, 0)
+    let (rc, out, err, bad_rule, consumed_ok) = drive_handshake(handle, mut rx, mut alpn_buf)
+    if !consumed_ok { fail internal_error(.ClientHello) }
+    if bad_rule is .Some(rule) {
+        if rc != STATUS_ESTABLISHED { let _ = drain_tx(handle, out.tx_pending, mut tx) }
+        if rc < 0 { fail decode_error(err, .ServerHello) }
+        fail .Protocol { rule, at: decode_phase(err.phase, .ServerHello) }
+    }
+    if rc == STATUS_NEED_MORE {
+        if !drain_tx(handle, out.tx_pending, mut tx) { fail internal_error(.ClientHello) }
+        return .NeedMore
+    }
+    if rc == STATUS_ESTABLISHED {
+        // Everything about who it is comes before our last message, so a refused server never gets it.
+        check_chain(handle, roots, out.verified_count)?
+        let peer = build_peer_info(out, alpn_buf.view_of())?
+        if !drain_tx(handle, out.tx_pending, mut tx) { fail internal_error(.Finished) }
+        return .Open { alpn: peer.alpn ?? "" }
+    }
+    let _ = drain_tx(handle, out.tx_pending, mut tx)
+    fail decode_error(err, .ClientHello)
+}
+
+/// Opens everything in `rx` that's complete. NeedMore when there's no more, Over when the other side said it's done.
+pub fn Direct.open(mut d: Direct, mut rx: Vec<u8>, mut plain: Vec<u8>, mut tx: Vec<u8>) -> DirectStep needs { Sys } fails { tls.Error } {
+    if d.is_over { return .Over }
+    let .Some(handle) = d.raw else { fail internal_error(.Connected) }
+    if !d.is_open { fail internal_error(.ClientHello) }
+    let r = try open_all(handle, mut d.has_pending, mut rx, mut plain, mut tx)
+    match move r {
+        .Ok(more) => if more { .NeedMore } else { d.is_over = true; .Over }
+        .Err(e) => { d.release(); fail e }
+    }
+}
+
+/// Whether there can be more later.
+priv fn open_all(handle: ConnHandle, mut has_pending: bool, mut rx: Vec<u8>, mut plain: Vec<u8>, mut tx: Vec<u8>) -> bool needs { Sys } fails { tls.Error } {
+    while true {
+        let rc = open_direct(handle, mut has_pending, mut rx, mut plain, mut tx)?
+        if rc == STATUS_NEED_MORE { return true }
+        if rc == STATUS_PEER_CLOSED { return false }
+    }
+    true
+}
+
+priv fn open_direct(handle: ConnHandle, mut has_pending: bool, mut rx: Vec<u8>, mut plain: Vec<u8>, mut tx: Vec<u8>) -> i32 needs { Sys } fails { tls.Error } {
+    let feed: u64 = 0
+    let room = MAX_PLAIN_RECORD
+    let bad_rule: Option<tls.Rule> = .None
+    if !has_pending {
+        match (try tls.record_frame(rx.view_of())) {
+            .Ok(.Partial) => return STATUS_NEED_MORE
+            .Ok(.Whole { len, .. }) => { feed = tls.RECORD_HEADER_LEN + len; room = std.num.min(MAX_PLAIN_RECORD, std.num.max(len, 1)) }
+            .Err(tls.RuleBroken { rule }) => { feed = tls.RECORD_HEADER_LEN; room = 1; bad_rule = .Some(rule) }
+        }
+    }
+    let start = plain.len()
+    plain.resize_u8(start + room, 0)
+    let out = empty_open_out()
+    let err = empty_error()
+    let rc = Sys.conn_open_record(handle, rx.view_range(0, feed), mut plain.slice_mut(start, start + room), mut out, mut err)
+    let is_data = rc == STATUS_DATA && out.plain_len <= room && bad_rule is .None
+    plain.truncate_zeroize(start + (if is_data { out.plain_len } else { 0 }))
+    if out.consumed > feed { plain.truncate_zeroize(start); fail internal_error(.Connected) }
+    rx.consume(out.consumed)
+    has_pending = out.has_pending != 0
+    // All that a server can make us say here is that we changed our keys too. It could ask for that forever while it reads nothing.
+    let sent = drain_tx(handle, out.tx_pending, mut tx)
+    if bad_rule is .Some(rule) { if rc < 0 { fail decode_error(err, .Connected) }; fail .Protocol { rule, at: .Connected } }
+    if !sent { plain.truncate_zeroize(start); fail internal_error(.Connected) }
+    if is_data || rc == STATUS_HANDLED || rc == STATUS_NEED_MORE || rc == STATUS_PEER_CLOSED { return rc }
+    fail decode_error(err, .Connected)
+}
+
+pub fn Direct.seal(mut d: Direct, data: [u8], mut tx: Vec<u8>) needs { Sys } fails { tls.Error } {
+    let .Some(handle) = d.raw else { fail internal_error(.Connected) }
+    if !d.is_open { fail internal_error(.ClientHello) }
+    if data.is_empty() { return }
+    let r = try seal_direct(handle, data, mut tx)
+    if r is .Err(e) { d.release(); fail e }
+}
+
+priv fn seal_direct(handle: ConnHandle, data: [u8], mut tx: Vec<u8>) needs { Sys } fails { tls.Error } {
+    let .Some(need) = checked_seal_spare(data.len(), 0, tx.len()) else { fail internal_error(.Connected) }
+    tx.reserve_u8(need)
+    let pending: u64 = 0
+    let err = empty_error()
+    let rc = Sys.conn_seal_pair(handle, data, [], mut pending, mut err)
+    if !drain_tx(handle, pending, mut tx) { fail internal_error(.Connected) }
+    if rc != STATUS_OK { fail decode_error(err, .Connected) }
+}
+
+/// Says goodbye, if there's someone to say it to.
+pub fn Direct.finish(mut d: Direct, mut tx: Vec<u8>) needs { Sys } {
+    if d.raw is .Some(handle) && d.is_open {
+        let pending: u64 = 0
+        if Sys.conn_shutdown(handle, mut pending) == STATUS_SHUTDOWN_SENT { let _ = drain_tx(handle, pending, mut tx) }
+    }
+    d.release()
+}
+
+pub fn Direct.release(mut d: Direct) needs { Sys } {
+    if d.raw is .Some(handle) { Sys.conn_free(handle) }
+    d.raw = .None
+}
+
+// These two do what load_anchors and check_denied_chain do for a store that threads share.
+
+priv fn add_anchors(handle: ConnHandle, roots: tls.TrustStore) needs { Sys } fails { tls.Error } {
+    for anchor in roots.anchors() {
+        let err = empty_error()
+        if Sys.conn_add_anchor(handle, anchor.der.view_of(), mut err) != STATUS_OK { fail decode_error(err, .ClientHello) }
+    }
+}
+
+priv fn check_chain(handle: ConnHandle, roots: tls.TrustStore, count: u32) needs { Sys } fails { tls.Error } {
+    if count == 0 { fail .Cert { fault: .UnknownIssuer, depth: 0 } }
+    if !roots.has_denied() { return }
+    let buf: Vec<u8> = Vec.filled(INITIAL_CERT_BUF, 0)
+    for i in 0..count {
+        if i > 255 { fail .Cert { fault: .ChainTooDeep, depth: 255 } }
+        let need: u64 = 0
+        let room = buf.len()
+        let rc = Sys.conn_chain_cert(handle, i, mut buf.slice_mut(0, room), mut need)
+        if rc == STATUS_ERR_BUF_TOO_SMALL && need > 0 {
+            buf.resize_u8(need, 0)
+            room = need
+            rc = Sys.conn_chain_cert(handle, i, mut buf.slice_mut(0, room), mut need)
+        }
+        if rc != STATUS_OK || need == 0 || need > buf.len() { fail internal_error(.Certificate) }
+        if roots.is_denied(buf.view_range(0, need)) { fail .Cert { fault: .UnknownIssuer, depth: i.to_u8() } }
+    }
+}

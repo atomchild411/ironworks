@@ -91,6 +91,7 @@ fn prepare_program(program: u64, start: u64, words: Vec<u8>) -> bool needs { Cpu
 fn run_first_visit(program: u64) needs { Cpu, Place, VisitThread } {
     run_visit(program, Cpu.load64(Cpu.this_thread() + THREAD_VISIT))
     wait_for_visits(program)
+    give_back_window(program)
     if Cpu.load64(program + P_PROBLEM) == ENDED { drop_all(program) } // save what it left open
 }
 

@@ -1,0 +1,376 @@
+/// The network for code that expects Unix: numbered connections, and waiting for many of them at once.
+///
+/// They're in the same table as files (see files.blood), and work on top of the calls for connections. Only what a program needs
+/// to connect to others is here: nobody can connect to us.
+///
+/// Ironworks finds the address for a name itself, so a program never sees addresses. But Unix code insists on a number. So
+/// it says which name it means with program_name_for_network, and gets a number that stands for it, from a range that no
+/// real computer has. Connecting to that number connects to the name.
+namespace programs
+
+// More kinds of entries in the table. They use its fields for other things than files do:
+const IS_SOCKET: u64 = 4
+const IS_COUNTER: u64 = 5 // what Linux calls an eventfd
+const IS_WATCHER: u64 = 6 // what Linux calls an epoll
+const S_WATCHED: u64 = 16 // what the watcher looks for, as EPOLLIN and so on, or 0. And W_IS_WATCHED if it's watched
+const S_FLAGS: u64 = 24
+const S_WATCH_WORD: u64 = 32 // what the watcher says when it finds something
+const S_COUNT: u64 = 40 // of a counter. For a socket, whether it has a handle yet
+const W_IS_WATCHED: u64 = 1 << 40
+
+const DONT_WAIT: u64 = 0x800
+const WATCH_IN: u64 = 1
+const WATCH_OUT: u64 = 4
+const WATCH_ERROR: u64 = 8
+const WATCH_HANG_UP: u64 = 0x10
+const WRONG_ADDRESS_KIND: u64 = 97
+const NETWORK_IS_DOWN: u64 = 100
+const WAS_CUT_OFF: u64 = 104
+const NOT_CONNECTED: u64 = 107
+const TOOK_TOO_LONG: u64 = 110
+const WAS_REFUSED: u64 = 111
+const NO_SUCH_COMPUTER: u64 = 113
+const STILL_CONNECTING: u64 = 115
+
+const CALL_CONNECTION_WAIT: u64 = 28
+const CAN_READ: u64 = 1
+const CAN_WRITE: u64 = 2
+const IS_OVER: u64 = 4
+
+// The names that numbers stand for: a lock, how many there were so far, then for each where its text is.
+extern service NameTable { fn start() -> u64 = "system_names" }
+const NAMES_COUNT: u64 = 8
+const NAMES_BELL: u64 = 64 // not part of that: see bell
+const NAMES_LIST: u64 = 128
+const MOST_NAMES: u64 = 4096
+const FIRST_NAME: u64 = 0xf0000000 // 240.0.0.0
+
+/// 1 when something changed that the watcher should know. The watcher's thread waits for this address.
+fn bell() -> u64 needs { NameTable } { NameTable.start() + NAMES_BELL }
+
+fn ring() needs { System, NameTable } {
+    set_bell(1)
+    let _ = System.call(CALL_WAKE, bell(), 1000, 0, 0)
+}
+
+/// With the lock, whoever silences the bell also sees everything that was done before it rang.
+fn set_bell(value: u64) needs { System, NameTable } {
+    System.lock(NameTable.start())
+    System.store32(bell(), value)
+    System.unlock(NameTable.start())
+}
+
+fn network_error(problem: u64) -> u64 {
+    if problem == NO_NETWORK { NETWORK_IS_DOWN } else if problem == NO_REPLY { TOOK_TOO_LONG } else if problem == REFUSED { WAS_REFUSED }
+        else if problem == CUT_OFF { WAS_CUT_OFF } else if problem == NOT_FOUND || problem == BAD_NAME { NO_SUCH_COMPUTER }
+        else if problem == TOO_MANY || problem == TOO_BIG { TOO_MANY_FILES } else { DISK_ERROR }
+}
+
+fn find_special(number: i32, kind: u64) -> u64 needs { System, FileTable } {
+    if number < FIRST_FILE.to_i32() || number >= MOST_FILES.to_i32() { return 0 }
+    let entry = file_at(number.to_u64())
+    if System.load64(entry + F_KIND) == kind { entry } else { 0 }
+}
+
+fn make_special(kind: u64, flags: u64, count: u64) -> i64 needs { System, FileTable } {
+    let number = take_number()
+    if number == MOST_FILES { return fail_with(TOO_MANY_FILES) }
+    let entry = file_at(number)
+    System.store64(entry + F_HANDLE, 0)
+    System.store64(entry + S_WATCHED, 0)
+    System.store64(entry + S_FLAGS, flags)
+    System.store64(entry + S_WATCH_WORD, 0)
+    System.store64(entry + S_COUNT, count)
+    System.store64(entry + F_KIND, kind)
+    number.to_i64()
+}
+
+/// The number that stands for a name until the program ends, or 0 if there were too many.
+@c_fn("program_name_for_network", signal_safe: true)
+pub fn name_for_network(name: u64, size: u64) -> u64 needs { System, NameTable } {
+    if size == 0 || size > 253 { return 0 }
+    System.lock(NameTable.start())
+    let count = System.load64(NameTable.start() + NAMES_COUNT)
+    let number: u64 = 0
+    for i: u64 in 0..count {
+        let known = System.load64(NameTable.start() + NAMES_LIST + i * 8)
+        let same = System.load64(known) == size
+        for k: u64 in 0..size { if same && System.load8(known + 8 + k) != System.load8(name + k) { same = false } }
+        if same { number = FIRST_NAME + i + 1; break }
+    }
+    if number == 0 && count < MOST_NAMES {
+        let copy = allocate(size + 8, HEADER, false)
+        if copy != 0 {
+            System.store64(copy, size)
+            let _ = System.copy(copy + 8, name, size)
+            System.store64(NameTable.start() + NAMES_LIST + count * 8, copy)
+            System.store64(NameTable.start() + NAMES_COUNT, count + 1)
+            number = FIRST_NAME + count + 1
+        }
+    }
+    System.unlock(NameTable.start())
+    number
+}
+
+@c_fn("program_socket", signal_safe: true)
+pub fn socket(family: i32, kind: i32, protocol: i32) -> i64 needs { System, FileTable } {
+    if family != 2 { return fail_with(WRONG_ADDRESS_KIND) }
+    if kind & 0xf != 1 { return fail_with(NOT_SUPPORTED) }
+    make_special(IS_SOCKET, if kind.to_u64() & DONT_WAIT != 0 { DONT_WAIT | OPEN_BOTH } else { OPEN_BOTH }, 0)
+}
+
+/// The address is Linux's: the family, then the port and the number with the biggest part first.
+@c_fn("program_connect", signal_safe: true)
+pub fn connect(number: i32, address: u64, size: u32) -> i64 needs { System, FileTable, NameTable } {
+    let entry = find_special(number, IS_SOCKET)
+    if entry == 0 || System.load64(entry + S_COUNT) != 0 { return fail_with(BAD_NUMBER) }
+    if size < 8 || System.load8(address) != 2 { return fail_with(WRONG_ADDRESS_KIND) }
+    let port = System.load8(address + 2) << 8 | System.load8(address + 3)
+    let ip: u64 = 0
+    for i: u64 in 0..4 { ip = ip << 8 | System.load8(address + 4 + i) }
+
+    let text: u64 = 0
+    let length: u64 = 0
+    if ip > FIRST_NAME && ip <= FIRST_NAME + MOST_NAMES {
+        System.lock(NameTable.start())
+        if ip - FIRST_NAME <= System.load64(NameTable.start() + NAMES_COUNT) { text = System.load64(NameTable.start() + NAMES_LIST + (ip - FIRST_NAME - 1) * 8) }
+        System.unlock(NameTable.start())
+        if text == 0 { return fail_with(NO_SUCH_COMPUTER) }
+        length = System.load64(text)
+    }
+    let digits: u64 = 0
+    if text == 0 { // write it out as 10.0.0.1
+        digits = allocate(24, HEADER, false)
+        if digits == 0 { return fail_with(OUT_OF_MEMORY.to_u64()) }
+        for i: u64 in 0..4 {
+            let part = ip >> (24 - i * 8) & 255
+            if part > 99 { System.store8(digits + 8 + length, 48 + part / 100); length += 1 }
+            if part > 9 { System.store8(digits + 8 + length, 48 + part / 10 % 10); length += 1 }
+            System.store8(digits + 8 + length, 48 + part % 10)
+            length += 1
+            if i < 3 { System.store8(digits + 8 + length, 46); length += 1 }
+        }
+        text = digits
+    }
+    let problem = System.call(CALL_CONNECT, THE_NETWORK, text + 8, length, port)
+    let handle = System.result()
+    if digits != 0 { release(digits) }
+    if problem != 0 { return fail_with(network_error(problem)) }
+    System.store64(entry + F_HANDLE, handle)
+    System.store64(entry + S_COUNT, 1)
+    ring() // so the watcher sees this one too
+    if System.load64(entry + S_FLAGS) & DONT_WAIT != 0 { return fail_with(STILL_CONNECTING) }
+    let _ = System.call(CALL_CONNECTION_WAIT, handle, CAN_WRITE, BIGGEST, 0)
+    let error = trouble_of(entry)
+    if error == 0 { 0 } else { fail_with(error) }
+}
+
+/// What can be done with a socket now.
+fn look_at_socket(entry: u64) -> u64 needs { System } {
+    if System.load64(entry + S_COUNT) == 0 { return 0 }
+    if System.call(CALL_CONNECTION_WAIT, System.load64(entry + F_HANDLE), CAN_READ | CAN_WRITE, 0, 0) == 0 { System.result() } else { 0 }
+}
+
+/// Linux's number for what went wrong with a connection, or 0. Writing nothing at all says so without doing anything.
+fn trouble_of(entry: u64) -> u64 needs { System } {
+    if System.load64(entry + S_COUNT) == 0 { return NOT_CONNECTED }
+    if look_at_socket(entry) & IS_OVER == 0 { return 0 }
+    let byte: u64 = System.this_thread() // any address will do: a connection that's over takes nothing
+    let problem = System.call(CALL_WRITE, System.load64(entry + F_HANDLE), byte, 1, 0)
+    if problem == 0 { 0 } else { network_error(problem) }
+}
+
+@c_fn("program_recv", signal_safe: true)
+pub fn recv(number: i32, address: u64, size: u64, flags: i32) -> i64 needs { System, FileTable } {
+    let entry = find_special(number, IS_SOCKET)
+    if entry == 0 { return fail_with(if find_file(number) == 0 { BAD_NUMBER } else { 88 }) }
+    if System.load64(entry + S_COUNT) == 0 { return fail_with(NOT_CONNECTED) }
+    if size == 0 { return 0 }
+    if System.load64(entry + S_FLAGS) & DONT_WAIT != 0 || flags & 0x40 != 0 {
+        if look_at_socket(entry) & (CAN_READ | IS_OVER) == 0 { return fail_with(TRY_AGAIN.to_u64()) }
+    }
+    let problem = System.call(CALL_READ, System.load64(entry + F_HANDLE), address, if size > LONGEST_COPY { LONGEST_COPY } else { size }, 0)
+    if problem == 0 { System.result().to_i64() } else { fail_with(network_error(problem)) }
+}
+
+@c_fn("program_send", signal_safe: true)
+pub fn send(number: i32, address: u64, size: u64, flags: i32) -> i64 needs { System, FileTable } {
+    let entry = find_special(number, IS_SOCKET)
+    if entry == 0 { return fail_with(if find_file(number) == 0 { BAD_NUMBER } else { 88 }) }
+    if System.load64(entry + S_COUNT) == 0 { return fail_with(NOT_CONNECTED) }
+    if size == 0 { return 0 }
+    if System.load64(entry + S_FLAGS) & DONT_WAIT != 0 || flags & 0x40 != 0 {
+        if look_at_socket(entry) & (CAN_WRITE | IS_OVER) == 0 { return fail_with(TRY_AGAIN.to_u64()) }
+    }
+    let problem = System.call(CALL_WRITE, System.load64(entry + F_HANDLE), address, if size > LONGEST_COPY { LONGEST_COPY } else { size }, 0)
+    if problem == 0 { System.result().to_i64() } else { fail_with(network_error(problem)) }
+}
+
+/// Only whether connecting worked can be asked. Everything else that Unix can set or ask makes no difference here.
+@c_fn("program_getsockopt", signal_safe: true)
+pub fn getsockopt(number: i32, level: i32, what: i32, value: u64, size: u64) -> i64 needs { System, FileTable } {
+    let entry = find_special(number, IS_SOCKET)
+    if entry == 0 { return fail_with(BAD_NUMBER) }
+    System.store32(value, if level == 1 && what == 4 { trouble_of(entry) } else if level == 1 && what == 3 { 1 } else { 0 })
+    System.store32(size, 4)
+    0
+}
+
+@c_fn("program_setsockopt", signal_safe: true)
+pub fn setsockopt(number: i32, level: i32, what: i32, value: u64, size: u32) -> i64 needs { System, FileTable } {
+    if find_special(number, IS_SOCKET) == 0 { fail_with(BAD_NUMBER) } else { 0 }
+}
+
+/// How much can be read, for the one thing that asks: whether there's anything. And whether to wait.
+@c_fn("program_ioctl", signal_safe: true)
+pub fn ioctl(number: i32, what: u64, value: u64) -> i64 needs { System, FileTable } {
+    let entry = find_special(number, IS_SOCKET)
+    if entry == 0 { return fail_with(NOT_A_TERMINAL) }
+    if what == 0x541b { System.store32(value, if look_at_socket(entry) & CAN_READ != 0 { 1 } else { 0 }); return 0 }
+    if what == 0x5421 { set_waiting(entry, System.load32(value) != 0); return 0 }
+    fail_with(WRONG_VALUE)
+}
+
+fn set_waiting(entry: u64, never: bool) needs { System } {
+    let flags = System.load64(entry + S_FLAGS)
+    System.store64(entry + S_FLAGS, if never { flags | DONT_WAIT } else if flags & DONT_WAIT != 0 { flags - DONT_WAIT } else { flags })
+}
+
+// ---- Counters: a way for other threads to end the watcher's wait ----
+
+@c_fn("program_eventfd", signal_safe: true)
+pub fn eventfd(count: u32, flags: i32) -> i64 needs { System, FileTable } { make_special(IS_COUNTER, if flags.to_u64() & DONT_WAIT != 0 { DONT_WAIT | OPEN_BOTH } else { OPEN_BOTH }, count.to_u64()) }
+
+fn read_counter(entry: u64, address: u64, size: u64) -> i64 needs { System, FileTable } {
+    if size < 8 { return fail_with(WRONG_VALUE) }
+    System.lock(FileTable.start() + FILES_LOCK)
+    let count = System.load64(entry + S_COUNT)
+    System.store64(entry + S_COUNT, 0)
+    System.unlock(FileTable.start() + FILES_LOCK)
+    if count == 0 { return fail_with(TRY_AGAIN.to_u64()) }
+    System.store64(address, count)
+    8
+}
+
+fn write_counter(entry: u64, address: u64, size: u64) -> i64 needs { System, FileTable, NameTable } {
+    if size < 8 { return fail_with(WRONG_VALUE) }
+    let more = System.load64(address)
+    if more >= 1 << 62 { return fail_with(WRONG_VALUE) }
+    System.lock(FileTable.start() + FILES_LOCK)
+    let count = System.load64(entry + S_COUNT)
+    if count < 1 << 62 { System.store64(entry + S_COUNT, count + more) }
+    System.unlock(FileTable.start() + FILES_LOCK)
+    ring()
+    8
+}
+
+// ---- The watcher. A program can have several, but only one thread at a time should wait ----
+
+@c_fn("program_epoll_create", signal_safe: true)
+pub fn epoll_create(flags: i32) -> i64 needs { System, FileTable } { make_special(IS_WATCHER, OPEN_BOTH, 0) }
+
+const WATCH_ADD: i32 = 1
+const WATCH_REMOVE: i32 = 2
+
+/// An event is two words: what to look for in the first 4 bytes, and what to say then in the last 8.
+@c_fn("program_epoll_ctl", signal_safe: true)
+pub fn epoll_ctl(watcher: i32, what: i32, number: i32, event: u64) -> i64 needs { System, FileTable, NameTable } {
+    if find_special(watcher, IS_WATCHER) == 0 { return fail_with(BAD_NUMBER) }
+    let entry = find_special(number, IS_SOCKET)
+    if entry == 0 { entry = find_special(number, IS_COUNTER) }
+    if entry == 0 { return fail_with(if find_file(number) == 0 { BAD_NUMBER } else { NOT_PERMITTED }) }
+    let before = System.load64(entry + S_WATCHED)
+    if what == WATCH_ADD && before != 0 { return fail_with(IT_EXISTS) }
+    if what != WATCH_ADD && before == 0 { return fail_with(NO_SUCH_FILE) }
+    if what == WATCH_REMOVE { System.store64(entry + S_WATCHED, 0); return 0 }
+    System.store64(entry + S_WATCH_WORD, System.load64(event + 8))
+    System.store64(entry + S_WATCHED, System.load32(event) | W_IS_WATCHED | watcher.to_u64() << 48)
+    ring()
+    0
+}
+
+@c_fn("program_epoll_wait", signal_safe: true)
+pub fn epoll_wait(watcher: i32, events: u64, most: i32, milliseconds: i32) -> i64 needs { System, FileTable, NameTable } {
+    watch(watcher, events, most, if milliseconds < 0 { BIGGEST } else { milliseconds.to_u64() * 1000000 })
+}
+
+/// Waits until something that's watched can be done. The result is how many, with an event for each.
+fn watch(watcher: i32, events: u64, most: i32, nanoseconds: u64) -> i64 needs { System, FileTable, NameTable } {
+    if find_special(watcher, IS_WATCHER) == 0 { return fail_with(BAD_NUMBER) }
+    if most <= 0 { return fail_with(WRONG_VALUE) }
+    let start = ask_machine(ASK_CLOCK)
+    while true {
+        // First silence the bell, then look. What changes after that rings it again, so the wait below ends at once.
+        set_bell(0)
+        let _ = System.call(CALL_CONNECTION_WAIT, THE_NETWORK, bell(), 0, 0)
+        let count = look_at_all(watcher, events, most.to_u64())
+        if count > 0 { return count.to_i64() }
+        let gone = ask_machine(ASK_CLOCK) - start
+        if gone >= nanoseconds { return 0 }
+        let left = if nanoseconds == BIGGEST { BIGGEST } else { nanoseconds - gone }
+        let problem = System.call(CALL_CONNECTION_WAIT, THE_NETWORK, bell(), 0, left)
+        if problem != 0 && problem != ANSWER_TIME_UP { return fail_with(network_error(problem)) }
+    }
+    0
+}
+
+fn look_at_all(watcher: i32, events: u64, most: u64) -> u64 needs { System, FileTable } {
+    let count: u64 = 0
+    for number: u64 in FIRST_FILE..MOST_FILES {
+        if count == most { break }
+        let entry = file_at(number)
+        let kind = System.load64(entry + F_KIND)
+        if kind != IS_SOCKET && kind != IS_COUNTER { continue }
+        let watched = System.load64(entry + S_WATCHED)
+        if watched == 0 || watched >> 48 != watcher.to_u64() { continue }
+        let found: u64 = 0
+        if kind == IS_COUNTER { found = if System.load64(entry + S_COUNT) > 0 { WATCH_IN } else { 0 } } else {
+            let can = look_at_socket(entry)
+            found = (if can & CAN_READ != 0 { WATCH_IN } else { 0 }) | (if can & CAN_WRITE != 0 { WATCH_OUT } else { 0 })
+            if can & IS_OVER != 0 { found = found | WATCH_IN | WATCH_OUT | WATCH_HANG_UP | (if can & CAN_READ == 0 { WATCH_ERROR } else { 0 }) } // first read what's left
+        }
+        found = found & (watched & 0xffffff | WATCH_ERROR | WATCH_HANG_UP)
+        if found == 0 { continue }
+        System.store64(events + count * 16, found)
+        System.store64(events + count * 16 + 8, System.load64(entry + S_WATCH_WORD))
+        count += 1
+    }
+    count
+}
+
+// ---- What files.blood passes on ----
+
+fn close_special(number: i32) -> i64 needs { System, FileTable } {
+    for kind: u64 in IS_SOCKET..IS_WATCHER + 1 {
+        let entry = find_special(number, kind)
+        if entry == 0 { continue }
+        System.store64(entry + S_WATCHED, 0)
+        if kind == IS_SOCKET && System.load64(entry + S_COUNT) != 0 { let _ = System.call(CALL_CLOSE, System.load64(entry + F_HANDLE), 0, 0, 0) }
+        System.store64(entry + S_COUNT, 0) // where files say that they're locked
+        System.store64(entry + F_KIND, 0)
+        return 0
+    }
+    fail_with(BAD_NUMBER)
+}
+
+const SET_FLAGS: i32 = 4
+
+fn change_special(number: i32, what: i32, value: u64) -> i64 needs { System, FileTable } {
+    for kind: u64 in IS_SOCKET..IS_WATCHER + 1 {
+        let entry = find_special(number, kind)
+        if entry == 0 { continue }
+        if what == GET_FLAGS { return System.load64(entry + S_FLAGS).to_i64() }
+        if what == SET_FLAGS { set_waiting(entry, value & DONT_WAIT != 0) }
+        return if what == COPY_NUMBER || what == COPY_NUMBER_TOO { fail_with(NOT_SUPPORTED) } else { 0 }
+    }
+    fail_with(BAD_NUMBER)
+}
+
+fn read_special(number: i32, address: u64, size: u64) -> i64 needs { System, FileTable } {
+    let counter = find_special(number, IS_COUNTER)
+    if counter == 0 { recv(number, address, size, 0) } else { read_counter(counter, address, size) }
+}
+fn write_special(number: i32, address: u64, size: u64) -> i64 needs { System, FileTable, NameTable } {
+    let counter = find_special(number, IS_COUNTER)
+    if counter == 0 { send(number, address, size, 0) } else { write_counter(counter, address, size) }
+}

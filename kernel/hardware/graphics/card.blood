@@ -25,6 +25,7 @@ const CONNECT_TO_SCREEN: u64 = 0x103
 const SHOW_CHANGES: u64 = 0x104
 const COPY_TO_CARD: u64 = 0x105
 const GIVE_MEMORY: u64 = 0x106
+const SEND_PICTURE: u64 = 0x205 // the two that start with 0x20 are
 const COPY_FROM_CARD: u64 = 0x206 // only for pictures made for 3D
 
 const COMMAND_HEADER: u64 = 24

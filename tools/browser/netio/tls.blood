@@ -1,0 +1,104 @@
+/// Secure connections for the browser on Ironworks. AWS-LC does the cryptography, and checks who the other side is. This takes the
+/// place of Blood Browser's own tls.blood, and offers the same things.
+///
+/// It knows TLS 1.3 only. It doesn't fetch certificates that a server forgot to send.
+namespace net
+
+pub struct TlsOptions {
+    pub host: str
+    pub alpn: Vec<str> = []
+    pub seed: [u8; 32] // not used: AWS-LC asks Ironworks for random numbers itself
+    pub now: i64
+}
+
+pub struct TlsError {
+    pub kind: net.ErrorKind
+    pub message: str
+    pub issuer_url: str = ""
+    pub untrusted_chain: Vec<u8> = []
+}
+
+@derive(Copy, Eq, Show)
+pub enum TlsStep { Shaking, Open, Closed }
+
+/// Who we trust to say who a computer belongs to.
+pub struct TlsTrust { priv roots: tls.TrustStore }
+
+pub fn TlsTrust.new(move store: tls.TrustStore) -> TlsTrust { TlsTrust { roots: store } }
+pub fn TlsTrust.reset_sessions(mut _t: TlsTrust) {} // each connection starts afresh, so there's nothing to forget
+
+/// Whoever has one of these ends it with close or release.
+pub struct Tls {
+    priv session: tls.awslc.Direct
+    priv waiting: Vec<u8> = []
+    priv host: str
+    pub step: TlsStep = .Shaking
+    pub alpn: str = ""
+}
+
+priv fn tls_error(host: str, e: tls.Error) -> TlsError {
+    let message = match e {
+        .Cert { fault, .. } => match fault {
+            .Expired => "the certificate of $host has run out"
+            .NotYetValid => "the certificate of $host isn't valid yet. Is the date right?"
+            .UnknownIssuer => "nobody we trust says that this is $host"
+            .NameMismatch => "this computer's certificate is for another name, so it isn't $host"
+            other => "the certificate of $host isn't acceptable (${other})"
+        }
+        .Alert { code, .. } => "$host refused the secure connection (number $code). It may not know TLS 1.3, and Ironworks knows no other"
+        .Truncated { .. } => "the secure connection with $host was cut off"
+        .Protocol { rule: .VersionDowngrade, .. } => "$host doesn't use the newest kind of secure connection, TLS 1.3, and Ironworks knows no other"
+        _ => "the secure connection with $host went wrong"
+    }
+    TlsError { kind: if e is .Cert { .. } { .Certificate } else { .Tls }, message }
+}
+
+pub fn Tls.client(move o: TlsOptions, mut trust: TlsTrust, mut out: std.bytes.Bytes) -> Tls needs { tls.awslc.Sys } fails { TlsError } {
+    let host = o.host.clone()
+    let name = match (try tls.ServerName.parse(host)) { .Ok(n) => n, .Err(_) => fail TlsError { kind: .Tls, message: "$host isn't a name that can be checked" } }
+    let session = match move (try tls.awslc.Direct.start(name, trust.roots, o.alpn.view_of(), o.now)) { .Ok(s) => s, .Err(e) => fail tls_error(host, e) }
+    let t = Tls { session: move session, host }
+    try { t.feed(mut trust, [], mut std.bytes.Bytes.new(), mut out)? } catch { e => { t.release(); fail e } }
+    t
+}
+
+pub fn Tls.feed(mut t: Tls, mut trust: TlsTrust, input: [u8], mut plain: std.bytes.Bytes, mut out: std.bytes.Bytes) needs { tls.awslc.Sys } fails { TlsError } {
+    t.waiting.push_bytes(input)
+    let to_send: Vec<u8> = []
+    let opened: Vec<u8> = []
+    let problem: Option<TlsError> = .None
+    if t.step == .Shaking {
+        match move (try t.session.step(trust.roots, mut t.waiting, mut to_send)) {
+            .Ok(.Open { alpn }) => { t.alpn = alpn; t.step = .Open }
+            .Ok(_) => ()
+            .Err(e) => { problem = .Some(tls_error(t.host, e)) }
+        }
+    }
+    if t.step == .Open && problem is .None {
+        match move (try t.session.open(mut t.waiting, mut opened, mut to_send)) {
+            .Ok(.Over) => { t.step = .Closed }
+            .Ok(_) => ()
+            .Err(e) => { problem = .Some(tls_error(t.host, e)) }
+        }
+    }
+    plain.push_bytes(opened.view_of())
+    out.push_bytes(to_send.view_of())
+    if problem is .None { return }
+    t.step = .Closed
+    fail problem ?? return
+}
+
+/// If this fails the connection is over, and the next answer says so.
+pub fn Tls.seal(mut t: Tls, data: [u8], mut out: std.bytes.Bytes) needs { tls.awslc.Sys } {
+    let sealed: Vec<u8> = []
+    if (try t.session.seal(data, mut sealed)) is .Ok(_) { out.push_bytes(sealed.view_of()) } else { t.step = .Closed }
+}
+
+pub fn Tls.close(move t: Tls, mut out: std.bytes.Bytes) needs { tls.awslc.Sys } {
+    let t = move t
+    let last: Vec<u8> = []
+    t.session.finish(mut last)
+    out.push_bytes(last.view_of())
+}
+
+pub fn Tls.release(mut t: Tls) needs { tls.awslc.Sys } { t.session.release() }

@@ -736,6 +736,18 @@ diff -ruN a/pkg/engine/web/win_journal.blood b/pkg/engine/web/win_journal.blood
          if f.dirty { return f.value.clone() }
      }
      html_lf(child_text(h.doc, n))
+diff -ruN a/pkg/engine/web/win_popup.blood b/pkg/engine/web/win_popup.blood
+--- a/pkg/engine/web/win_popup.blood
++++ b/pkg/engine/web/win_popup.blood
+@@ -224,7 +224,7 @@
+ priv fn open_apart(mut h: Host, url: str, quiet: bool, name: str, alone: bool = false, referer_policy: str = "") {
+     if is_script_url(url) { return }
+     let policy = if quiet { "no-referrer" } else { referer_policy }
+-    if h.tools.on && !(h.view.boxed && !h.view.free_popups) {
++    if !(h.view.boxed && !h.view.free_popups) {
+         let referrer = document_referrer_policy(h.doc.url, url, policy)
+         h.tools.popups.push(Detached { window: h.window_of(h.at), url: base.own(url), referrer, alone })
+         return
 diff -ruN a/pkg/extract/markdown.blood b/pkg/extract/markdown.blood
 --- a/pkg/extract/markdown.blood
 +++ b/pkg/extract/markdown.blood
@@ -792,7 +804,7 @@ diff -ruN a/pkg/extract/notes.blood b/pkg/extract/notes.blood
 diff -ruN a/pkg/extract/package.blood b/pkg/extract/package.blood
 --- a/pkg/extract/package.blood
 +++ b/pkg/extract/package.blood
-@@ -4,8 +4,7 @@
+@@ -4,7 +4,7 @@
      caps: []
      deps: [
          Dep { name: "base" }, Dep { name: "dom" }, Dep { name: "css" }, Dep { name: "layout" }
@@ -800,7 +812,6 @@ diff -ruN a/pkg/extract/package.blood b/pkg/extract/package.blood
 +        Dep { name: "html" }, Dep { name: "unorm" }, Dep { name: "regex" }
      ]
      test_caps: [.Fs, .Stdio, .Clock, .Env]
--    test_deps: [Dep { name: "md", source: .Blood }]
  }
 diff -ruN a/pkg/fonts/package.blood b/pkg/fonts/package.blood
 --- a/pkg/fonts/package.blood
@@ -849,6 +860,53 @@ diff -ruN a/pkg/html/tokenizer.blood b/pkg/html/tokenizer.blood
      if t.len() != name.len() || t.len() == 0 { return false }
      for i in 0..t.len() {
          if lower(t[i]) != name[i] { return false }
+diff -ruN a/pkg/http/package.blood b/pkg/http/package.blood
+--- a/pkg/http/package.blood
++++ b/pkg/http/package.blood
+@@ -7,10 +7,9 @@
+     name: "http"
+     caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+     deps: [
+-        Dep { name: "html" }
+         Dep { name: "schedule", caps: [.Clock] }
+         Dep { name: "tls", caps: [.Fs] }
+         Dep { name: "tls.io", caps: [.Fs, .Net] }
+     ]
+-    unloaded: ["pkg/http/refusals/*.blood"]
++    
+ }
+diff -ruN a/pkg/http/sse_writer.blood b/pkg/http/sse_writer.blood
+--- a/pkg/http/sse_writer.blood
++++ b/pkg/http/sse_writer.blood
+@@ -68,13 +68,6 @@
+     http.sse_event(mut tx, "", "", data)
+ }
+ 
+-/// Writes a `datastar-patch-elements` event carrying `markup`. Delegates to
+-/// [[sse_patch_elements]]; no-op on a bodyless status.
+-@inline
+-pub fn SseWriter.patch_elements(w: SseWriter, mut tx: std.bytes.Bytes, markup: html.Html) {
+-    if !w.enabled { return }
+-    http.sse_patch_elements(mut tx, markup)
+-}
+ 
+ /// Writes a `: keepalive` comment frame. Delegates to [[sse_keepalive]]; no-op on a bodyless
+ /// status.
+@@ -110,14 +103,6 @@
+     out.push_byte(10)
+ }
+ 
+-/// Writes a `datastar-patch-elements` event carrying `markup` as its `elements` payload,
+-/// without re-escaping it. Every line is keyed so HTML text cannot be interpreted as a
+-/// `selector` or `mode` directive.
+-pub fn http.sse_patch_elements(mut out: std.bytes.Bytes, markup: html.Html) {
+-    write_sse_field(mut out, "event", "datastar-patch-elements")
+-    sse_data(mut out, "elements ", markup.as_str())
+-    out.push_byte(10)
+-}
+ 
+ /// Writes `: keepalive`, a comment no client dispatches: the beat that keeps a proxy's idle
+ /// timeout (Cloudflare's 125 s) from dropping a quiet stream.
 diff -ruN a/pkg/layout/build.blood b/pkg/layout/build.blood
 --- a/pkg/layout/build.blood
 +++ b/pkg/layout/build.blood
@@ -943,18 +1001,1218 @@ diff -ruN a/pkg/net/helpers.blood b/pkg/net/helpers.blood
 +priv fn hex_digit(c: u8) -> u8 {
 +    if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else if c >= 'A' && c <= 'F' { c - 'A' + 10 } else { 255 }
 +}
+diff -ruN a/pkg/netio/cache.blood b/pkg/netio/cache.blood
+--- a/pkg/netio/cache.blood
++++ b/pkg/netio/cache.blood
+@@ -243,7 +243,7 @@
+ 
+ /// The HTTP directive asks for a gateway timeout response. Fetch's
+ /// only-if-cached option, in contrast, specifies a network error on miss.
+-priv fn cache_miss(mut io:Io,j:u32) needs { std.sys.Net,std.sys.Poll } {
++priv fn cache_miss(mut io:Io,j:u32) needs { tls.awslc.Sys, std.sys.Net,std.sys.Poll } {
+     let i = j.to_u64()
+     let fields = header_all(io.jobs[i].req.headers,"cache-control")
+     if !io.jobs[i].cors && header_has(fields,"only-if-cached") {
+@@ -254,7 +254,7 @@
+     } else { io.job_fail(j,.NotFound,"no cached response") }
+ }
+ 
+-pub fn Io.cache_try(mut io: Io, j: u32) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
++pub fn Io.cache_try(mut io: Io, j: u32) -> bool needs { tls.awslc.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll } {
+     let ji = j.to_u64()
+     let mode = fetch_cache_mode(io.jobs[ji].req)
+     io.jobs[ji].req.cache = mode
+@@ -361,7 +361,7 @@
+     false
+ }
+ 
+-priv fn Io.cache_answer(mut io: Io, j: u32, move k: CacheKeep, write: bool) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
++priv fn Io.cache_answer(mut io: Io, j: u32, move k: CacheKeep, write: bool) needs { tls.awslc.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll } {
+     let ji = j.to_u64()
+     if io.jobs[ji].cors && cors_refusal(k.meta.headers, io.job_origin(ji), io.jobs[ji].req.credentials) is .Some(why) {
+         io.job_fail(j, .Cors, why)
+@@ -414,7 +414,7 @@
+     io.job_free(j)
+ }
+ 
+-pub fn Io.cache_revalidated(mut io: Io, j: u32, headers: Vec<Header>) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
++pub fn Io.cache_revalidated(mut io: Io, j: u32, headers: Vec<Header>) needs { tls.awslc.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll } {
+     let .Ok(k) = move (try io.jobs[j.to_u64()].keep.pop()) else { io.job_fail(j, .Protocol, "missing validator"); return }
+     let replaced:Set<str> = Set.new()
+     for h in headers {
+diff -ruN a/pkg/netio/conn.blood b/pkg/netio/conn.blood
+--- a/pkg/netio/conn.blood
++++ b/pkg/netio/conn.blood
+@@ -118,7 +118,7 @@
+ 
+ /// Open a connection for a group, or for a WebSocket when `ws` is not `NONE`.
+ pub fn Io.conn_open(mut io: Io, group: u32, host: str, port: u16, secure: bool, ws: u32) -> u32
+-    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random } {
++    needs { tls.awslc.Sys, net.NetworkNames, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random } {
+     let via = via_for(io.config, host, port, secure, secure || ws != NONE)
+     // Tunnels and SOCKS may resolve both target and proxy, even if the
+     // target itself is an address. Initialize before either lookup.
+@@ -191,23 +191,19 @@
+     io.conns[ci.to_u64()].port
+ }
+ 
+-priv fn Io.conn_ask(mut io: Io, ci: u32, host: str) needs { std.sys.Net, std.sys.Poll, std.sys.Random } {
++priv fn Io.conn_ask(mut io: Io, ci: u32, host: str) needs { tls.awslc.Sys, net.NetworkNames, std.sys.Net, std.sys.Poll, std.sys.Random } {
+     match io.dns.answer(host, io.now) {
+         .Known(a) => io.conn_resolved(ci, a)
+         .Missing => io.conn_resolved(ci, [])
+         .Ask => {
+-            if std.os.target() is .Windows {
+-                let addrs = provide { std.sys.Dns.Live } { io.dns.system_lookup(host, io.now) }
+-                io.conn_resolved(ci, addrs)
+-                return
+-            }
+-            io.conns[ci.to_u64()].asking = net.own(host)
+-            io.dns_ask(host, ci)
++            // Ironworks finds the address itself when it connects. This number stands for the name until then.
++            let n = NetworkNames.number_for(host)
++            io.conn_resolved(ci, if n == 0 { [] } else { [std.sys.IpAddr.V4(std.sys.Ipv4Addr.from_bits(n.to_u32()))] })
+         }
+     }
+ }
+ 
+-pub fn Io.conn_resolved(mut io: Io, ci: u32, addrs: Vec<std.sys.IpAddr>, partial: bool = false) needs { std.sys.Net, std.sys.Poll, std.sys.Random } {
++pub fn Io.conn_resolved(mut io: Io, ci: u32, addrs: Vec<std.sys.IpAddr>, partial: bool = false) needs { tls.awslc.Sys, net.NetworkNames, std.sys.Net, std.sys.Poll, std.sys.Random } {
+     let c = ci.to_u64()
+     if io.conns[c].stage == .AskV4 {
+         if partial { return }
+@@ -270,7 +266,7 @@
+     io.conn_dial(ci)
+ }
+ 
+-priv fn Io.conn_ask_proxy(mut io: Io, ci: u32) needs { std.sys.Net, std.sys.Poll, std.sys.Random } {
++priv fn Io.conn_ask_proxy(mut io: Io, ci: u32) needs { tls.awslc.Sys, net.NetworkNames, std.sys.Net, std.sys.Poll, std.sys.Random } {
+     let c = ci.to_u64()
+     io.conns[c].asking = ""
+     io.conns[c].stage = .AskHost
+@@ -279,7 +275,7 @@
+ }
+ 
+ /// Start the next address, if there is one. Fails the connection when none is left.
+-priv fn Io.conn_dial(mut io: Io, ci: u32) needs { std.sys.Net, std.sys.Poll, std.sys.Random } {
++priv fn Io.conn_dial(mut io: Io, ci: u32) needs { tls.awslc.Sys, std.sys.Net, std.sys.Poll, std.sys.Random } {
+     let c = ci.to_u64()
+     let port = io.dial_port(ci)
+     while io.conns[c].next_addr < io.conns[c].addrs.len() && io.conns[c].dials.len_linear() < 64 {
+@@ -313,7 +309,7 @@
+ }
+ 
+ pub fn Io.conn_event(mut io: Io, ci: u32, attempt: u32, gen: u32, readable: bool, writable: bool)
+-    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Process } {
++    needs { tls.awslc.Sys, net.NetworkNames, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Process } {
+     let c = ci.to_u64()
+     if c >= io.conns.len_linear() || !io.conns[c].live || io.conns[c].gen != gen { return }
+     if attempt.to_u64() != MAIN_ATTEMPT {
+@@ -339,7 +335,7 @@
+ 
+ /// One dial won.
+ priv fn Io.conn_connected(mut io: Io, ci: u32, move fd: std.os.Fd, known: bool)
+-    needs { std.sys.Net, std.sys.Poll, std.sys.Random } {
++    needs { tls.awslc.Sys, std.sys.Net, std.sys.Poll, std.sys.Random } {
+     let c = ci.to_u64()
+     io.conns[c].asking = ""
+     io.conns[c].connected_ns = io.now
+@@ -373,11 +369,11 @@
+ /// The system's certificates and the caller's, read when the first connection needs them.
+ pub fn Io.load_roots(mut io: Io) needs { std.sys.Fs, std.sys.TlsRoots } {
+     if !io.roots.is_empty() { return }
+-    let store = if io.config.insecure { tls.TrustStore.new() } else { io.read_roots() }
++    let store = io.read_roots()
+     io.roots_loaded = io.unix
+     io.roots_insecure = io.config.insecure
+     io.roots_custom_ca = !io.config.ca_files.is_empty()
+-    io.roots.push(tls12.Client.new(move store, tls12.Options { insecure: io.config.insecure }))
++    io.roots.push(TlsTrust.new(move store))
+ }
+ 
+ pub fn Io.read_roots(io: Io) -> tls.TrustStore needs { std.sys.Fs, std.sys.TlsRoots } {
+@@ -404,7 +400,7 @@
+ }
+ 
+ priv fn Io.conn_start_tls(mut io: Io, ci: u32, host: str, alpn: Vec<str>, outer: bool) -> bool
+-    needs { std.sys.Net, std.sys.Poll, std.sys.Random } {
++    needs { tls.awslc.Sys, std.sys.Net, std.sys.Poll, std.sys.Random } {
+     let c = ci.to_u64()
+     let seed = io.random32()
+     let o = TlsOptions { host: bare_host(host), alpn: alpn.clone(), seed, now: io.unix }
+@@ -412,10 +408,10 @@
+     match move (try Tls.client(move o, mut io.roots[0], mut out)) {
+         .Ok(t) => {
+             if outer {
+-                io.conns[c].tx.push_bytes(out)
++                io.conns[c].tx.push_bytes(out.view_of())
+                 io.conns[c].outer.push(move t)
+             } else {
+-                io.conn_put_outer(c, out)
++                io.conn_put_outer(c, out.view_of())
+                 io.conns[c].inner.push(move t)
+             }
+             io.conn_flush(ci)
+@@ -425,7 +421,7 @@
+ }
+ 
+ /// Talk to the proxy, or go straight on when there is nothing to say to it.
+-priv fn Io.conn_proxy(mut io: Io, ci: u32) needs { std.sys.Net, std.sys.Poll, std.sys.Random } {
++priv fn Io.conn_proxy(mut io: Io, ci: u32) needs { tls.awslc.Sys, std.sys.Net, std.sys.Poll, std.sys.Random } {
+     let c = ci.to_u64()
+     let .Some(p) = io.conn_route(ci) else { io.conn_secure(ci); return }
+     match io.conns[c].via {
+@@ -439,7 +435,7 @@
+             if !p.user.is_empty() || !p.password.is_empty() { m.push_str("Proxy-Authorization: ${basic_auth(p.user, p.password)}\r\n") }
+             m.push_str("\r\n")
+             io.conns[c].stage = .ProxyAnswer
+-            io.conn_put_outer(c, m)
++            io.conn_put_outer(c, m.view_of())
+             let _ = io.conn_flush(ci)
+         }
+         .Socks | .SocksNames => {
+@@ -452,7 +448,7 @@
+ }
+ 
+ /// The path to the server is open: start TLS if it speaks it.
+-priv fn Io.conn_secure(mut io: Io, ci: u32) needs { std.sys.Net, std.sys.Poll, std.sys.Random } {
++priv fn Io.conn_secure(mut io: Io, ci: u32) needs { tls.awslc.Sys, std.sys.Net, std.sys.Poll, std.sys.Random } {
+     let c = ci.to_u64()
+     if !io.conns[c].secure { io.conn_ready(ci); return }
+     io.conns[c].stage = .Tls
+@@ -475,7 +471,7 @@
+     }
+ }
+ 
+-priv fn Io.socks_connect(mut io: Io, ci: u32) needs { std.sys.Net, std.sys.Poll, std.sys.Random } {
++priv fn Io.socks_connect(mut io: Io, ci: u32) needs { tls.awslc.Sys, std.sys.Net, std.sys.Poll, std.sys.Random } {
+     let c = ci.to_u64()
+     let m = std.bytes.Bytes.new()
+     m.push_bytes(b"\x05\x01\x00")
+@@ -493,13 +489,13 @@
+     }
+     m.push_u16_be(io.conns[c].port)
+     io.conns[c].stage = .SocksReply
+-    io.conn_put_outer(c, m)
++    io.conn_put_outer(c, m.view_of())
+     let _ = io.conn_flush(ci)
+ }
+ 
+ /// Retry a refused IPv6 destination only before the SOCKS tunnel opens.
+ /// Never retry a policy denial or an authentication failure.
+-priv fn Io.socks_fallback(mut io: Io, ci: u32, code: u8) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Random } {
++priv fn Io.socks_fallback(mut io: Io, ci: u32, code: u8) -> bool needs { tls.awslc.Sys, net.NetworkNames, std.sys.Net, std.sys.Poll, std.sys.Random } {
+     let c = ci.to_u64()
+     if io.conns[c].target_ns == std.u64.MAX || !(code == 3 || code == 4 || code == 5 || code == 6 || code == 8) { return false }
+     let host = io.conns[c].host.clone()
+@@ -529,7 +525,7 @@
+ 
+ /// Use what has arrived in `mid`, stage by stage.
+ priv fn Io.conn_advance(mut io: Io, ci: u32)
+-    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Process } {
++    needs { tls.awslc.Sys, net.NetworkNames, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Process } {
+     let c = ci.to_u64()
+     let gen = io.conns[c].gen
+     while io.conns[c].live && io.conns[c].gen == gen {
+@@ -541,7 +537,7 @@
+                 if io.conns[c].stage == .ProxyTls { return }
+             }
+             .ProxyAnswer => {
+-                match try read_head(io.conns[c].mid, mut io.conns[c].scan) {
++                match try read_head(io.conns[c].mid.view_of(), mut io.conns[c].scan) {
+                     .Err(e) => { io.conn_fail(ci, .Proxy, "the proxy did not answer as one: ${e.why}"); return }
+                     .Ok(.None) => return
+                     .Ok(.Some((h, n))) => {
+@@ -572,7 +568,7 @@
+                     m.push_byte(plen.to_u8())
+                     m.push_bytes(pass[0..plen])
+                     io.conns[c].stage = .SocksAuth
+-                    io.conn_put_outer(c, m)
++                    io.conn_put_outer(c, m.view_of())
+                     if !io.conn_flush(ci) { return }
+                 } else { io.conn_fail(ci, .Proxy, "the SOCKS proxy wants a user name and password"); return }
+             }
+@@ -605,7 +601,7 @@
+                 if !io.conns[c].inner.is_empty() {
+                     if !io.conns[c].mid.is_empty() {
+                         let input = std.mem.replace(mut io.conns[c].mid, std.bytes.Bytes.new())
+-                        if !io.conn_open_records(ci, input) { return }
++                        if !io.conn_open_records(ci, input.view_of()) { return }
+                     }
+                     if io.conns[c].stage == .Tls {
+                         if io.conns[c].inner[0].step == .Shaking { return }
+@@ -615,7 +611,7 @@
+                     }
+                 } else if !io.conns[c].mid.is_empty() {
+                     let input = std.mem.replace(mut io.conns[c].mid, std.bytes.Bytes.new())
+-                    io.conns[c].rx.push_bytes(input)
++                    io.conns[c].rx.push_bytes(input.view_of())
+                 }
+                 io.conn_process(ci)
+                 return
+@@ -625,11 +621,11 @@
+ }
+ 
+ /// Give records to the inner layer. `false` once the connection has failed.
+-priv fn Io.conn_open_records(mut io: Io, ci: u32, input: [u8]) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Process } {
++priv fn Io.conn_open_records(mut io: Io, ci: u32, input: [u8]) -> bool needs { tls.awslc.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Process } {
+     let c = ci.to_u64()
+     let out = std.bytes.Bytes.new()
+     let r = try io.conns[c].inner[0].feed(mut io.roots[0], input, mut io.conns[c].rx, mut out)
+-    if !out.is_empty() { io.conn_put_outer(c, out) }
++    if !out.is_empty() { io.conn_put_outer(c, out.view_of()) }
+     if r is .Err(e) {
+         let _ = io.conn_send(c)
+         // Data may still have come before a record that didn't open.
+@@ -640,7 +636,7 @@
+ }
+ 
+ priv fn Io.conn_tls_failed(mut io: Io, ci: u32, e: TlsError)
+-    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Process } {
++    needs { tls.awslc.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Process } {
+     // An AIA URL can point at a root. Give Windows a chance before waiting on that URL.
+     // If it fails, this chain is already recorded, so the retry can fetch an intermediate.
+     if std.os.target() is .Windows && io.config.windows_roots && io.check_root(ci, e.untrusted_chain) { return }
+@@ -649,18 +645,18 @@
+ }
+ 
+ /// Queue bytes under the inner layer: proxy talk and the inner layer's own records.
+-priv fn Io.conn_put_outer(mut io: Io, c: u64, data: [u8]) {
++priv fn Io.conn_put_outer(mut io: Io, c: u64, data: [u8]) needs { tls.awslc.Sys } {
+     if io.conns[c].outer.is_empty() { io.conns[c].tx.push_bytes(data) } else { io.conns[c].outer[0].seal(data, mut io.conns[c].tx) }
+ }
+ 
+ /// Queue bytes of the application protocol.
+-pub fn Io.conn_put(mut io: Io, c: u64, data: [u8]) {
++pub fn Io.conn_put(mut io: Io, c: u64, data: [u8]) needs { tls.awslc.Sys } {
+     if data.len() == 0 { return }
+     if io.conns[c].inner.is_empty() { io.conn_put_outer(c, data); return }
+     if io.conns[c].outer.is_empty() { io.conns[c].inner[0].seal(data, mut io.conns[c].tx); return }
+     let sealed = std.bytes.Bytes.new()
+     io.conns[c].inner[0].seal(data, mut sealed)
+-    io.conn_put_outer(c, sealed)
++    io.conn_put_outer(c, sealed.view_of())
+ }
+ 
+ /// Send what is queued as far as the socket takes it. `Err` is a dead socket.
+@@ -686,7 +682,7 @@
+ }
+ 
+ /// As `conn_send`, failing the connection when its socket is dead. `false` then.
+-pub fn Io.conn_flush(mut io: Io, ci: u32) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Random } {
++pub fn Io.conn_flush(mut io: Io, ci: u32) -> bool needs { tls.awslc.Sys, std.sys.Net, std.sys.Poll, std.sys.Random } {
+     let c = ci.to_u64()
+     if io.conn_send(c) { return true }
+     // The answer may have come before the socket died: a server may refuse an upload early.
+@@ -701,7 +697,7 @@
+ }
+ 
+ priv fn Io.conn_read(mut io: Io, ci: u32)
+-    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Process } {
++    needs { tls.awslc.Sys, net.NetworkNames, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Process } {
+     let c = ci.to_u64()
+     let gen = io.conns[c].gen
+     let total: u64 = 0
+@@ -713,19 +709,19 @@
+         let n = got.to_u64()
+         if n == 0 { io.conn_eof(ci, ""); return }
+         total += n
+-        if plain { io.conns[c].rx.push_bytes(io.net_in); io.conn_process(ci) } else {
++        if plain { io.conns[c].rx.push_bytes(io.net_in.view_of()); io.conn_process(ci) } else {
+             let input = std.mem.replace(mut io.net_in, std.bytes.Bytes.new())
+             let fine = true
+             if !io.conns[c].outer.is_empty() {
+-                let r = try io.conns[c].outer[0].feed(mut io.roots[0], input, mut io.conns[c].mid, mut io.conns[c].tx)
++                let r = try io.conns[c].outer[0].feed(mut io.roots[0], input.view_of(), mut io.conns[c].mid, mut io.conns[c].tx)
+                 if r is .Err(e) {
+                     let _ = io.conn_send(c)
+                     io.conn_fail(ci, if e.kind == .Certificate { .Certificate } else { .Proxy }, "the connection to the proxy failed: ${e.message}")
+                     fine = false
+                 }
+             } else if !io.conns[c].inner.is_empty() && io.conns[c].mid.is_empty() {
+-                fine = io.conn_open_records(ci, input)
+-            } else { io.conns[c].mid.push_bytes(input) }
++                fine = io.conn_open_records(ci, input.view_of())
++            } else { io.conns[c].mid.push_bytes(input.view_of()) }
+             io.net_in = move input
+             if !fine { return }
+             io.conn_advance(ci)
+@@ -736,7 +732,7 @@
+ }
+ 
+ /// The peer will send nothing more.
+-priv fn Io.conn_eof(mut io: Io, ci: u32, why: str) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Process } {
++priv fn Io.conn_eof(mut io: Io, ci: u32, why: str) needs { tls.awslc.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, std.sys.Process } {
+     let c = ci.to_u64()
+     match io.conns[c].stage {
+         .Ready => io.wire_eof(ci, why)
+@@ -753,7 +749,7 @@
+ }
+ 
+ /// Close a connection. Its jobs must be gone already.
+-pub fn Io.conn_shut(mut io: Io, ci: u32, polite: bool) needs { std.sys.Net, std.sys.Poll } {
++pub fn Io.conn_shut(mut io: Io, ci: u32, polite: bool) needs { tls.awslc.Sys, std.sys.Net, std.sys.Poll } {
+     let c = ci.to_u64()
+     if !io.conns[c].live { return }
+     io.conn_drop_dials(c)
+@@ -762,6 +758,8 @@
+         let _ = io.conn_send(c)
+     }
+     io.conn_close_fd(c)
++    for i in 0..io.conns[c].outer.len() { io.conns[c].outer[i].release() }
++    for i in 0..io.conns[c].inner.len() { io.conns[c].inner[i].release() }
+     io.conns[c].outer = []
+     io.conns[c].inner = []
+     io.conns[c].h2 = []
+@@ -785,7 +783,7 @@
+ }
+ 
+ /// Something went wrong with a connection: its jobs are retried where that is safe, or failed.
+-pub fn Io.conn_fail(mut io: Io, ci: u32, kind: net.ErrorKind, message: str) needs { std.sys.Net, std.sys.Poll } {
++pub fn Io.conn_fail(mut io: Io, ci: u32, kind: net.ErrorKind, message: str) needs { tls.awslc.Sys, std.sys.Net, std.sys.Poll } {
+     let c = ci.to_u64()
+     if !io.conns[c].live { return }
+     let was_ready = io.conns[c].stage == .Ready
+@@ -816,7 +814,7 @@
+     io.touch(g)
+ }
+ 
+-pub fn Io.conn_tick(mut io: Io, ci: u32) needs { std.sys.Net, std.sys.Poll, std.sys.Random } {
++pub fn Io.conn_tick(mut io: Io, ci: u32) needs { tls.awslc.Sys, net.NetworkNames, std.sys.Net, std.sys.Poll, std.sys.Random } {
+     let c = ci.to_u64()
+     if !io.conns[c].live { return }
+     if io.conns[c].continue_ns != 0 {
+@@ -856,7 +854,7 @@
+ 
+ /// This is called only while speaking to the configured proxy, never on a
+ /// response inside the tunnel. A server cannot manufacture a proxy prompt.
+-pub fn Io.proxy_challenge(mut io: Io, ci: u32, headers: Vec<Header>) needs { std.sys.Net, std.sys.Poll } {
++pub fn Io.proxy_challenge(mut io: Io, ci: u32, headers: Vec<Header>) needs { tls.awslc.Sys, std.sys.Net, std.sys.Poll } {
+     for h in headers {
+         if h.name == "proxy-authenticate" && std.text.eq_ignore_ascii_case(h.value[..h.value.find(" ") ?? h.value.len()], "basic") {
+             io.conn_fail(ci, .ProxyAuth, h.value)
+@@ -865,3 +863,5 @@
+     }
+     io.conn_fail(ci, .Proxy, "the proxy rejected the credentials")
+ }
++
++pub shareable extern service NetworkNames { fn number_for(name: [u8]) -> u64 = "program_name_for_network" }
+diff -ruN a/pkg/netio/cors.blood b/pkg/netio/cors.blood
+--- a/pkg/netio/cors.blood
++++ b/pkg/netio/cors.blood
+@@ -211,7 +211,7 @@
+     (protected || mime == "text/plain") && header_has(header_all(fields,"x-content-type-options"),"nosniff")
+ }
+ 
+-pub fn Io.check_opaque(mut io:Io,j:u32,status:u16,fields:Vec<Header>) -> bool needs { std.sys.Net,std.sys.Poll } {
++pub fn Io.check_opaque(mut io:Io,j:u32,status:u16,fields:Vec<Header>) -> bool needs { tls.awslc.Sys, std.sys.Net,std.sys.Poll } {
+     let i = j.to_u64()
+     // A preflight that the page's side makes itself (`probe`) is judged by its CORS headers alone.
+     if io.jobs[i].req.probe.is_some() { return true }
+diff -ruN a/pkg/netio/exchange.blood b/pkg/netio/exchange.blood
+--- a/pkg/netio/exchange.blood
++++ b/pkg/netio/exchange.blood
+@@ -14,7 +14,7 @@
+ }
+ 
+ pub fn Io.job_start(mut io: Io, id: net.ReqId, move req: net.Request)
+-    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock, std.sys.TlsRoots } {
++    needs { tls.awslc.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock, std.sys.TlsRoots } {
+     if io.config.block.contains(req.dest) { io.refuse(id, .Blocked, "this type of request is blocked"); return }
+     let head = req.url[0..req.url.floor_char_boundary(std.num.min(req.url.len(), 64))].trim()
+     if head.len() >= 5 && head.is_char_boundary(5) && std.text.eq_ignore_ascii_case(head[0..5], "data:") { io.data_url(id, req); return }
+@@ -69,7 +69,7 @@
+ }
+ 
+ /// Start the current hop of a job: check it, look in the cache, and queue it.
+-pub fn Io.job_send(mut io: Io, j: u32) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
++pub fn Io.job_send(mut io: Io, j: u32) needs { tls.awslc.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll } {
+     let ji = j.to_u64()
+     let scheme = io.jobs[ji].url.scheme.clone()
+     if scheme != "http" && scheme != "https" { io.job_fail(j, .BadUrl, "URLs of type \"$scheme\" can't be fetched"); return }
+@@ -248,7 +248,7 @@
+ }
+ 
+ /// Take a job off its connection. An HTTP/1.1 connection in the middle of an answer is lost.
+-priv fn Io.job_detach(mut io: Io, j: u32) needs { std.sys.Net, std.sys.Poll } {
++priv fn Io.job_detach(mut io: Io, j: u32) needs { tls.awslc.Sys, std.sys.Net, std.sys.Poll } {
+     let ji = j.to_u64()
+     let ci = io.jobs[ji].conn
+     io.jobs[ji].conn = NONE
+@@ -263,7 +263,7 @@
+                     let out = std.bytes.Bytes.new()
+                     io.conns[c].h2[0].cancel(s, mut out)
+                     io.h2_forget(c, s)
+-                    io.conn_put(c, out)
++                    io.conn_put(c, out.view_of())
+                     let _ = io.conn_send(c)
+                 }
+             }
+@@ -302,7 +302,7 @@
+     sent
+ }
+ 
+-pub fn Io.job_fail(mut io: Io, j: u32, kind: net.ErrorKind, message: str, csp_blocked: bool = false) needs { std.sys.Net, std.sys.Poll } {
++pub fn Io.job_fail(mut io: Io, j: u32, kind: net.ErrorKind, message: str, csp_blocked: bool = false) needs { tls.awslc.Sys, std.sys.Net, std.sys.Poll } {
+     let ji = j.to_u64()
+     if io.jobs[ji].phase == .Free { return }
+     if io.jobs[ji].cors && kind != .Aborted && !io.permissions.is_empty() {
+@@ -324,7 +324,7 @@
+ 
+ /// A partial document can still render. An attachment keeps its navigation
+ /// destination, but completing it here would save a truncated file.
+-pub fn Io.job_cut(mut io: Io, j: u32, why: str) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
++pub fn Io.job_cut(mut io: Io, j: u32, why: str) needs { tls.awslc.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll } {
+     let ji = j.to_u64()
+     if io.jobs[ji].phase == .Free { return }
+     let page = io.jobs[ji].req.dest == .Document || io.jobs[ji].req.dest == .Frame
+@@ -339,7 +339,7 @@
+ /// The head of an answer. Answers whether the job wants its body; if not, the job has already
+ /// moved on (followed a redirect, taken a cached copy, failed) and is off its connection.
+ pub fn Io.job_head(mut io: Io, j: u32, status: u16, reason: str, headers: Vec<net.Header>, protocol: str) -> bool
+-    needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
++    needs { tls.awslc.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll } {
+     let ji = j.to_u64()
+     io.job_alive(ji)
+     if io.jobs[ji].preflight {
+@@ -447,7 +447,7 @@
+     if io.config.trace_transport && index < io.conns.len_linear() && protocol != "cache" {
+         let c: view Conn = io.conns[index]
+         let j: view Job = io.jobs[ji]
+-        let resumed = !c.inner.is_empty() && c.inner[0].session.info().resumed
++        let resumed = false
+         timing.push(TransferClock {
+             queued: j.queued_ns, opening: c.opening_ns, resolved: c.resolved_ns
+             connected: c.connected_ns, ready: c.ready_ns, sent: j.sent_ns, received: io.now
+@@ -469,7 +469,7 @@
+ }
+ 
+ /// Part of the body, still encoded.
+-pub fn Io.job_body(mut io: Io, j: u32, bytes: [u8]) needs { std.sys.Net, std.sys.Poll } {
++pub fn Io.job_body(mut io: Io, j: u32, bytes: [u8]) needs { tls.awslc.Sys, std.sys.Net, std.sys.Poll } {
+     let ji = j.to_u64()
+     if io.jobs[ji].phase != .Body { return }
+     io.job_alive(ji)
+@@ -494,7 +494,7 @@
+ }
+ 
+ /// Pass decoded bytes on. `false` when the job has ended.
+-priv fn Io.job_decoded(mut io: Io, j: u32, move out: Vec<u8>) -> bool needs { std.sys.Net, std.sys.Poll } {
++priv fn Io.job_decoded(mut io: Io, j: u32, move out: Vec<u8>) -> bool needs { tls.awslc.Sys, std.sys.Net, std.sys.Poll } {
+     if out.is_empty() { return true }
+     let ji = j.to_u64()
+     io.jobs[ji].total += out.len()
+@@ -507,7 +507,7 @@
+ }
+ 
+ /// The answer is complete and the job is off its connection.
+-pub fn Io.job_end(mut io: Io, j: u32) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
++pub fn Io.job_end(mut io: Io, j: u32) needs { tls.awslc.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll } {
+     let ji = j.to_u64()
+     if io.jobs[ji].phase != .Body { return }
+     if !io.jobs[ji].decoding.is_empty() {
+@@ -533,7 +533,7 @@
+     io.job_free(j)
+ }
+ 
+-priv fn Io.job_redirect(mut io: Io, j: u32, status: u16, location: str, reason: str, headers: Vec<Header>, protocol: str) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
++priv fn Io.job_redirect(mut io: Io, j: u32, status: u16, location: str, reason: str, headers: Vec<Header>, protocol: str) needs { tls.awslc.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll } {
+     let ji = j.to_u64()
+     io.jobs[ji].hops += 1
+     if io.jobs[ji].hops > io.config.max_redirects { io.job_fail(j, .TooManyRedirects, "the server redirected more than ${io.config.max_redirects} times"); return }
+@@ -653,24 +653,6 @@
+     }
+ }
+ 
+-pub fn percent_bytes(s: [u8]) -> Vec<u8> {
+-    let out: Vec<u8> = Vec.with_capacity_u8(s.len())
+-    let i: u64 = 0
+-    while i < s.len() {
+-        if s[i] == '%' && i + 2 < s.len() {
+-            let hi = hex_digit(s[i + 1])
+-            let lo = hex_digit(s[i + 2])
+-            if hi < 16 && lo < 16 {
+-                out.push_byte(hi * 16 + lo)
+-                i += 3
+-                continue
+-            }
+-        }
+-        out.push_byte(s[i])
+-        i += 1
+-    }
+-    out
+-}
+ 
+ priv fn hex_digit(c: u8) -> u8 {
+     if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else if c >= 'A' && c <= 'F' { c - 'A' + 10 } else { 255 }
+diff -ruN a/pkg/netio/h1.blood b/pkg/netio/h1.blood
+--- a/pkg/netio/h1.blood
++++ b/pkg/netio/h1.blood
+@@ -264,7 +264,7 @@
+     if n < 12 || n >= HEAD_MAX || bytes.view_range(n-1,n)[0] != '\n' { return .None }
+     bytes.push_byte('\n')
+     let scan:u64 = 0
+-    let .Ok(.Some((h,end))) = try read_head(bytes,mut scan) else { return .None }
++    let .Ok(.Some((h,end))) = try read_head(bytes.view_of(),mut scan) else { return .None }
+     if end != bytes.len() || h.status < 200 { return .None }
+     let .Ok((framing,_)) = try body_framing(h,method) else { return .None }
+     if framing is .None | .UntilClose { .Some(move h) } else { .None }
+diff -ruN a/pkg/netio/h2.blood b/pkg/netio/h2.blood
+--- a/pkg/netio/h2.blood
++++ b/pkg/netio/h2.blood
+@@ -117,7 +117,7 @@
+         s.push_byte(e.0)
+         h2_put_u32(mut s, e.1)
+     }
+-    h2_frame(mut out, 4, 0, 0, s)
++    h2_frame(mut out, 4, 0, 0, s.view_of())
+     if conn_window > H2_FIRST_WINDOW { h2_number(mut out, 8, 0, conn_window - H2_FIRST_WINDOW) }
+     H2 { stream_window, conn_window, credit: conn_window, held: std.bytes.Bytes.new(), decoder: http.Hpack.new() }
+ }
+@@ -221,13 +221,13 @@
+         }
+         // A frame in parts: first its head, then as much as that says.
+         let want: u64 = 9
+-        if h.held.len() >= 9 { want += (h2_u32(h.held, 0) >> 8).to_u64() }
++        if h.held.len() >= 9 { want += (h2_u32(h.held.view_of(), 0) >> 8).to_u64() }
+         if want > 9 + H2_FRAME { fail h.fault(H2_FRAME_SIZE, "a frame is too large", mut out) }
+         let n = std.num.min(want - h.held.len(), src.len() - at)
+         h.held.push_bytes(src[at..at + n])
+         at += n
+         if h.held.len() < 9 { continue }
+-        let size = (h2_u32(h.held, 0) >> 8).to_u64()
++        let size = (h2_u32(h.held.view_of(), 0) >> 8).to_u64()
+         if size > H2_FRAME { fail h.fault(H2_FRAME_SIZE, "a frame is too large", mut out) }
+         if h.held.len() < 9 + size { continue }
+         let whole = std.mem.replace(mut h.held, std.bytes.Bytes.new())
+@@ -406,11 +406,12 @@
+     let block = h.block.pop() ?? return .None
+     let id = block.stream
+     // The table is shared, so a block is read even when nobody waits for it.
+-    let read = try h.decoder.decode_limits(block.bytes, H2_FIELDS, H2_LIST)
++    let read = try h.decoder.decode_limits(block.bytes.view_of(), H2_FIELDS, H2_LIST)
+     let fields: Vec<http.H2Field> = match move read {
+         .Ok(f) => f
+         .Err(.Compression) => fail h.fault(H2_COMPRESSION, "a header block is malformed", mut out)
+         .Err(.ListTooLarge) => return if h.find(id) is .None { .None } else { h.broken(id, H2_CANCEL, "the response headers are too large", mut out)? }
++        .Err(_) => fail h.fault(H2_COMPRESSION, "a header block is malformed", mut out)
+     }
+     let .Some(i) = h.find(id) else { return .None }
+     if h.streams[i].answered {
+diff -ruN a/pkg/netio/inspector_peer.blood b/pkg/netio/inspector_peer.blood
+--- a/pkg/netio/inspector_peer.blood
++++ b/pkg/netio/inspector_peer.blood
+@@ -56,19 +56,7 @@
+     .Some(out)
+ }
+ 
+-priv fn inspector_peer(t: Tls) -> Option<PeerInfo> {
+-    let leaf = t.session.certificate()
+-    // A resumed connection does not necessarily have a leaf to report.
+-    if leaf.is_empty() { return .None }
+-    let cert = tls.Cert.parse(leaf) ?? tls.Cert.parse_anchor(leaf) ?? return .None
+-    let info = t.session.info()
+-    .Some(PeerInfo {
+-        protocol: if info.version is .Tls13 { "TLS 1.3" } else { "TLS 1.2" }
+-        cipher: info.suite.clone(), group: info.group.clone()
+-        issuer: cert_name(leaf, cert.issuer), subject: cert_name(leaf, cert.subject), san: cert_sans(leaf, cert.san) ?? []
+-        start: cert.not_before, end: cert.not_after
+-    })
+-}
++priv fn inspector_peer(_t: Tls) -> Option<PeerInfo> { .None }
+ 
+ test "certificate display uses the common name, ignores different attributes and rejects truncation" {
+     let name: Vec<u8> = [48, 24, 49, 10, 48, 8, 6, 3, 85, 4, 10, 12, 1, 65, 49, 10, 48, 8, 6, 3, 85, 4, 3, 19, 1, 66]
+diff -ruN a/pkg/netio/io.blood b/pkg/netio/io.blood
+--- a/pkg/netio/io.blood
++++ b/pkg/netio/io.blood
+@@ -113,7 +113,7 @@
+     open: u64
+     dns: Dns
+     lookups: Vec<DnsWait>
+-    roots: Vec<tls12.Client>
++    roots: Vec<TlsTrust>
+     roots_loaded: i64 = 0
+     roots_insecure: bool = false
+     roots_custom_ca: bool = false
+@@ -165,14 +165,14 @@
+ /// Start the I/O thread, run `body` with the page's end of it, and join. `body` must close the
+ /// handle, which the compiler checks.
+ pub fn with_io<R>(config: net.Config, body: (move net.Handle) -> R) -> R
+-    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Env, std.tasks.Tasks, std.sys.Process } {
++    needs { tls.awslc.Sys, net.NetworkNames, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Env, std.tasks.Tasks, std.sys.Process } {
+     with_io_prepared(config, { => () }, { move io, move empty => body(move io) })
+ }
+ 
+ /// Run independent page setup on the main thread while the poller boots.
+ /// The job still receives only the ordinary linear handle, after boot.
+-pub fn with_io_prepared<T,R>(config: net.Config, prepare: () -> T, body: (move net.Handle,move T) -> R) -> R
+-    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Env, std.tasks.Tasks, std.sys.Process } {
++pub fn with_io_prepared<T: std.Storable,R>(config: net.Config, prepare: () -> T, body: (move net.Handle,move T) -> R) -> R
++    needs { tls.awslc.Sys, net.NetworkNames, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Env, std.tasks.Tasks, std.sys.Process } {
+     let settings = host_paths(config)
+     let cmds: std.sync.Channel<net.Cmd> = std.sync.Channel.unbounded()
+     let evs: std.sync.Channel<net.Event> = std.sync.Channel.unbounded()
+@@ -201,7 +201,7 @@
+ 
+ /// The thread's body: answer commands until `Quit`.
+ pub fn run(config: net.Config, cmds: std.sync.Channel<net.Cmd>, events: std.sync.Sink<net.Event>, boot: std.sync.Channel<net.Boot>)
+-    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process } {
++    needs { tls.awslc.Sys, net.NetworkNames, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process } {
+     let _ = run_cycle(config, cmds, events, boot, .None)
+ }
+ 
+@@ -209,7 +209,7 @@
+ /// Report failed boot or poller shutdown to the process supervisor.
+ /// `bell` is for a page that waits on a poller of its own.
+ pub fn run_cycle(config: net.Config, cmds: std.sync.Channel<net.Cmd>, events: std.sync.Sink<net.Event>, boot: std.sync.Channel<net.Boot>, move bell: Option<net.Bell>) -> bool
+-    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process } {
++    needs { tls.awslc.Sys, net.NetworkNames, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process } {
+     match move (try io_open(config, events, boot)) {
+         .Ok(io) => {
+             let left = io
+@@ -299,7 +299,7 @@
+     }
+ }
+ 
+-pub fn Io.close(move io: Io) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process } {
++pub fn Io.close(move io: Io) needs { tls.awslc.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process } {
+     for i in 0..io.conns.len_linear() { io.conn_shut(i.to_u32(), true) }
+     let Io { events, bell, poller, conns, lookups, root_checks, font_lock, .. } = move io
+     Vec.drain_with(move font_lock, { move fd => std.sys.Fs.close_quiet(move fd) })
+@@ -312,7 +312,7 @@
+ }
+ 
+ priv fn io_loop(mut io: Io, cmds: std.sync.Channel<net.Cmd>)
+-    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process } {
++    needs { tls.awslc.Sys, net.NetworkNames, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process } {
+     let evs: Vec<std.sys.PollEvent> = []
+     while true {
+         if !io.root_checks.is_empty_linear() { io.poll_roots() }
+@@ -358,7 +358,7 @@
+ 
+ /// Give waiting jobs their connections until nothing changes.
+ priv fn Io.settle(mut io: Io)
+-    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock, std.sys.TlsRoots } {
++    needs { tls.awslc.Sys, net.NetworkNames, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock, std.sys.TlsRoots } {
+     let rounds: u64 = 0
+     while !io.dirty.is_empty() && rounds < 10_000 {
+         rounds += 1
+@@ -382,7 +382,7 @@
+ }
+ 
+ /// Everything whose time has come, and when to look next.
+-priv fn Io.tick(mut io: Io) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock, std.sys.TlsRoots } {
++priv fn Io.tick(mut io: Io) needs { tls.awslc.Sys, net.NetworkNames, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock, std.sys.TlsRoots } {
+     io.next = std.u64.MAX
+     if !io.font_lock.is_empty_linear() {
+         if io.now >= io.font_expiry { io.release_fonts() }
+@@ -453,7 +453,7 @@
+ }
+ 
+ priv fn Io.command(mut io: Io, move c: net.Cmd)
+-    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock, std.sys.TlsRoots } {
++    needs { tls.awslc.Sys, net.NetworkNames, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock, std.sys.TlsRoots } {
+     match move c {
+         .ParkPage(ticket) => park_page(mut io,ticket)
+         .BeginPage {id,previous,config} => begin_page(mut io,id,previous,move config)
+@@ -555,7 +555,7 @@
+ }
+ 
+ /// Begin a lookup of `host`, or join the one under way.
+-pub fn Io.dns_ask(mut io: Io, host: str, ci: u32) needs { std.sys.Net, std.sys.Poll, std.sys.Random } {
++pub fn Io.dns_ask(mut io: Io, host: str, ci: u32) needs { tls.awslc.Sys, net.NetworkNames, std.sys.Net, std.sys.Poll, std.sys.Random } {
+     let slot = io.lookups.len_linear()
+     let gen: u32 = 0
+     for i in 0..io.lookups.len_linear() {
+@@ -587,7 +587,7 @@
+ }
+ 
+ /// Ask the next server, or give the name up.
+-priv fn Io.dns_send(mut io: Io, i: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Random } {
++priv fn Io.dns_send(mut io: Io, i: u64) needs { tls.awslc.Sys, net.NetworkNames, std.sys.Net, std.sys.Poll, std.sys.Random } {
+     while true {
+         io.dns_drop_socket(i)
+         let q = io.lookups[i].look.ask(io.dns, io.now)
+@@ -618,7 +618,7 @@
+     }
+ }
+ 
+-priv fn Io.dns_done(mut io: Io, i: u64, addrs: Vec<std.sys.IpAddr>) needs { std.sys.Net, std.sys.Random, std.sys.Poll } {
++priv fn Io.dns_done(mut io: Io, i: u64, addrs: Vec<std.sys.IpAddr>) needs { tls.awslc.Sys, net.NetworkNames, std.sys.Net, std.sys.Random, std.sys.Poll } {
+     io.dns_drop_socket(i)
+     io.lookups[i].live = false
+     let host = io.lookups[i].look.host.clone()
+@@ -627,7 +627,7 @@
+     io.dns_notify(host, addrs, false)
+ }
+ 
+-priv fn Io.dns_wait(mut io: Io, i: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Random } {
++priv fn Io.dns_wait(mut io: Io, i: u64) needs { tls.awslc.Sys, net.NetworkNames, std.sys.Net, std.sys.Poll, std.sys.Random } {
+     io.soon(io.lookups[i].look.deadline_ns)
+     if !io.lookups[i].look.waiting_for_a() { return }
+     io.soon(io.lookups[i].look.retry_a_ns)
+@@ -637,13 +637,13 @@
+ }
+ 
+ priv fn Io.dns_notify(mut io: Io, host: str, addrs: Vec<std.sys.IpAddr>, partial: bool)
+-    needs { std.sys.Net, std.sys.Poll, std.sys.Random } {
++    needs { tls.awslc.Sys, net.NetworkNames, std.sys.Net, std.sys.Poll, std.sys.Random } {
+     for c in 0..io.conns.len_linear() {
+         if io.conns[c].live && io.conns[c].asking == host { io.conn_resolved(c.to_u32(), addrs, partial) }
+     }
+ }
+ 
+-priv fn dns_event(mut io: Io, i: u64, gen: u32) needs { std.sys.Net, std.sys.Poll, std.sys.Random } {
++priv fn dns_event(mut io: Io, i: u64, gen: u32) needs { tls.awslc.Sys, net.NetworkNames, std.sys.Net, std.sys.Poll, std.sys.Random } {
+     if i >= io.lookups.len_linear() || !io.lookups[i].live || io.lookups[i].look.gen != gen { return }
+     if io.lookups[i].look.stream { io.dns_stream_event(i); return }
+     for _ in 0..32 {
+@@ -656,7 +656,7 @@
+             }
+             return
+         }
+-        match io.lookups[i].look.take(io.net_in, io.now) {
++        match io.lookups[i].look.take(io.net_in.view_of(), io.now) {
+             .Waiting => io.dns_wait(i)
+             .Done => { io.dns_finish(i); return }
+             .NextTry => { io.dns_send(i); return }
+@@ -666,7 +666,7 @@
+ }
+ 
+ /// Ask the same server over TCP. When that can't start, the next server is asked.
+-priv fn Io.dns_stream(mut io: Io, i: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Random } {
++priv fn Io.dns_stream(mut io: Io, i: u64) needs { tls.awslc.Sys, net.NetworkNames, std.sys.Net, std.sys.Poll, std.sys.Random } {
+     io.dns_drop_socket(i)
+     let .Some((addr, tx)) = io.lookups[i].look.ask_stream(io.dns, io.now) else { io.dns_send(i); return }
+     io.lookups[i].tx = move tx
+@@ -685,7 +685,7 @@
+     io.soon(io.lookups[i].look.deadline_ns)
+ }
+ 
+-priv fn Io.dns_stream_event(mut io: Io, i: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Random } {
++priv fn Io.dns_stream_event(mut io: Io, i: u64) needs { tls.awslc.Sys, net.NetworkNames, std.sys.Net, std.sys.Poll, std.sys.Random } {
+     if io.lookups[i].fd.is_empty_linear() { return }
+     if io.lookups[i].tx_at < io.lookups[i].tx.len() {
+         if io.lookups[i].tx_at == 0 && (try std.sys.Net.connect_finish(io.lookups[i].fd[0])) is .Err(_) { io.dns_send(i); return }
+@@ -705,9 +705,9 @@
+         if !io.lookups[i].look.addrs().is_empty() { io.dns_finish(i) } else { io.dns_send(i) }
+         return
+     }
+-    io.lookups[i].rx.push_bytes(io.net_in)
++    io.lookups[i].rx.push_bytes(io.net_in.view_of())
+     while io.lookups[i].rx.len() >= 2 {
+-        let end = 2 + std.bytes.load_u16_be(io.lookups[i].rx, 0).to_u64()
++        let end = 2 + std.bytes.load_u16_be(io.lookups[i].rx.view_of(), 0).to_u64()
+         if io.lookups[i].rx.len() < end { return }
+         let state = io.lookups[i].look.take(io.lookups[i].rx.view_range(2, end), io.now)
+         io.lookups[i].rx.consume(end)
+@@ -723,7 +723,7 @@
+     }
+ }
+ 
+-priv fn Io.dns_finish(mut io: Io, i: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Random } {
++priv fn Io.dns_finish(mut io: Io, i: u64) needs { tls.awslc.Sys, net.NetworkNames, std.sys.Net, std.sys.Poll, std.sys.Random } {
+     let addrs = io.lookups[i].look.addrs()
+     if addrs.is_empty() {
+         let ids = io.dns_ids()
+@@ -732,7 +732,7 @@
+     io.dns_done(i, addrs)
+ }
+ 
+-priv fn dns_tick(mut io: Io, i: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Random } {
++priv fn dns_tick(mut io: Io, i: u64) needs { tls.awslc.Sys, net.NetworkNames, std.sys.Net, std.sys.Poll, std.sys.Random } {
+     if !io.lookups[i].live { return }
+     if io.now < io.lookups[i].look.deadline_ns {
+         if io.lookups[i].look.retry_a(io.now) is .Some(q) {
+diff -ruN a/pkg/netio/issuer.blood b/pkg/netio/issuer.blood
+--- a/pkg/netio/issuer.blood
++++ b/pkg/netio/issuer.blood
+@@ -20,7 +20,7 @@
+ 
+ /// A handshake failed for want of the certificate at `url`. `true` when the connection has been dropped and its
+ /// requests wait for another try; `false` when there is nothing left to try.
+-pub fn Io.issuer_wanted(mut io: Io, ci: u32, url: str) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
++pub fn Io.issuer_wanted(mut io: Io, ci: u32, url: str) -> bool needs { tls.awslc.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll } {
+     let c = ci.to_u64()
+     let g = io.conns[c].group
+     if g == NONE { return false }
+@@ -60,7 +60,6 @@
+     let ji = j.to_u64()
+     let url = io.jobs[ji].req.url.clone()
+     io.job_free(j)
+-    if der.len() > 0 && der.len() <= ISSUER_BYTES && !io.roots.is_empty() { let _ = io.roots[0].add_intermediate(der) }
+     for i in 0..io.issuers.len() {
+         if io.issuers[i].url != url { continue }
+         io.issuers[i].done_ns = std.num.max(io.now, 1)
+diff -ruN a/pkg/netio/jar.blood b/pkg/netio/jar.blood
+--- a/pkg/netio/jar.blood
++++ b/pkg/netio/jar.blood
+@@ -13,13 +13,6 @@
+ /// mutations still have to reach the front, even if the snapshot arrived first.
+ pub fn Jar.clear(mut jar: Jar) { jar.list.clear() }
+ 
+-/// Ports are not part of a schemeful site. Opaque contexts cannot access
+-/// the partitioned jar.
+-pub fn cookie_site(url: str) -> str {
+-    let u = std.url.parse(url) ?? return ""
+-    if !(u.scheme is "http" | "https") || u.host == "" { return "" }
+-    "${u.scheme}://${site_of(u.host)}"
+-}
+ 
+ priv fn matches_domain(host: str, domain: str) -> bool {
+     host == domain || (host.len() > domain.len() && host.ends_with(domain)
+diff -ruN a/pkg/netio/package.blood b/pkg/netio/package.blood
+--- a/pkg/netio/package.blood
++++ b/pkg/netio/package.blood
+@@ -3,13 +3,14 @@
+ /// apart from it so that the engine, which uses the protocol, still holds no capability.
+ Package {
+     name: "netio"
++    ffi: Ffi { symbols: ["program_name_for_network"] }
+     caps: [.Clock, .Fs, .Net, .Process, .Env, .Random, .Scheduler]
+     deps: [
+         Dep { name: "net" }
+         Dep { name: "base" }
+-        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+-        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+-        Dep { name: "tls12", caps: [.Fs] }
+-        Dep { name: "brotli", source: .Blood }
++        Dep { name: "http", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
++        Dep { name: "tls", caps: [.Fs] }
++        Dep { name: "tls.awslc", allow_ffi: true, caps: [.Fs, .Random] }
++        Dep { name: "brotli" }
+     ]
+ }
+diff -ruN a/pkg/netio/windows_roots.blood b/pkg/netio/windows_roots.blood
+--- a/pkg/netio/windows_roots.blood
++++ b/pkg/netio/windows_roots.blood
+@@ -10,7 +10,7 @@
+ }
+ 
+ pub fn Io.check_root(mut io: Io, ci: u32, der: Vec<u8>) -> bool
+-    needs { std.sys.Process, std.sys.Net, std.sys.Poll } {
++    needs { tls.awslc.Sys, std.sys.Process, std.sys.Net, std.sys.Poll } {
+     let c = ci.to_u64()
+     let g = io.conns[c].group
+     if g == NONE || io.conns[c].via != .Direct || der.is_empty() || der.len() > 16384 { return false }
+@@ -56,7 +56,7 @@
+         if refresh {
+             let _ = try child.close_exit()
+             let store = io.read_roots()
+-            io.roots[0].replace_roots(move store)
++            io.roots[0] = TlsTrust.new(move store)
+         } else { child.abort() }
+         io.groups[gi].root_pending = false
+         io.touch(g)
+diff -ruN a/pkg/netio/wire.blood b/pkg/netio/wire.blood
+--- a/pkg/netio/wire.blood
++++ b/pkg/netio/wire.blood
+@@ -7,7 +7,7 @@
+ priv const H2_CONN_WINDOW: u32 = 15_728_640
+ 
+ /// The connection can carry requests.
+-pub fn Io.conn_ready(mut io: Io, ci: u32) needs { std.sys.Net, std.sys.Poll, std.sys.Random } {
++pub fn Io.conn_ready(mut io: Io, ci: u32) needs { tls.awslc.Sys, std.sys.Net, std.sys.Poll, std.sys.Random } {
+     let c = ci.to_u64()
+     io.conns[c].ready_ns = io.now
+     io.conns[c].stage = .Ready
+@@ -18,7 +18,7 @@
+         let out = std.bytes.Bytes.new()
+         let h = H2.open(H2_WINDOW, H2_CONN_WINDOW, mut out)
+         io.conns[c].h2.push(move h)
+-        io.conn_put(c, out)
++        io.conn_put(c, out.view_of())
+         if g != NONE { io.groups[g.to_u64()].proto = .H2 }
+         if !io.conn_flush(ci) { return }
+     } else if g != NONE { io.groups[g.to_u64()].proto = .H1 }
+@@ -27,7 +27,7 @@
+ 
+ /// Hand waiting jobs to connections, and open more connections while they would help.
+ pub fn Io.dispatch(mut io: Io, g: u32)
+-    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock, std.sys.TlsRoots } {
++    needs { tls.awslc.Sys, net.NetworkNames, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock, std.sys.TlsRoots } {
+     let gi = g.to_u64()
+     if io.groups[gi].paused || io.groups[gi].root_pending { return }
+     while !io.groups[gi].waiting.is_empty() {
+@@ -87,7 +87,7 @@
+ }
+ 
+ /// Make room by closing a connection nobody uses.
+-priv fn Io.shut_idle(mut io: Io) -> bool needs { std.sys.Net, std.sys.Poll } {
++priv fn Io.shut_idle(mut io: Io) -> bool needs { tls.awslc.Sys, std.sys.Net, std.sys.Poll } {
+     for i in 0..io.conns.len_linear() {
+         if io.conns[i].live && io.conns[i].stage == .Ready && io.conns[i].job == NONE && io.conns[i].streams.is_empty() && io.conns[i].ws == NONE {
+             io.conn_shut(i.to_u32(), true)
+@@ -129,7 +129,7 @@
+     a
+ }
+ 
+-priv fn Io.h1_send(mut io: Io, ci: u32, j: u32) needs { std.sys.Net, std.sys.Poll, std.sys.Random } {
++priv fn Io.h1_send(mut io: Io, ci: u32, j: u32) needs { tls.awslc.Sys, std.sys.Net, std.sys.Poll, std.sys.Random } {
+     let c = ci.to_u64()
+     let ji = j.to_u64()
+     if io.jobs[ji].req.non_replayable && !io.jobs[ji].preflight {
+@@ -165,12 +165,12 @@
+     io.conns[c].scan = 0
+     io.jobs[ji].phase = .Sent
+     io.job_alive(ji)
+-    io.conn_put(c, m)
++    io.conn_put(c, m.view_of())
+     let _ = io.conn_flush(ci)
+ }
+ 
+ /// `false` when the server allows no more streams at once.
+-priv fn Io.h2_send(mut io: Io, ci: u32, j: u32) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Random } {
++priv fn Io.h2_send(mut io: Io, ci: u32, j: u32) -> bool needs { tls.awslc.Sys, std.sys.Net, std.sys.Poll, std.sys.Random } {
+     let c = ci.to_u64()
+     let ji = j.to_u64()
+     let fields: Vec<http.H2Field> = [
+@@ -187,7 +187,7 @@
+     let empty = !uploading && (io.jobs[ji].preflight || io.jobs[ji].req.body.is_empty())
+     let .Some(id) = io.conns[c].h2[0].request(fields, empty, mut out) else { return false }
+     if !empty && !uploading { let _ = io.conns[c].h2[0].send(id, io.jobs[ji].req.body, true, mut out) }
+-    io.conn_put(c, out)
++    io.conn_put(c, out.view_of())
+     io.conns[c].streams.push((id, j))
+     io.jobs[ji].stream = id
+     if uploading {
+@@ -202,7 +202,7 @@
+ 
+ /// Read what has arrived.
+ pub fn Io.conn_process(mut io: Io, ci: u32)
+-    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock, std.sys.TlsRoots } {
++    needs { tls.awslc.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock, std.sys.TlsRoots } {
+     let c = ci.to_u64()
+     if !io.conns[c].live || io.conns[c].stage != .Ready { return }
+     if io.conns[c].ws != NONE { io.ws_read(ci); return }
+@@ -210,7 +210,7 @@
+     if io.conns[c].live && !io.conns[c].inner.is_empty() && io.conns[c].inner[0].step == .Closed { io.wire_eof(ci, "") }
+ }
+ 
+-priv fn Io.h1_read(mut io: Io, ci: u32) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock } {
++priv fn Io.h1_read(mut io: Io, ci: u32) needs { tls.awslc.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock } {
+     let c = ci.to_u64()
+     let gen = io.conns[c].gen
+     let rx = std.mem.replace(mut io.conns[c].rx, std.bytes.Bytes.new())
+@@ -316,7 +316,7 @@
+ }
+ 
+ /// A response is complete: the connection goes back to the pool or is closed, then the job ends.
+-priv fn Io.h1_done(mut io: Io, ci: u32) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
++priv fn Io.h1_done(mut io: Io, ci: u32) needs { tls.awslc.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll } {
+     let c = ci.to_u64()
+     let j = io.conns[c].job
+     io.conns[c].job = NONE
+@@ -345,18 +345,18 @@
+     if io.conns[c].group != NONE { io.touch(io.conns[c].group) }
+ }
+ 
+-priv fn Io.h2_read(mut io: Io, ci: u32) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock } {
++priv fn Io.h2_read(mut io: Io, ci: u32) needs { tls.awslc.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock } {
+     let c = ci.to_u64()
+     let gen = io.conns[c].gen
+     let rx = std.mem.replace(mut io.conns[c].rx, std.bytes.Bytes.new())
+     let at: u64 = 0
+     let out = std.bytes.Bytes.new()
+     while io.conns[c].live && io.conns[c].gen == gen {
+-        match move (try io.conns[c].h2[0].receive(rx, mut at, mut out)) {
++        match move (try io.conns[c].h2[0].receive(rx.view_of(), mut at, mut out)) {
+             .Ok(.None) => break
+             .Ok(.Some(ev)) => io.h2_event(ci, move ev, mut out)
+             .Err(e) => {
+-                io.conn_put(c, out)
++                io.conn_put(c, out.view_of())
+                 let _ = io.conn_send(c)
+                 io.conn_fail(ci, .Protocol, "HTTP/2: ${e.why}")
+                 return
+@@ -369,13 +369,13 @@
+     if io.conns[c].group != NONE && !io.groups[io.conns[c].group.to_u64()].waiting.is_empty() { io.touch(io.conns[c].group) }
+     rx.clear()
+     io.conns[c].rx = move rx
+-    io.conn_put(c, out)
++    io.conn_put(c, out.view_of())
+     if io.conns[c].streams.is_empty() && io.conns[c].h2[0].draining() { io.conn_shut(ci, true); return }
+     let _ = io.conn_flush(ci)
+ }
+ 
+ priv fn Io.h2_event(mut io: Io, ci: u32, move ev: H2Event, mut out: std.bytes.Bytes)
+-    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock } {
++    needs { tls.awslc.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock } {
+     let c = ci.to_u64()
+     io.conns[c].used = true
+     match move ev {
+@@ -440,14 +440,14 @@
+     }
+ }
+ 
+-priv fn Io.h2_end(mut io: Io, c: u64, stream: u32, j: u32) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
++priv fn Io.h2_end(mut io: Io, c: u64, stream: u32, j: u32) needs { tls.awslc.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll } {
+     io.h2_forget(c, stream)
+     io.jobs[j.to_u64()].conn = NONE
+     io.job_end(j)
+ }
+ 
+ /// The server closed a finished connection.
+-pub fn Io.wire_eof(mut io: Io, ci: u32, why: str) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock } {
++pub fn Io.wire_eof(mut io: Io, ci: u32, why: str) needs { tls.awslc.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock } {
+     let c = ci.to_u64()
+     if !io.conns[c].live { return }
+     if io.conns[c].ws != NONE { io.ws_eof(ci); return }
+@@ -478,7 +478,7 @@
+ 
+ 
+ /// A silent peer gets the body after one second; a final response cancels it.
+-pub fn Io.continue_upload(mut io: Io, ci: u32) needs { std.sys.Net, std.sys.Poll, std.sys.Random } {
++pub fn Io.continue_upload(mut io: Io, ci: u32) needs { tls.awslc.Sys, std.sys.Net, std.sys.Poll, std.sys.Random } {
+     let c = ci.to_u64()
+     if io.conns[c].continue_ns == 0 { return }
+     io.conns[c].continue_ns = 0
+@@ -492,7 +492,7 @@
+ /// One reply to an UploadReady. `H2.send` queues bytes behind H2 flow
+ /// control and enforces the connection's bound on pending writes.
+ pub fn Io.upload_chunk(mut io: Io, id: ReqId, bytes: [u8], last: bool)
+-    needs { std.sys.Net, std.sys.Poll, std.sys.Random } {
++    needs { tls.awslc.Sys, std.sys.Net, std.sys.Poll, std.sys.Random } {
+     let .Some(j) = io.ids.lookup(id.raw) else { return }
+     if !io.jobs[j].upload_open || !(io.jobs[j].phase is .Sent | .Body) { return }
+     if bytes.len() > io.config.max_body.saturating_sub(io.jobs[j].uploaded) {
+@@ -511,6 +511,6 @@
+     io.jobs[j].upload_open = !last
+     io.job_alive(j.to_u64())
+     if !last { io.emit(.UploadReady(id)) }
+-    io.conn_put(ci.to_u64(),out)
++    io.conn_put(ci.to_u64(),out.view_of())
+     let _ = io.conn_flush(ci)
+ }
+diff -ruN a/pkg/netio/worker_io.blood b/pkg/netio/worker_io.blood
+--- a/pkg/netio/worker_io.blood
++++ b/pkg/netio/worker_io.blood
+@@ -16,7 +16,7 @@
+ /// The loop serializes this command after every old request. Nothing that
+ /// could generate a page event may survive. In particular do not carry a
+ /// connecting socket, WebSocket, proxy tunnel or partially read HTTP body.
+-priv fn park_page(mut io:Io, ticket:u64) needs { std.sys.Net, std.sys.Poll, std.sys.Random } {
++priv fn park_page(mut io:Io, ticket:u64) needs { tls.awslc.Sys, std.sys.Net, std.sys.Poll, std.sys.Random } {
+     let save = ticket != 0 && reusable_policy(io.config,io.config) && io.groups.len() < 512
+     for i in 0..io.conns.len_linear() {
+         if !io.conns[i].live { continue }
+@@ -52,7 +52,7 @@
+ }
+ 
+ priv fn begin_page(mut io:Io,id:ReqId,previous:u64,move config:Config)
+-    needs { std.sys.Net,std.sys.Poll,std.sys.Random,std.sys.Fs } {
++    needs { tls.awslc.Sys, std.sys.Net,std.sys.Poll,std.sys.Random,std.sys.Fs } {
+     // A long-lived worker must see system trust changes. Expire the transport too:
+     // a resumed session or an idle connection could otherwise skip verification.
+     let expired = !io.roots.is_empty() && !io.roots_insecure &&
+diff -ruN a/pkg/netio/ws.blood b/pkg/netio/ws.blood
+--- a/pkg/netio/ws.blood
++++ b/pkg/netio/ws.blood
+@@ -21,7 +21,7 @@
+ }
+ 
+ pub fn Io.ws_open(mut io: Io, inspect: bool, id: ReqId, url: str, protocols: Vec<str>, origin: str)
+-    needs { std.sys.Fs, std.sys.TlsRoots, std.sys.Net, std.sys.Poll, std.sys.Random } {
++    needs { tls.awslc.Sys, net.NetworkNames, std.sys.Fs, std.sys.TlsRoots, std.sys.Net, std.sys.Poll, std.sys.Random } {
+     let .Some(u) = (try std.url.parse(url)).ok() else { io.refuse(id, .BadUrl, "invalid WebSocket URL"); return }
+     let secure = u.scheme == "wss"
+     if (!secure && u.scheme != "ws") || u.host.is_empty() || u.fragment is .Some(_) || !u.userinfo.is_empty() {
+@@ -66,7 +66,7 @@
+     }
+ }
+ 
+-pub fn Io.ws_connected(mut io: Io, ci: u32) needs { std.sys.Net, std.sys.Poll, std.sys.Random } {
++pub fn Io.ws_connected(mut io: Io, ci: u32) needs { tls.awslc.Sys, std.sys.Net, std.sys.Poll, std.sys.Random } {
+     let c = ci.to_u64()
+     let i = io.conns[c].ws.to_u64()
+     let u = io.sockets[i].url.clone()
+@@ -92,15 +92,15 @@
+     }
+     if io.sockets[i].inspect {
+         let id = io.sockets[i].id
+-        io.emit(.WsHandshake { id, status: 0, reason: "", raw: header_text(scratch) })
++        io.emit(.WsHandshake { id, status: 0, reason: "", raw: header_text(scratch.view_of()) })
+     }
+     io.conns[c].deadline_ns = io.now + std.num.min(io.config.timeout_ms, 1u64 << 40) * 1000000
+     io.soon(io.conns[c].deadline_ns)
+-    io.conn_put(c, scratch)
++    io.conn_put(c, scratch.view_of())
+     let _ = io.conn_flush(ci)
+ }
+ 
+-priv fn Io.ws_flush(mut io: Io, i: u64) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Random } {
++priv fn Io.ws_flush(mut io: Io, i: u64) -> bool needs { tls.awslc.Sys, std.sys.Net, std.sys.Poll, std.sys.Random } {
+     while io.sockets[i].client.has_pending_reply() {
+         let mask = io.random4()
+         if !io.sockets[i].client.encode_next_reply(mask) { break }
+@@ -115,16 +115,16 @@
+ 
+ priv fn ws_head_text(bytes: [u8], end: u64) -> str { header_text(bytes[..end]) }
+ 
+-pub fn Io.ws_read(mut io: Io, ci: u32) needs { std.sys.Net, std.sys.Poll, std.sys.Random } {
++pub fn Io.ws_read(mut io: Io, ci: u32) needs { tls.awslc.Sys, std.sys.Net, std.sys.Poll, std.sys.Random } {
+     let c = ci.to_u64()
+     let i = io.conns[c].ws.to_u64()
+     let id = io.sockets[i].id
+     if !io.sockets[i].opened {
+-        let result = try read_head(io.conns[c].rx, mut io.conns[c].scan)
++        let result = try read_head(io.conns[c].rx.view_of(), mut io.conns[c].scan)
+         if result is .Ok(.None) { return }
+         let .Ok(.Some((h, end))) = move result else { io.conn_fail(ci, .Protocol, "malformed upgrade"); return }
+         if io.sockets[i].inspect {
+-            let raw = ws_head_text(io.conns[c].rx, end)
++            let raw = ws_head_text(io.conns[c].rx.view_of(), end)
+             io.emit(.WsHandshake { id, status: h.status, reason: h.reason.clone(), raw: move raw })
+         }
+         if h.status != 101 {
+@@ -146,7 +146,7 @@
+     }
+     let events: Vec<http.WsEvent> = []
+     let rx = std.mem.replace(mut io.conns[c].rx, std.bytes.Bytes.new())
+-    let r = try io.sockets[i].client.receive(rx, mut events)
++    let r = try io.sockets[i].client.receive(rx.view_of(), mut events)
+     // What came whole before a bad frame still counts, and so does what came before a server that no longer reads our reply.
+     for ev in events {
+         match ev {
+@@ -185,11 +185,11 @@
+     io.sockets[i].client = http.WsClient.closed()
+ }
+ 
+-pub fn Io.ws_eof(mut io: Io, ci: u32) needs { std.sys.Net, std.sys.Poll } {
++pub fn Io.ws_eof(mut io: Io, ci: u32) needs { tls.awslc.Sys, std.sys.Net, std.sys.Poll } {
+     io.conn_fail(ci, .Protocol, "WebSocket disconnected")
+ }
+ 
+-pub fn Io.ws_send(mut io: Io, id: ReqId, text: bool, bytes: Vec<u8>) needs { std.sys.Net, std.sys.Poll, std.sys.Random } {
++pub fn Io.ws_send(mut io: Io, id: ReqId, text: bool, bytes: Vec<u8>) needs { tls.awslc.Sys, std.sys.Net, std.sys.Poll, std.sys.Random } {
+     let .Some(i) = io.ws_find(id) else { return }
+     let mask = io.random4()
+     let r = if text { try io.sockets[i].client.send_text(std.text.from_utf8_lossy(bytes), mask) }
+@@ -198,7 +198,7 @@
+     let _ = io.ws_flush(i)
+ }
+ 
+-pub fn Io.ws_close(mut io: Io, id: ReqId, code: u16, reason: str) needs { std.sys.Net, std.sys.Poll, std.sys.Random } {
++pub fn Io.ws_close(mut io: Io, id: ReqId, code: u16, reason: str) needs { tls.awslc.Sys, std.sys.Net, std.sys.Poll, std.sys.Random } {
+     let .Some(i) = io.ws_find(id) else { return }
+     let ci = io.sockets[i].ci
+     let mask = io.random4()
 diff -ruN a/pkg/paint/decode_jobs.blood b/pkg/paint/decode_jobs.blood
 --- a/pkg/paint/decode_jobs.blood
 +++ b/pkg/paint/decode_jobs.blood
-@@ -61,7 +61,7 @@
+@@ -61,9 +61,9 @@
          if box.kind is .Replaced && box.node.ix < v.doc.nodes.len() && v.doc.at(box.node).ns is .Html {
              if v.images.by_node.get_view(box.node.ix) is .Some(i) && i < v.images.items.len() {
                  let area = content_box(v,b)
 -                let dst = snap(fit_object(v.css,s,area,object_natural(v,b,i.to_owned(),s)),v.scale)
 +                let dst = snap(fit_object(v.css,s,area,object_natural(v,b,i,s)),v.scale)
                  if !dst.intersect(snap(area,v.scale)).intersect(clip).is_empty() {
-                     request_decode(mut batch,cache,v,i.to_owned(),dst)
+-                    request_decode(mut batch,cache,v,i.to_owned(),dst)
++                    request_decode(mut batch,cache,v,i,dst)
                  }
+             }
+         }
 diff -ruN a/pkg/paint/icon.blood b/pkg/paint/icon.blood
 --- a/pkg/paint/icon.blood
 +++ b/pkg/paint/icon.blood

@@ -37,6 +37,10 @@ const MOST_PIECES: u64 = 1024
 const FIRST_DROP: u64 = FIRST_PIECE + MOST_PIECES // the desktop's pattern, which never changes
 const LONGEST_LIST: u64 = 40000
 
+// For the pictures that programs draw: see kernel/windows/pictures.blood. Each terminal can have one.
+const FIRST_PROGRAM_PICTURE: u64 = 100 // the card's numbers for them, and for how to read them
+const PICTURE_SHADER: u64 = 20
+
 // What we keep, at machine(GPU_SCREEN).
 const GPU_SEEN: u64 = 0 // a copy of the desktop, so it can change while we draw
 const GPU_DRAWN: u64 = 8 // another, with the text that the card has
@@ -49,6 +53,9 @@ const LETTER_POINT_SHADER: str = "VERT\nDCL IN[0]\nDCL OUT[0], POSITION\nDCL OUT
 
 /// The picture says how much of the colour to use, and so does the colour's fourth number.
 const LETTER_PIXEL_SHADER: str = "FRAG\nDCL IN[0], GENERIC[0], PERSPECTIVE\nDCL OUT[0], COLOR\nDCL SAMP[0]\nDCL SVIEW[0], 2D, FLOAT\nDCL CONST[0]\nDCL TEMP[0]\nTEX TEMP[0], IN[0], SAMP[0], 2D\nMOV OUT[0].xyz, CONST[0].xyzz\nMUL OUT[0].w, TEMP[0].xxxx, CONST[0].wwww\nEND\n"
+
+/// Shows a picture as it is, or if the constant's fourth number is 1, in shades of the colour in the others.
+const PICTURE_PIXEL_SHADER: str = "FRAG\nDCL IN[0], GENERIC[0], PERSPECTIVE\nDCL OUT[0], COLOR\nDCL SAMP[0]\nDCL SVIEW[0], 2D, FLOAT\nDCL CONST[0]\nDCL TEMP[0..1]\nIMM[0] FLT32 { 0.299, 0.587, 0.114, 1.0 }\nTEX TEMP[0], IN[0], SAMP[0], 2D\nDP3 TEMP[1].x, TEMP[0].xyzz, IMM[0].xyzz\nMUL TEMP[1].xyz, TEMP[1].xxxx, CONST[0].xyzz\nLRP OUT[0].xyz, CONST[0].wwww, TEMP[1].xyzz, TEMP[0].xyzz\nMOV OUT[0].w, IMM[0].wwww\nEND\n"
 
 /// Returns whether the card can draw the screen. If so, it does from now on.
 fn start_gpu_screen(card: u64) -> bool needs { Cpu, Place } {
@@ -101,6 +108,7 @@ fn set_up_letters() -> Vec<u64> {
     add_object(mut list, POINT_LAYOUT, 6, [0, 0, 0, FORMAT_FOUR_FLOATS])
     add_shader(mut list, 7, POINT_SHADER, LETTER_POINT_SHADER)
     add_shader(mut list, 8, PIXEL_SHADER, LETTER_PIXEL_SHADER)
+    add_shader(mut list, PICTURE_SHADER, PIXEL_SHADER, PICTURE_PIXEL_SHADER)
 
     // Which picture the shader reads, and how: exactly the nearest pixel, never past the edge.
     add_3d(mut list, CREATE_OBJECT, SAMPLER_VIEW, [9, LETTER_PICTURE, FORMAT_WITH_ALPHA, 0, 0, 1 << 3 | 2 << 6 | 3 << 9])
@@ -202,13 +210,13 @@ fn begin_frame(program: u64) -> Frame needs { Cpu, Place } {
     let seen = get64(record_at(record), GPU_SEEN)
     copy_desktop(seen)
     let frame = describe_desktop(seen, program)
-    frame.good = send_text(seen, get64(record_at(record), GPU_DRAWN)) && frame.pieces.len() <= MOST_PIECES
+    frame.good = send_text(seen, get64(record_at(record), GPU_DRAWN)) && send_pictures(seen) && frame.pieces.len() <= MOST_PIECES
     if !frame.good { return frame }
 
     let list: Vec<u64> = []
     let points: Vec<u64> = []
     let look = look_of(Cpu.load64(seen + MODE))
-    for piece in frame.pieces { add_letter(mut points, piece.x, piece.y, piece.width, piece.height, piece.shape) }
+    for piece in frame.pieces { if piece.shape >= PROGRAM_PICTURE { add_picture(mut points, piece) } else { add_letter(mut points, piece.x, piece.y, piece.width, piece.height, piece.shape) } }
     fill_points(mut list, FIRST_PIECE, points)
     use_letters(mut list)
     add_3d(mut list, CLEAR, 0, [4, red_of(look.desk), green_of(look.desk), blue_of(look.desk), bits(1.0), 0, 0, 0])
@@ -252,11 +260,61 @@ fn send_text(seen: u64, drawn: u64) -> bool needs { Cpu, Place } {
     list.len() == 0 || run_3d(SCREEN_CONTEXT, list)
 }
 
+/// Sends what changed in the pictures of programs that have a window.
+fn send_pictures(seen: u64) -> bool needs { Cpu, Place } {
+    let card = machine(CARD)
+    for place: u64 in 0..Cpu.load64(seen + WINDOW_COUNT) {
+        let number = window_at_place(seen, place)
+        let memory = Cpu.load64(terminal_in(seen, number) + T_PICTURE)
+        if memory == 0 { continue }
+        let picture = FIRST_PROGRAM_PICTURE + number
+        let w = picture_record(number)
+        if get64(w, W_ON_CARD) == 0 { // only this thread, or one that has the screen, looks at this
+            let list: Vec<u64> = []
+            // Its fourth number isn't used, so that always reads as 1.
+            add_3d(mut list, CREATE_OBJECT, SAMPLER_VIEW, [picture, picture, FORMAT_BLUE_GREEN_RED, 0, 0, 1 << 3 | 2 << 6 | 5 << 9])
+            let good = create_3d_resource(SCREEN_CONTEXT, picture, KIND_PICTURE, FORMAT_BLUE_GREEN_RED, FOR_READING, LARGEST_WIDTH, LARGEST_HEIGHT) &&
+                give_memory(card, picture, Memory { start: memory, size: PICTURE_ROOM }) && run_3d(SCREEN_CONTEXT, list)
+            if !good { return false }
+            set64(w, W_ON_CARD, 1)
+        }
+        let part = take_changed_part(number)
+        if part.right <= part.left { continue }
+        let start = part.top * PICTURE_LINE + part.left * 4
+        if !card_command(card, SEND_PICTURE, WAIT_UNTIL_DRAWN, SCREEN_CONTEXT, [part.left, part.top, 0, part.right - part.left, part.bottom - part.top, 1, start, 0, picture, 0, PICTURE_LINE, 0]) { return false }
+    }
+    true
+}
+
+/// Adds the two triangles for a program's picture. The shader divides places in a picture by the size of the one with the
+/// letters, so multiply by that first.
+fn add_picture(mut points: Vec<u64>, piece: Piece) {
+    let right = piece.width.to_f32() * LETTER_PICTURE_WIDTH.to_f32() / LARGEST_WIDTH.to_f32()
+    let low = piece.height.to_f32() * LETTER_PICTURE_HEIGHT.to_f32() / LARGEST_HEIGHT.to_f32()
+    let is_right: [u64; 6] = [0, 1, 1, 0, 1, 0]
+    let is_low: [u64; 6] = [0, 0, 1, 0, 1, 1]
+    for i: u64 in 0..POINTS_PER_LETTER {
+        points.push(bits((piece.x + is_right[i] * piece.width).to_f32()))
+        points.push(bits((piece.y + is_low[i] * piece.height).to_f32()))
+        points.push(bits(if is_right[i] == 1 { right } else { 0.0 }))
+        points.push(bits(if is_low[i] == 1 { low } else { 0.0 }))
+    }
+}
+
 /// Draws some of a frame's pieces. Neighbours of the same colour go together.
 fn draw_pieces(mut list: Vec<u64>, seen: u64, frame: Frame, from: u64, to: u64) needs { Cpu, Place } {
     let at = from
     while at < to {
         let first = frame.pieces[at].clone()
+        if first.shape >= PROGRAM_PICTURE {
+            add_3d(mut list, BIND_SHADER, 0, [PICTURE_SHADER, PIXEL_SHADER])
+            add_3d(mut list, SET_PICTURES, 0, [PIXEL_SHADER, 0, FIRST_PROGRAM_PICTURE + first.shape - PROGRAM_PICTURE])
+            draw_letters(mut list, FIRST_PIECE + at, 1, first.colour, if first.colour == 0 { 0 } else { 255 })
+            add_3d(mut list, BIND_SHADER, 0, [8, PIXEL_SHADER])
+            add_3d(mut list, SET_PICTURES, 0, [PIXEL_SHADER, 0, 9])
+            at += 1
+            continue
+        }
         if first.shape >= TERMINAL_TEXT {
             let number = first.shape - TERMINAL_TEXT
             let t = terminal_in(seen, number)

@@ -66,9 +66,9 @@ They follow [users-and-rights.md](users-and-rights.md): a program can only use w
 The number goes in `x8` and the rest from `x0` on. The answer comes back in two parts: `x0` says what went wrong,
 or 0, and `x1` has the result. So a result can never be mistaken for a problem.
 
-There are 29 so far: end, write, read, open, close, share, ask, list, make a folder, delete, get memory,
+There are 32 so far: end, write, read, open, close, share, ask, list, make a folder, delete, get memory,
 return memory, clear memory but keep the addresses, start a thread, end a thread, wait for a number to change, wake whoever waits, ask about the machine, start a program, wait for a program, stop a program,
-move a file or folder, set a file's size, look at a file without opening it, list many files at once, get random numbers, connect to another computer, wait for a connection, and look up an address:
+move a file or folder, set a file's size, look at a file without opening it, list many files at once, get random numbers, connect to another computer, wait for a connection or for any of them, look up an address, show a picture, hear what happened in the window, and describe the window:
 `kernel/programs/calls.blood` has their numbers. Numbers are never reused, and a call never changes what it means. If one turns out wrong, it
 gets a replacement with a new number.
 
@@ -342,16 +342,36 @@ insecure one.
 Not done: a time limit for a server that stays silent (Ctrl-C works), TLS 1.2, and using the CPU's own instructions for
 encryption. Without those it reached about 16 MB a second in Parallels.
 
+## Programs with a window
+
+A program can draw in the window of the terminal it runs in. `kernel/windows/pictures.blood` does the kernel's side.
+
+- **It sends a picture, or only the part that changed.** The kernel keeps a copy, so a program that's busy or stuck still has a window that
+  can be moved and covered. When the program ends, the terminal's text is back.
+- **It asks for what happened**: the window's size, the desktop's colours, the mouse, the wheel and keys. If it doesn't ask for a while, old mouse
+  moves are dropped, but never the last size or colours.
+- **It gets every key**, also Ctrl-C. The red button always ends it, whatever it's doing.
+- **It only hears about its own window**, and only draws there. The title bar is ours.
+
+`system.blood` has `show_in_window`, `next_window_events`, `set_window_title` and `set_window_pointer`.
+
 ## The browser
 
-`browse` uses the engine of [Blood Browser](https://github.com/context-dot-dev/blood-browser), which is written in Blood and can't reach the
-network or a file by itself. It sends a message for everything it wants, and `tools/browser/browse/browse.blood` answers: pages and style
-sheets, and nothing else. So a page can't read your files or make the browser visit other places behind your back.
+`browser` and `browse` use the engine of [Blood Browser](https://github.com/context-dot-dev/blood-browser), which is written in Blood. The engine reads
+pages, runs their scripts and draws them, but it can't reach the network or a file by itself. It sends a message for everything it wants.
 
-Its makers use Blood 0.0.21. `tools/browser/engine.patch` has the small changes for ours. Our own generator and linker make all of it, 360,000
-lines and a 42 MB program. That takes too much memory to do on Ironworks for now.
+- For `browse`, `tools/browser/browse/browse.blood` answers: pages and style sheets, and nothing else.
+- For `browser`, Blood Browser's own network code does, in a second thread: pictures, scripts, cookies and so on. It refuses addresses of files.
+  `tools/browser/window/browser.blood` is the rest: the bar at the top, the mouse, the keys and the window.
 
-The engine can also run scripts and draw pages. Drawing one in a window is the next step: it needs fonts, and a call to show a picture.
+Blood Browser comes with encryption of its own that nobody has checked. We use AWS-LC instead: `tools/browser/netio/tls.blood` takes its place. The network
+code was made for Linux, so `tools/on-ironworks/sockets.blood` turns what it asks for into our calls. Names are looked up by the kernel when it connects.
+
+Its makers use Blood 0.0.21. `tools/browser/engine.patch` has the changes for ours and for Ironworks. Our own generator and linker make all of it, 360,000
+lines and a 44 MB program. That takes too much memory to do on Ironworks for now.
+
+Everything of a page is in one program, with the rights of that program: what's in the folder you started it in. A mistake in the engine
+could give those to a page. Giving the browser no folder at all would be better, once programs can be started with fewer rights.
 
 ## Git
 

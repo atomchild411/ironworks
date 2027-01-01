@@ -211,5 +211,5 @@ FILE *stdin, *stdout, *stderr;
 NOT_HERE(__fgets_chk) NOT_HERE(__fprintf_chk) NOT_HERE(__isoc99_sscanf) NOT_HERE(__sysv_signal) NOT_HERE(clearerr) NOT_HERE(closedir)
 NOT_HERE(fclose) NOT_HERE(feof) NOT_HERE(ferror) NOT_HERE(fgets) NOT_HERE(fileno) NOT_HERE(fopen) NOT_HERE(fopen64) NOT_HERE(fputc)
 NOT_HERE(fputs) NOT_HERE(fread) NOT_HERE(freeaddrinfo) NOT_HERE(fseek) NOT_HERE(ftell) NOT_HERE(fwrite) NOT_HERE(gai_strerror)
-NOT_HERE(getaddrinfo) NOT_HERE(opendir) NOT_HERE(perror) NOT_HERE(readdir) NOT_HERE(recv) NOT_HERE(recvfrom) NOT_HERE(sendto)
+NOT_HERE(getaddrinfo) NOT_HERE(opendir) NOT_HERE(perror) NOT_HERE(readdir) NOT_HERE(recvfrom) NOT_HERE(sendto)
 NOT_HERE(shutdown) NOT_HERE(strpbrk) NOT_HERE(strtol) NOT_HERE(strtoul) NOT_HERE(tcgetattr) NOT_HERE(tcsetattr)

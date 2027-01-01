@@ -4,7 +4,7 @@
 /// each packet that fits into it, and the owner takes them out in order. Each inbox has a lock.
 namespace ironworks
 
-const INBOX_COUNT: u64 = 32
+const INBOX_COUNT: u64 = 72
 const INBOX_SLOTS: u64 = 64
 const SLOT_SIZE: u64 = 1536 // the packet's size, then the packet
 

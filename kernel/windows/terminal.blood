@@ -45,7 +45,13 @@ const T_NUMBER: u64 = T_FIRST_NUMBER + 8
 const T_SIZE_WATCH: u64 = T_FIRST_NUMBER + 16 // whether a program wants to know when the size changes
 const T_FROM_SERIAL: u64 = T_FIRST_NUMBER + 24 // 1 if its last key came over the serial port, 0 if it was typed in its window
 const T_STOP: u64 = T_FIRST_NUMBER + 32 // 1 after Ctrl-C, which stops a program
-const TERMINAL_SIZE: u64 = 44800
+// For a program that draws its window itself: see pictures.blood.
+const T_PICTURE: u64 = T_FIRST_NUMBER + 40 // where its picture is, or 0 if the window shows text
+const T_HAND: u64 = T_FIRST_NUMBER + 48 // 1 if the pointer should be a hand
+const T_TITLE_SIZE: u64 = T_FIRST_NUMBER + 56
+const T_TITLE: u64 = T_FIRST_NUMBER + 64
+const LONGEST_TITLE: u64 = 128
+const TERMINAL_SIZE: u64 = 45056
 
 // States.
 const T_FREE: u64 = 0
@@ -150,7 +156,7 @@ fn scroll(t: u64, count: u64) needs { Cpu } {
 
 /// Works out how many letters fit, after the room or the size of the text changed. Keeps the place where
 /// letters go in view.
-fn fit_text(t: u64) needs { Cpu } {
+fn fit_text(t: u64) needs { Cpu, Place } {
     let size = Cpu.load64(t + T_TEXT_SIZE)
     let columns = larger(smaller(Cpu.load64(t + T_WIDTH) / TEXT_WIDTHS[size], MOST_COLUMNS), 1)
     let rows = larger(smaller(Cpu.load64(t + T_HEIGHT) / TEXT_HEIGHTS[size], MOST_ROWS), 1)
@@ -163,6 +169,7 @@ fn fit_text(t: u64) needs { Cpu } {
     Cpu.store64(t + T_COLUMNS, columns)
     Cpu.store64(t + T_ROWS, rows)
     if Cpu.load64(t + T_SIZE_WATCH) == WATCHING { Cpu.store64(t + T_SIZE_WATCH, SIZE_CHANGED) }
+    note_picture_size(t)
 }
 
 fn terminal_columns() -> u64 needs { Cpu, Place } { Cpu.load64(terminal_at(this_terminal()) + T_COLUMNS) }
@@ -261,6 +268,23 @@ fn key_waits_for(thread: u64) -> bool needs { Cpu, Place } {
 /// Whether there's a key for the running thread, or its window has been closed.
 fn key_is_waiting() -> bool needs { Cpu, Place } { key_waits_for(Cpu.this_thread()) }
 
+const NO_KEY: u64 = 258
+
+/// A key that was typed in a terminal already, or NO_KEY.
+fn take_waiting_key(number: u64) -> u64 needs { Cpu, Place } {
+    let t = terminal_at(number)
+    let saved = Cpu.lock(Place.keys_lock().raw())
+    let taken = Cpu.load64(t + T_KEYS_TAKEN)
+    let found = Cpu.load64(t + T_KEYS_ADDED) != taken
+    let key = Cpu.load8(t + T_KEYS + taken % KEYS_SIZE)
+    if found {
+        Cpu.store64(t + T_KEYS_TAKEN, taken + 1)
+        if number == 0 { receive_more_keys() }
+    }
+    Cpu.unlock(Place.keys_lock().raw(), saved)
+    if found { key } else { NO_KEY }
+}
+
 /// Waits for the next key typed in this thread's terminal, while other threads run.
 fn read_key() -> u64 needs { Cpu, Place } {
     let number = this_terminal()
@@ -268,16 +292,8 @@ fn read_key() -> u64 needs { Cpu, Place } {
     while true {
         if is_closing() || is_program_ending(Cpu.this_thread()) { return KEY_CLOSED }
         if Cpu.load64(t + T_SIZE_WATCH) == SIZE_CHANGED { watch_size(true); return KEY_RESIZED }
-        let saved = Cpu.lock(Place.keys_lock().raw())
-        let taken = Cpu.load64(t + T_KEYS_TAKEN)
-        let found = Cpu.load64(t + T_KEYS_ADDED) != taken
-        let key = Cpu.load8(t + T_KEYS + taken % KEYS_SIZE)
-        if found {
-            Cpu.store64(t + T_KEYS_TAKEN, taken + 1)
-            if number == 0 { receive_more_keys() }
-        }
-        Cpu.unlock(Place.keys_lock().raw(), saved)
-        if found { return key }
+        let key = take_waiting_key(number)
+        if key != NO_KEY { return key }
         Cpu.request(REQUEST_WAIT_FOR_KEY, 0)
     }
     0

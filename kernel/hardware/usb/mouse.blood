@@ -10,6 +10,9 @@ const GENERAL: u64 = 1
 const BUTTONS: u64 = 9
 const X: u64 = 0x30 // these two are in GENERAL
 const Y: u64 = 0x31
+const WHEEL: u64 = 0x38
+const FOR_MEDIA: u64 = 12 // here, only for a wheel that also goes sideways:
+const SIDEWAYS: u64 = 0x238
 
 const LARGEST_REPORT: u64 = PAGE_SIZE * 8 // in bits: the room we have for one
 
@@ -88,15 +91,21 @@ fn field_value(field: Field, report: Memory) -> u64 needs { Cpu } {
 fn handle_mouse(fields: Vec<Field>, report: Memory) needs { Cpu, Place } {
     let x = pointer_x()
     let y = pointer_y()
-    let pressed = false
+    let buttons: u64 = 0
+    let wheel = no_wheel()
     for field in fields {
         if field.report != 0 && field.report != get8(report, 0) { continue }
         let value = field_value(field, report)
-        if field.page == BUTTONS && value != 0 { pressed = true }
+        if field.page == BUTTONS && value != 0 && field.usage >= 1 && field.usage <= 3 { buttons = buttons | 1 << (field.usage - 1) }
         if field.page == GENERAL && field.usage == X { x = new_position(field, value, x, machine(SCREEN_WIDTH)) }
         if field.page == GENERAL && field.usage == Y { y = new_position(field, value, y, machine(SCREEN_HEIGHT)) }
+        // For a wheel, the top half of the values are negative. That's down, or to the left.
+        let is_negative = value >> (field.size - 1) != 0
+        let size = if is_negative { (1 << field.size) - value } else { value }
+        if field.page == GENERAL && field.usage == WHEEL && field.relative { if is_negative { wheel.down += size } else { wheel.up += size } }
+        if field.page == FOR_MEDIA && field.usage == SIDEWAYS && field.relative { if is_negative { wheel.left += size } else { wheel.right += size } }
     }
-    move_pointer(x, y, pressed)
+    move_pointer(x, y, buttons, wheel)
 }
 
 fn new_position(field: Field, value: u64, old: u64, screen_size: u64) -> u64 {

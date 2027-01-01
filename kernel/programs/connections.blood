@@ -9,7 +9,7 @@
 /// moment, so the record is only used again after that. If the program was stopped, the connection is cut off at once.
 namespace ironworks
 
-const MOST_CONNECTIONS: u64 = 24 // on the whole machine. There are INBOX_COUNT inboxes, and some are for other things
+const MOST_CONNECTIONS: u64 = 60 // on the whole machine. There are INBOX_COUNT inboxes, and some are for other things
 const RING_SIZE: u64 = 0x20000
 const LONGEST_HOST: u64 = 253
 
@@ -33,6 +33,8 @@ const C_CHANGED: u64 = 152 // threads that wait for the connection wait for this
 const C_PORT: u64 = 160
 const C_RINGS: u64 = 168
 const C_HOST_SIZE: u64 = 176
+const C_HAS_NEWS: u64 = 184 // 1 if it changed since wait_for_any_connection last looked
+const C_ALSO: u64 = 192 // who waits for any connection waits for this address in the program, or 0
 const C_HOST: u64 = 256
 const C_SIZE: u64 = 512
 
@@ -113,7 +115,14 @@ fn let_go_of_connection(c: Memory) needs { Cpu, Place } {
     Cpu.unlock(c.start, saved)
 }
 
-fn say_connection_changed(c: Memory) needs { Cpu, Place } { let _ = wake_in_program(get64(c, C_PROGRAM), c.start + C_CHANGED, MOST_VISITS) }
+fn say_connection_changed(c: Memory) needs { Cpu, Place } {
+    let saved = Cpu.lock(c.start)
+    set64(c, C_HAS_NEWS, 1)
+    let also = get64(c, C_ALSO)
+    Cpu.unlock(c.start, saved)
+    let _ = wake_in_program(get64(c, C_PROGRAM), c.start + C_CHANGED, MOST_VISITS)
+    let _ = wake_in_program(get64(c, C_PROGRAM), also, MOST_VISITS)
+}
 
 // ---- What programs ask ----
 //
@@ -144,6 +153,44 @@ fn wait_for_connection(c: Memory, wanted: u64, nanoseconds: u64) -> Answer needs
     }
     note_wait(thread, 0)
     if state & (wanted | IS_OVER) != 0 { fine(state) } else { refuse(ANSWER_TIME_UP) }
+}
+
+/// Waits until any of the program's connections changes, or the number at an address in the program isn't what's expected.
+/// That's how another thread can end the wait: see wait_in_program. Only one thread at a time should do this.
+fn wait_for_any_connection(program: u64, address: u64, expected: u64, nanoseconds: u64) -> Answer needs { Cpu, Place } {
+    if address == 0 || address % 4 != 0 { return refuse(ANSWER_BAD_MEMORY) }
+    let word = take_memory(8)
+    if word.size == 0 { return refuse(ANSWER_FAILED) }
+    let thread = Cpu.this_thread()
+    let until = clock_after(nanoseconds)
+    let problem = ANSWER_TIME_UP
+    while true {
+        note_wait(thread, address) // say that we're waiting before looking
+        if !copy_from_program(program, address, part_of(word, 0, 4)) { problem = ANSWER_BAD_MEMORY; break }
+        if take_news(program, address) || get32(word, 0) != expected & 0xffffffff { problem = ANSWER_FINE; break }
+        if is_program_ending(thread) || Cpu.clock() >= until { break }
+        Cpu.request(REQUEST_WAIT_FOR_WAKE, until)
+    }
+    note_wait(thread, 0)
+    return_memory(word)
+    if problem == ANSWER_FINE { fine(0) } else { refuse(problem) }
+}
+
+/// Whether any of the program's connections changed since this was last asked. From now on, changes also wake `address`.
+fn take_news(program: u64, address: u64) -> bool needs { Cpu, Place } {
+    let found = false
+    if machine(CONNECTIONS) == 0 { return false }
+    for i: u64 in 0..MOST_CONNECTIONS {
+        let c = connection_at(i)
+        let saved = Cpu.lock(c.start)
+        if get64(c, C_STATE) != C_UNUSED && get64(c, C_PROGRAM) == program && get64(c, C_LET_GO) == 0 {
+            set64(c, C_ALSO, address)
+            if get64(c, C_HAS_NEWS) == 1 { found = true }
+            set64(c, C_HAS_NEWS, 0)
+        }
+        Cpu.unlock(c.start, saved)
+    }
+    found
 }
 
 /// Waits until something has arrived, and gives as much of it as fits. 0 bytes means that they've sent everything.

@@ -11,7 +11,7 @@ helps every time after that, and for everyone.
 | `trace sort 1000000` | One command, with everything that happens meanwhile |
 | `trace on`, and later `trace off` | Everything in between |
 
-The report has three parts:
+The report has up to four parts:
 
 1. **How many cores were busy at once.** If it's mostly one, more cores won't help, so look at what that one does.
 2. **Each probe**: how often, how long in total, how long usually and at most, and how many MB. Totals add up over
@@ -19,6 +19,10 @@ The report has three parts:
 3. **Where the cores were**, from looking 100 times a second on each. The second column only counts moments when a single core was busy.
    That's usually the one to make faster first. A program's functions have names if its file in `/bin` has them.
    The kernel's are addresses: look them up with `llvm-nm -n build/ironworks.elf`.
+
+4. **Where a program was stopped**, if it broke a rule while it was traced: the function it was in, the one that called that,
+   and so on. So if something crashes, type `trace` in front of it and do it again. It follows the notes that each function leaves on the stack, so if
+   the program damaged those, the list is short.
 
 ## How it works
 
@@ -40,7 +44,7 @@ To add one, take a number in `probes.blood`, name it in `probe_name` in `report.
 ## What it can't do yet
 
 - Nothing can be asked while it runs, such as "only writes that took longer than 10 ms". DTrace has a language for that.
-- It doesn't say who called a function, only which one it was.
+- For where the time went, it doesn't say who called a function, only which one it was.
 - Code that runs with interrupts off isn't seen until they're on again, so it counts for what comes right after it.
 
 ## What it found first
