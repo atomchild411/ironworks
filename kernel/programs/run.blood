@@ -55,24 +55,29 @@ pub fn blood_run_program(memory: u64) needs { Cpu, Place, VisitThread } {
             for b in word { words.push(b) }
             words.push(0)
         }
+        note_file(program, look_at_file(path_of(name)).path)
         run_until_it_ends(program, start, words)
         show_ending(name, program)
+        show_wanted(program)
     }
     end_program_memory()
 }
 
 /// Runs a program until all of its threads have ended. `words` is what was typed after its name, with a 0 after each word.
 ///
-/// This decides what a program is handed when it's started from a terminal: the terminal, the folder you're in with
-/// all that's below it, /bin, so that it can run other programs but not change them, and the network.
+/// This decides what a program is handed when it's started from a terminal: the terminal, the folder you're in, /bin, so
+/// that it can run other programs but not change them, and the network. They're always the same four. What they lead to
+/// is up to its grants: without any, the folder only has the files you named in it, and the network goes nowhere.
 fn run_until_it_ends(program: u64, start: u64, words: Vec<u8>) needs { Cpu, Place, VisitThread } {
+    let granted = Cpu.load64(program + P_GRANTS)
+    let grants = granted | GRANT_FIRST_HAND
     let terminal = hand_to(program, A_TERMINAL, [], no_memory(), false, MAY_READ | MAY_WRITE)
     let folder = hand_to(program, A_FOLDER, current_folder(), no_memory(), false, MAY_READ | MAY_WRITE)
     let bin: Vec<u8> = []
     push_text(mut bin, "/bin")
     let programs = hand_to(program, A_FOLDER, bin, no_memory(), false, MAY_READ)
     let network = hand_to(program, A_NETWORK, [], no_memory(), false, MAY_READ | MAY_WRITE)
-    if terminal == 0 || folder == 0 || programs == 0 || network == 0 || !prepare_program(program, start, words) { print(NO_ROOM_FOR_PROGRAM); return }
+    if terminal == 0 || folder == 0 || programs == 0 || network == 0 || !limit_thing(program, terminal, grants, []) || !limit_thing(program, folder, grants, files_named(words)) || !limit_thing(program, programs, granted | GRANT_FOLDER, []) || !limit_thing(program, network, grants, []) || !prepare_program(program, start, words) { print(NO_ROOM_FOR_PROGRAM); return }
     run_first_visit(program)
 }
 

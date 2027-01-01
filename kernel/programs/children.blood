@@ -20,7 +20,7 @@ const MOST_CHILDREN: u64 = 240 // on the whole machine, so that you can always s
 const MEMORY_FOR_CHILD: u64 = 0x80000 // what the kernel needs for one, about
 
 /// Starts the program in this file. Needs the first program's files turn.
-fn start_child(program: u64, file: Memory, address: u64, size: u64) -> Answer needs { Cpu, Place, VisitThread } {
+fn start_child(program: u64, file_thing: Memory, address: u64, size: u64) -> Answer needs { Cpu, Place, VisitThread } {
     if size > LONGEST_COPY { return refuse(ANSWER_TOO_BIG) }
     if size < GIFTS_HEADER { return refuse(ANSWER_BAD_MEMORY) }
     if handle_count(program) >= MOST_HANDLES { return refuse(ANSWER_TOO_MANY) }
@@ -36,7 +36,8 @@ fn start_child(program: u64, file: Memory, address: u64, size: u64) -> Answer ne
     Cpu.store64(child + P_STARTED_BY, program)
     Cpu.store64(child + P_OWNER, OWNER_PROGRAMS + (Cpu.load64(child + P_TABLES) >> TABLES_NUMBER))
 
-    let problem = fill_child(program, child, file, gifts)
+    note_file(child, path_of_thing(file_thing))
+    let problem = fill_child(program, child, data_of(file_thing), gifts)
     return_memory(gifts)
     if problem == ANSWER_FINE {
         let thread = start_thread(VisitThread.child(), child)
@@ -99,13 +100,15 @@ fn give_to_child(program: u64, child: u64, number: u64, allows: u64) -> u64 need
             copy_into(data, 0, data_of(thing))
         }
     }
-    if hand_to(child, kind, path, data, false, allows) == 0 { ANSWER_TOO_BIG } else { ANSWER_FINE }
+    let given = hand_to(child, kind, path, data, false, allows)
+    if given == 0 || !limit_thing(child, given, grants_for_child(child, thing), named_in(thing)) { ANSWER_TOO_BIG } else { ANSWER_FINE }
 }
 
 @export("blood_run_child")
 pub fn blood_run_child(child: u64) needs { Cpu, Place, VisitThread } {
     use_program(child)
     run_first_visit(child)
+    show_wanted(child)
     end_program_memory()
 }
 

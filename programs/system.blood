@@ -4,6 +4,9 @@
 /// its name are in memory, with their size. The first two are handles. There are two more: THE_PROGRAMS, for running
 /// what's in /bin, and THE_NETWORK. It can use nothing else, except what it opens through those.
 ///
+/// What they lead to depends on what the program is granted: see README.md. Without any grants, the folder only has the files that
+/// were named after the program, and the network says NOT_ALLOWED. So does drawing in the window.
+///
 /// Programs are ordinary Blood, with lists, maps and tasks. Each is an `@export` function: copy hello.blood.
 namespace programs
 

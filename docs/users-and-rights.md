@@ -1,7 +1,7 @@
 # Users and rights: a design for later
 
-This is mostly a design, not something Ironworks does yet. It has no users. Programs do run outside the kernel, and can
-only use what they were handed. But the command prompt hands every program nearly everything: see "What exists now".
+This is partly a design. Programs only get what they're granted: that works, and `README.md` says how to use it. There are no
+users yet, and only the start of a tree. "What exists now" has the details.
 
 The goal is one model from the start, for who you are, what you may do, which machines you can use and
 which files you can see. Unix got there in pieces: passwd, NIS, LDAP, PAM, Kerberos, sudo, setuid, ACLs.
@@ -164,11 +164,16 @@ Two rules, because tokens get stolen and people leave:
 
 - **Handles**, in `kernel/programs/handles.blood`. A program has no other way to reach a file, the network or another program.
 - **Handing on the same or less**, in `children.blood`. It's checked by the kernel.
-- **What the prompt hands a program** is fixed, in `run_until_it_ends` in `run.blood`: the terminal, the whole folder you're in to read
-  and change, `/bin` to read, and the network. This is the first thing to change.
-- **A window needs no handle.** Any program can turn its terminal into one. It should be something you're handed.
-- **`/bin` has a secret in it**: `/bin/library/token.txt`, which `git push` uses. Every program is handed `/bin`, so every program can
-  read it, and send it away. Until that's fixed, keep that token weak.
+- **Grants**, in `grants.blood`. A program starts with its terminal, `/bin` to read and the files you name. More comes from the list in that
+  file, and from `/rights.txt`. The limits stick to the handles, and the kernel checks them each time one is used. So
+  they also hold for what a program starts.
+- **The list is a tree**: a path on each line, rights that flow down, and filters. It only has programs in it so far, and the names
+  of the grants are coarse: `network` is all of it.
+- **Three places are out of bounds**, whatever a program is granted: it can't change `/rights.txt` or anything in `/bin`, or read the token
+  for `git push` unless it's granted that. In the tree these would be filters. For now they're in the code.
+- **Every word after a program's name counts as a file to read and change**, even for `wc`, which only reads.
+- **A grant goes by the file's place**, not by what's in it. Whoever can replace the file gets its grants. Programs can't in `/bin`, but can
+  elsewhere, if they're granted that folder.
 - **There's only the kernel's prompt**, in every window and on the serial port. A limit on what a person may do means nothing
   while that's what they get.
 
@@ -176,8 +181,7 @@ Two rules, because tokens get stolen and people leave:
 
 Each step is useful by itself.
 
-1. **Grants for programs, with one user.** A list on the disk of what each program is granted, which the prompt follows. Nothing for
-   a program that isn't in it, besides its terminal and the files you name. `git` is the only one that gets the token.
+1. **Grants for programs, with one user.** *Done.*
 2. **The `rights` command**, to see and change that list.
 3. **The browser with no folder but its own**, then a worker for each page.
 4. **A shell that is a program**, with `ls`, `edit` and the others as programs too.
@@ -189,11 +193,24 @@ Each step is useful by itself.
 Until step 6, anyone with the disk can change the list on it: FAT32 protects nothing. So until then, this protects you from your
 programs, not from other people.
 
+## How it's stored
+
+What matters is the tree, not the file it's in. But these questions have to be quick, however many objects there are:
+
+- What applies here? Go up from one object to the top, or to a filter.
+- What's below here? Everything under one place.
+- Where does Ann have rights? Every place that names her.
+
+A list sorted by path answers the first two, because everything below a place is next to it. The third needs a second list,
+sorted by who. So it's a small database: two sorted trees on the disk, B-trees probably, that change together or not at all, even if the
+power goes. What someone may do is worked out from that, and never stored as a fact of its own, or it could be out of date.
+
+`/rights.txt` is enough for now. It's read each time a program starts, and it's short.
+
 ## Not decided
 
-- Where the list of grants lives until there's a tree, and who may change it.
-- What happens when a program wants something it wasn't granted: only refuse, or ask you. Asking too often teaches people to
-  say yes.
+- What happens when a program wants something it wasn't granted. For now it's refused, and you're told how to grant it. It could ask
+  you instead, but asking too often teaches people to say yes.
 - What a program that someone else made says it needs, and how you see that before you start it.
 - Whether a grant counts for a program's name or for exactly that file. By name, whoever replaces the file gets its rights.
 - How `git` says it needs the folder above, when you're further down in a repository.

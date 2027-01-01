@@ -28,8 +28,9 @@ fn look_for_program(program: u64, path: Vec<u8>, address: u64) -> Answer needs {
 }
 
 /// Moves or renames something in a folder. A file that's open keeps its handles, under its new name.
-fn move_for_program(program: u64, folder: Vec<u8>, address: u64, from_size: u64, to_size: u64) -> Answer needs { Cpu, Place } {
+fn move_for_program(program: u64, place: Memory, address: u64, from_size: u64, to_size: u64) -> Answer needs { Cpu, Place } {
     if from_size == 0 || to_size == 0 || from_size > LONGEST_PATH || to_size > LONGEST_PATH { return refuse(ANSWER_BAD_NAME) }
+    let folder = path_of_thing(place)
     let names = take_memory(from_size + to_size)
     if names.size == 0 { return refuse(ANSWER_FAILED) }
     let good = copy_from_program(program, address, names)
@@ -39,6 +40,7 @@ fn move_for_program(program: u64, folder: Vec<u8>, address: u64, from_size: u64,
     if !good { return refuse(ANSWER_BAD_MEMORY) }
     if from.len() == 0 || to.len() == 0 { return refuse(ANSWER_BAD_NAME) }
 
+    if !may_use_path(program, place, from, true) || !may_use_path(program, place, to, true) { return refuse(ANSWER_NOT_ALLOWED) }
     let target = look_at_file(to)
     if target.problem.len() == 0 && target.is_folder { return refuse(ANSWER_EXISTS) }
     if find_open_file(program, to) != NO_HANDLE || target.problem.len() == 0 && find_open_file(program, target.path) != NO_HANDLE { return refuse(ANSWER_FAILED) } // close it first

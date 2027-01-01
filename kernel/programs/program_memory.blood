@@ -46,6 +46,10 @@ const P_STARTED_BY: u64 = 648 // the program that started it, or 0 if a terminal
 const P_THREAD: u64 = 656 // the kernel thread that runs it, if a program started it
 const P_IS_OVER: u64 = 664 // 1 once all it had is gone except this record: see children.blood
 const P_OWNER: u64 = 672 // who takes turns for it: see THREAD_OWNER
+const P_WANTED: u64 = 680 // 1 for each thing it wanted and isn't granted, 8 bytes each: see grants.blood
+const P_GRANTS: u64 = 728 // what it's granted
+const P_FILE_SIZE: u64 = 736 // the path of its file
+const P_FILE: u64 = 1024 // up to LONGEST_PATH bytes
 const MOST_BLOCKS: u64 = 64
 
 const MOST_PROGRAM_AREAS: u64 = 8192

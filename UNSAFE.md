@@ -73,6 +73,7 @@ as before.
 | `kernel/programs/program_threads.blood` | Threads' and programs' records, which every core uses |
 | `kernel/programs/children.blood` | Records of programs that programs start, which both of their threads use |
 | `kernel/programs/connections.blood` | The program's and the network's records. Its own are checked |
+| `kernel/programs/grants.blood` | The program's record, to note what it wanted |
 | `kernel/programs/handles.blood` | The program's record. The handles themselves are checked |
 | `kernel/programs/calls.blood` | The program's record |
 | `kernel/programs/run.blood` | The programs that come with Ironworks, for `install`. Program files are checked |

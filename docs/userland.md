@@ -123,7 +123,8 @@ Each one works on its own and can be tried before the next.
 1. **One program outside the kernel. Done.** It has its own memory, prints a line and ends. If it crashes or
    reaches for the kernel's memory, only it stops.
 2. **Handles and files. Done.** Programs live in `/bin` on the disk, and typing a name in a terminal runs one. It gets
-   a handle for its terminal, one for the folder you're in and one for `/bin`, and opens files through those.
+   a handle for its terminal, one for the folder you're in and one for `/bin`, and opens files through those. What they
+   lead to depends on what it's [granted](users-and-rights.md).
 3. **Blood programs. Done.** Blood's runtime works outside the kernel, with threads, so programs are ordinary Blood.
 4. **Move commands out**, one at a time, starting with `cat` and `ls`. The kernel's versions stay until then.
 5. **The first personality.** A small Linux program runs without being changed.
@@ -370,8 +371,9 @@ code was made for Linux, so `tools/on-ironworks/sockets.blood` turns what it ask
 Its makers use Blood 0.0.21. `tools/browser/engine.patch` has the changes for ours and for Ironworks. Our own generator and linker make all of it, 360,000
 lines and a 44 MB program. That takes too much memory to do on Ironworks for now.
 
-Everything of a page is in one program, with the rights of that program: what's in the folder you started it in. A mistake in the engine
-could give those to a page. Giving the browser only a folder of its own would be better: see [users-and-rights.md](users-and-rights.md).
+Everything of a page is in one program, with the rights of that program: the network and its window. A mistake in the engine
+could give those to a page. It can't reach your files. A folder of its own, and a program for each page, come later: see
+[users-and-rights.md](users-and-rights.md).
 
 **For later:** make `browse` and `browser` one program, called `browser`, that can also show a page as text. Both have nearly the whole engine
 in them, 42 and 44 MB, so that saves 42 MB on the disk.
@@ -386,8 +388,8 @@ What comes from another computer isn't trusted. Every object in a download is un
 it is used. Names that could reach outside the folder or into `.git` are refused, also the ways around that which FAT allows.
 
 `push` asks for an access token each time, doesn't show it, doesn't save it, and only sends it over a secure connection.
-If `/bin/library/token.txt` has a token for that place, it uses that and doesn't ask. Nothing protects that file from other programs yet:
-see `users-and-rights.md`.
+If `/bin/library/token.txt` has a token for that place, it uses that and doesn't ask. Only programs that are granted `token` can read
+that file, and that's just `git`.
 
 `merge` and `pull` work everything out before they touch a file. So a merge that can't be done changes nothing. They write down
 what they're about to change first, so if the power goes halfway, `git merge --abort` puts it all back. Nothing that isn't in a
@@ -421,8 +423,5 @@ kept as they were when you commit.
 - Whether personalities stay in the kernel. Inside is simpler and faster, and is what FreeBSD does for Linux.
   Outside, a mistake in one couldn't hurt the kernel. I'd start inside, in a folder of its own, using only
   the functions our own calls use, so that it can move later.
-- What a program gets when you start it from a terminal. For now it's the whole folder you're in, to read and change.
-  We want it to start with nothing but its terminal, the files you name and what it's granted: see
-  [users-and-rights.md](users-and-rights.md).
 - Whether the window system and drivers move out of the kernel too, and when.
 - What our programs are called. "ELF file with an Ironworks mark" isn't a name.

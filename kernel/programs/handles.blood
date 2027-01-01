@@ -38,7 +38,10 @@ const THING_DATA: u64 = 40 // what's in the file, how much that is, and how much
 const THING_DATA_SIZE: u64 = 48
 const THING_ROOM: u64 = 56
 const THING_STAMP: u64 = 64 // when it changed, as FAT32 has it. It's saved with the file, so a program sees one time and not several
-const THING_SIZE: u64 = 72
+const THING_GRANTS: u64 = 72 // what it may be used for, and which files it leads to if not all: see grants.blood
+const THING_NAMED: u64 = 80
+const THING_NAMED_SIZE: u64 = 88
+const THING_SIZE: u64 = 96
 const HANDS_SIZE: u64 = MOST_HANDLES * (HANDLE_SIZE + THING_SIZE)
 
 fn hands_of(program: u64) -> Memory needs { Cpu } { Memory { start: Cpu.load64(program + P_HANDS), size: HANDS_SIZE } }
@@ -130,6 +133,7 @@ fn forget_thing(thing: Memory) needs { Cpu, Place } {
     let kind = get64(thing, THING_KIND)
     if kind == A_PROGRAM { end_child(get64(thing, THING_DATA)) } else if kind == A_CONNECTION { let_go_of_connection(connection_of(thing)) } else { release(get64(thing, THING_DATA)) }
     release(get64(thing, THING_PATH))
+    release(get64(thing, THING_NAMED))
     clear(thing)
 }
 

@@ -74,6 +74,7 @@ the commands, `demo` for a tour, and `off` or Ctrl-C to quit. Backspace works, C
 | `run.blood` | Loads a program from the disk, and says why it stopped. Also `run` and `install` |
 | `calls.blood` | Our system calls |
 | `folder_calls.blood` | The ones about files that don't open them |
+| `grants.blood` | What each program is granted, by the list in it and by `/rights.txt` |
 | `handles.blood` | What each program may use |
 | `events.blood` | Where a program comes back into the kernel, and how it gets stopped |
 | `program_memory.blood` | Gives each program memory of its own, and more when it asks |
@@ -318,8 +319,8 @@ reach only the repository you need, with Contents set to "Read and write". Ironw
 run `git push` in the Mac terminal you started it from, and paste the token there. It isn't shown and isn't saved.
 
 To paste it only once, put it in a file on the Mac, type `off` in Ironworks, and run `./parallels.sh token FILE`. That keeps it in
-`/bin/library/token.txt` on Ironworks's disk, and `git push` uses it for github.com only. Every program in Ironworks can read that file, so use
-a token that can't do much. `rm /bin/library/token.txt` removes it.
+`/bin/library/token.txt` on Ironworks's disk, and `git push` uses it for github.com only. No other program gets to read it, but the
+commands that are part of the kernel do, and so does anyone with the disk. So use a token that can't do much. `rm /bin/library/token.txt` removes it.
 
 `get`, `git`, `browser` and `browse` aren't made by `./run.sh`. `tools/secure/build.sh` makes the first two, and `tools/browser/build.sh` the others. Put them in `/bin`, with `library/certificates.pem`.
 
@@ -392,11 +393,35 @@ such as `./hello` or `/notes/hello`.
 | `hello` | The smallest there is |
 | `trespass` | Tries to read the kernel's memory, and gets stopped |
 
-A program has memory of its own, and can only ask the kernel for things. When it starts it's handed three: its terminal,
-the folder you're in with everything below that, and `/bin`, which it can't change. It can't get at anything else, so in
-`work`, `wc ../notes.txt` doesn't work. Go to the main folder and it can use everything on the disk.
+A program has memory of its own, and can only ask the kernel for things. When it starts it gets its
+terminal, `/bin` to read, and the files you name after it. `wc notes.txt` can use `notes.txt` and nothing else. Name a folder, and it
+gets what's in there. Files have to be in the folder you're in or below it, so `wc ../notes.txt` doesn't work.
 
-A program can start others, and gives each one some of what it was handed itself: the same or less, never more. It can
+Anything more has to be granted. Ironworks grants its own programs what they need:
+
+| Grant | What it's for | Who has it |
+|---|---|---|
+| `folder` | Everything in the folder you're in, to read and change | `blood`, `builder`, `git`, `time` |
+| `folder:read` | The same, only to read | `tree` |
+| `network` | Other computers | `browse`, `browser`, `get`, `git`, `time` |
+| `window` | Drawing in its window | `browser`, `time` |
+| `token` | Your access token for `git push` | `git` |
+
+If a program wants something it isn't granted, it's refused, and Ironworks tells you which line to put in `/rights.txt` to grant it. For
+example, with `vi /rights.txt`:
+
+    # my own programs
+    /projects        network
+    /projects/new    filter window
+
+That's a tree. Everything in `/projects` gets the network, but `filter` keeps that away from what's in `/projects/new`, which only gets
+windows. Lines for one of Ironworks's own programs replace what's in the table, so `/bin/get` with nothing after it takes the network
+away from `get`.
+
+No program can change `/rights.txt` or anything in `/bin`, whatever it's granted. Commands like `cp` and `vi` are part of the kernel, so they can.
+
+A program can start others, and gives each one some of what it was handed itself: the same or less, never more. The new one
+also has to be granted it, so `time` can't be used to get round this. It can
 wait for them and stop them. When it ends, whatever it started is stopped too, and so it is with Ctrl-C. See
 `programs/time.blood`.
 
