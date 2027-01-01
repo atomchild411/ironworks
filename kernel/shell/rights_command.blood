@@ -1,0 +1,183 @@
+/// The `rights` command: shows what programs are granted and why, and changes it. What it changes is in /rights.txt. The
+/// rules are in kernel/programs/grants.blood.
+///
+/// Only the kernel's own prompt has this command, so programs can't use it. A program that's running keeps what it
+/// has: a change counts from the next time it starts.
+namespace ironworks
+
+const RIGHTS_USE: str = "Type rights, or rights browser, or rights give browser network, or rights take browser network.\n"
+const RIGHTS_ABOUT: [str; 5] = ["the folder you're in, to read and change", "the folder you're in, to read", "other computers", "drawing in its window", "your access token for git push"]
+
+fn rights_command(line: Vec<u64>) needs { Cpu, Place } {
+    let words: Vec<Vec<u8>> = []
+    let at: u64 = 0
+    while true {
+        let word = next_word(line, mut at)
+        if word.len() == 0 { break }
+        words.push(word)
+    }
+    if words.len() == 0 { list_rights(); return }
+    let gives = is_same_name(words[0], bytes_of("give"))
+    let takes = is_same_name(words[0], bytes_of("take"))
+    if !gives && !takes {
+        if words.len() > 1 { print(RIGHTS_USE) } else { let _ = show_rights(place_meant(words[0])) }
+        return
+    }
+    if words.len() < 3 { print(RIGHTS_USE); return }
+    let grants: u64 = 0
+    for i: u64 in 2..words.len() {
+        let grant = grant_called(words[i])
+        if grant == 0 { show_name("There's nothing to grant called ", words[i].clone(), GRANTS_THERE_ARE); return }
+        grants = grants | grant
+    }
+    change_rights(place_meant(words[1]), grants, gives)
+}
+
+/// As when you run a program: a name alone is in /bin, and with a / it's from the folder you're in.
+fn place_meant(word: Vec<u8>) -> Vec<u8> needs { Cpu, Place } {
+    let has_slash = false
+    for b in word { if b == 47 { has_slash = true } }
+    let path = if has_slash { place_called(full_path(word)) } else { path_of(word) }
+    let looked = look_at_file(path)
+    if looked.problem.len() == 0 { looked.path } else { path } // the name as it is on the disk
+}
+
+fn list_rights() needs { Cpu, Place } {
+    let rights = read_rights()
+    if rights.problem.len() > 0 { print("/rights.txt can't be read, so no program is granted anything. "); print(rights.problem); return }
+    let left: Vec<u64> = []
+    for i: u64 in 0..rights.lines.len() { left.push(i) }
+    while left.len() > 0 { // in order, so that what's below a folder comes after it
+        let first: u64 = 0
+        for i: u64 in 1..left.len() { if comes_before(rights.lines[left[i]].path, rights.lines[left[first]].path) { first = i } }
+        let line = rights.lines[left[first]].clone()
+        left[first] = left[left.len() - 1]
+        let _ = left.pop() ?? 0
+        let saved = begin_print()
+        put_text("  ")
+        put_whole_path(line.path)
+        for _i: u64 in line.path.len()..larger(line.path.len(), 24) { put_text(" ") }
+        if line.grants == 0 { put_text(" nothing") }
+        put_grants(line.grants)
+        if !line.is_ours { put_text("   (in /rights.txt)") }
+        put_text("\n")
+        end_print(saved)
+    }
+    print("Every program also gets its terminal, /bin to read, and the files you name after it.\n")
+}
+
+fn comes_before(a: Vec<u8>, b: Vec<u8>) -> bool {
+    for i: u64 in 0..smaller(a.len(), b.len()) {
+        let x = lower_case(a[i].to_u64())
+        let y = lower_case(b[i].to_u64())
+        // A / comes before everything else, so that a folder's contents stay together.
+        if x != y { return (if x == 47 { 0 } else { x }) < (if y == 47 { 0 } else { y }) }
+    }
+    a.len() < b.len()
+}
+
+/// What a program is granted, and which place in the tree each grant comes from. Returns the grants.
+fn show_rights(path: Vec<u8>) -> u64 needs { Cpu, Place } {
+    let rights = read_rights()
+    if rights.problem.len() > 0 { print("/rights.txt can't be read, so nothing is granted. "); print(rights.problem); return 0 }
+    let looked = look_at_file(path)
+    let is_there = path.len() == 0 || looked.problem.len() == 0
+    let grants = grants_in(rights.lines, path)
+    let about = lines_about(rights.lines, path)
+    let saved = begin_print()
+    let is_folder = path.len() == 0 || looked.is_folder && is_there
+    if is_folder { put_text("Programs in ") }
+    put_whole_path(path)
+    put_text(if !is_there { " isn't there now. If it were, it could use:\n" } else if grants == 0 && is_folder { " can't use anything but their terminal, /bin to read, and the files you name.\n" } else if grants == 0 { " can't use anything but its terminal, /bin to read, and the files you name.\n" } else { " can use:\n" })
+    for i: u64 in 0..RIGHTS_ABOUT.len() {
+        if grants >> i & 1 == 0 || i == 1 && grants & GRANT_FOLDER != 0 { continue }
+        put_text("  ")
+        put_text(GRANT_WORDS[i])
+        for _i: u64 in GRANT_WORDS[i].len()..12 { put_text(" ") }
+        put_text(RIGHTS_ABOUT[i])
+        put_text(", from ")
+        let count: u64 = 0
+        for j in about {
+            if rights.lines[j].grants >> i & 1 == 0 { continue }
+            if count > 0 { put_text(" and ") }
+            put_whole_path(rights.lines[j].path)
+            put_text(if rights.lines[j].is_ours { ", which comes with Ironworks" } else { " in /rights.txt" })
+            count += 1
+        }
+        put_text("\n")
+    }
+    if !is_there && grants == 0 { put_text("  nothing but its terminal, /bin to read, and the files you name\n") }
+    for j in about { if rights.lines[j].grants & GRANT_FILTER != 0 { put_text("A filter at "); put_whole_path(rights.lines[j].path); put_text(" stops what's granted above it.\n"); break } }
+    end_print(saved)
+    grants
+}
+
+/// Writes the file again with one line for this place. Everything else in it stays, remarks too.
+fn change_rights(path: Vec<u8>, grants: u64, gives: bool) needs { Cpu, Place } {
+    let file = read_rights_file()
+    if file.problem.len() > 0 { print("/rights.txt can't be read, so it can't be changed either. "); print(file.problem); return }
+    let texts = lines_of(file.data)
+    let ours: u64 = 0
+    for text in GRANTED { let line = grants_on_line(bytes_of(text), path); if line != NO_LINE { ours = line } }
+    let now = ours
+    let has_line = false
+    for text in texts {
+        let line = grants_on_line(text, path)
+        if line == NO_LINE { continue }
+        if !has_line { now = 0 } // it replaces ours
+        now = now | line
+        has_line = true
+    }
+    if path.len() > 0 && look_at_file(path).problem.len() > 0 && !(has_line && !gives) { show_name("There's nothing at ", path, ", so nothing changed.\n"); return }
+
+    // Changing a folder includes reading it.
+    let change = if !gives && grants & GRANT_READ_FOLDER != 0 { grants | GRANT_FOLDER } else if !gives && grants & GRANT_FOLDER != 0 { grants | GRANT_READ_FOLDER } else { grants }
+    let new = if gives { now | change } else { now & ~change }
+    if new & GRANT_FOLDER != 0 { new = new & ~GRANT_READ_FOLDER }
+    if new != now {
+        let data: Vec<u8> = []
+        let is_written = new == ours // then ours will do, and the file needs no line
+        for text in texts {
+            let is_about = grants_on_line(text, path) != NO_LINE
+            if !is_about { for b in text { data.push(b) }; data.push(10) }
+            else if !is_written { push_rights_line(mut data, path, new); is_written = true }
+        }
+        if !is_written { push_rights_line(mut data, path, new) }
+        if data.len() > LONGEST_RIGHTS { print("/rights.txt would get too big.\n"); return }
+        let problem = save_file(bytes_of(RIGHTS_FILE), data)
+        if problem.len() > 0 { print(problem); return }
+        write_held_files() // so that it's on the disk before we say so
+    }
+    let still = show_rights(path) & grants
+    if !gives && still != 0 {
+        let saved = begin_print()
+        put_text("It still has")
+        put_grants(still)
+        put_text(", from a folder above it. Take it there, or stop all that comes from above:\n    rights give ")
+        put_whole_path(path)
+        put_text(" filter\n")
+        end_print(saved)
+    }
+}
+
+const NO_LINE: u64 = 0xffffffff
+
+/// What a line in the file grants to exactly this place, or NO_LINE if it isn't about that.
+fn grants_on_line(text: Vec<u8>, path: Vec<u8>) -> u64 {
+    let words = words_of(text)
+    if words.len() == 0 || words[0][0] != 47 || !is_same_name(place_called(words[0]), path) { return NO_LINE }
+    let grants: u64 = 0
+    for i: u64 in 1..words.len() { grants = grants | grant_called(words[i]) }
+    grants
+}
+
+fn push_rights_line(mut data: Vec<u8>, path: Vec<u8>, grants: u64) {
+    if path.len() == 0 { data.push(47) }
+    for b in path { data.push(b) }
+    for i: u64 in 0..GRANT_WORDS.len() { if grants >> i & 1 == 1 { data.push(32); push_text(mut data, GRANT_WORDS[i]) } }
+    data.push(10)
+}
+
+// For when we're printing already.
+fn put_whole_path(path: Vec<u8>) needs { Cpu, Place } { if path.len() == 0 { put_text("/") }; for b in path { put_byte(b.to_u64()) } }
+fn put_grants(grants: u64) needs { Cpu, Place } { for i: u64 in 0..GRANT_WORDS.len() { if grants >> i & 1 == 1 { put_text(" "); put_text(GRANT_WORDS[i]) } } }

@@ -23,6 +23,7 @@ the commands, `demo` for a tour, and `off` or Ctrl-C to quit. Backspace works, C
 | `demo.blood` | The `demo` command |
 | `disk_commands.blood` | The commands for disks |
 | `file_commands.blood` | The commands for files |
+| `rights_command.blood` | The `rights` command: what programs are granted, and why |
 | `fetch.blood` | The `fetch` command: gets web pages, and shows or saves them |
 | `network_commands.blood` | The commands for the network |
 | `cube.blood` | The `cube` command, which draws in 3D |
@@ -407,8 +408,18 @@ Anything more has to be granted. Ironworks grants its own programs what they nee
 | `window` | Drawing in its window | `browser`, `time` |
 | `token` | Your access token for `git push` | `git` |
 
-If a program wants something it isn't granted, it's refused, and Ironworks tells you which line to put in `/rights.txt` to grant it. For
-example, with `vi /rights.txt`:
+If a program wants something it isn't granted, it's refused, and Ironworks tells you what to type to grant it. The `rights` command shows
+all this, and changes it:
+
+| Command | What it does |
+|---|---|
+| `rights` | Lists everything that's granted |
+| `rights browser` | Shows what `browser` can use, and where each grant comes from |
+| `rights give ./game window` | Lets your program `game` draw in its window |
+| `rights take get network` | Takes the network away from `get` |
+
+Like when you run a program, a name alone is in `/bin`, and `./game` is in the folder you're in. A program that's running keeps what it
+has until it ends. What you change is in `/rights.txt`, which you can also edit:
 
     # my own programs
     /projects        network

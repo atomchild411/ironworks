@@ -38,40 +38,101 @@ const GRANTED: [str; 8] = [
     "/bin/tree folder:read",
 ]
 
-/// One line of the list.
-struct RightsLine { path: Vec<u8>, grants: u64 }
+/// One line of the list. `is_ours` if it's from GRANTED and not from the file.
+struct RightsLine { path: Vec<u8>, grants: u64, is_ours: bool }
+
+/// All the lines that count: the ones in the file, and ours for what the file has no lines for.
+struct Rights { problem: str, lines: Vec<RightsLine> }
+
+fn read_rights() -> Rights needs { Cpu, Place } {
+    let lines: Vec<RightsLine> = []
+    let file = read_rights_file()
+    if file.problem.len() > 0 { return Rights { problem: file.problem, lines: [] } }
+    for text in lines_of(file.data) { add_rights_line(mut lines, text, false) }
+    let count = lines.len()
+    for text in GRANTED {
+        let ours: Vec<RightsLine> = []
+        add_rights_line(mut ours, bytes_of(text), true)
+        let is_replaced = false
+        for i: u64 in 0..count { if is_same_name(lines[i].path, ours[0].path) { is_replaced = true } }
+        if !is_replaced { lines.push(ours[0].clone()) }
+    }
+    Rights { problem: "", lines: lines }
+}
+
+/// It's fine if there's no such file.
+fn read_rights_file() -> Contents needs { Cpu, Place } {
+    let looked = look_at_file(bytes_of(RIGHTS_FILE))
+    if looked.problem == FILE_NOT_FOUND { return Contents { problem: "", data: [] } }
+    if looked.problem.len() > 0 { return Contents { problem: looked.problem, data: [] } }
+    if looked.is_folder || looked.size > LONGEST_RIGHTS { return Contents { problem: "It's too big, or a folder.\n", data: [] } }
+    read_file(bytes_of(RIGHTS_FILE))
+}
+
+fn lines_of(data: Vec<u8>) -> Vec<Vec<u8>> {
+    let lines: Vec<Vec<u8>> = []
+    let line: Vec<u8> = []
+    for b in data { if b == 10 { lines.push(line); line = [] } else if b != 13 { line.push(b) } }
+    if line.len() > 0 { lines.push(line) }
+    lines
+}
 
 /// What the program in this file is granted.
 fn grants_for(path: Vec<u8>) -> u64 needs { Cpu, Place } {
-    let lines: Vec<RightsLine> = []
-    let looked = look_at_file(bytes_of(RIGHTS_FILE))
-    if looked.problem != FILE_NOT_FOUND {
-        // If it can't be read, we don't know what you took away. So nothing is granted.
-        let file = Contents { problem: looked.problem.clone(), data: [] }
-        if looked.problem.len() == 0 && !looked.is_folder && looked.size <= LONGEST_RIGHTS { file = read_file(bytes_of(RIGHTS_FILE)) }
-        else if looked.problem.len() == 0 { file.problem = "It's too big, or a folder.\n" }
-        if file.problem.len() > 0 {
-            print("/rights.txt can't be read, so this program isn't granted anything. ")
-            print(file.problem)
-            return 0
-        }
-        let line: Vec<u8> = []
-        for b in file.data { if b == 10 { add_rights_line(mut lines, line); line = [] } else if b != 13 { line.push(b) } }
-        add_rights_line(mut lines, line)
+    let rights = read_rights()
+    if rights.problem.len() > 0 {
+        // We don't know what you took away. So nothing is granted.
+        print("/rights.txt can't be read, so this program isn't granted anything. ")
+        print(rights.problem)
+        return 0
     }
-    let has_own = false
-    for line in lines { if is_same_name(line.path, path) { has_own = true } }
-    if !has_own { for text in GRANTED { add_rights_line(mut lines, bytes_of(text)) } }
+    grants_in(rights.lines, path)
+}
 
-    let filter: u64 = 0 // how long the path of the deepest one is
-    for line in lines { if is_at_or_below(path, line.path) && line.grants & GRANT_FILTER != 0 { filter = larger(filter, line.path.len()) } }
+fn grants_in(lines: Vec<RightsLine>, path: Vec<u8>) -> u64 {
     let grants: u64 = 0
-    for line in lines { if is_at_or_below(path, line.path) && line.path.len() >= filter { grants = grants | line.grants } }
+    for i in lines_about(lines, path) { grants = grants | lines[i].grants }
     if grants & GRANT_FOLDER != 0 { grants = grants | GRANT_READ_FOLDER }
     grants & ~GRANT_FILTER
 }
 
-fn add_rights_line(mut lines: Vec<RightsLine>, text: Vec<u8>) needs { Cpu, Place } {
+/// Which lines count for this path: its own and those above it, up to the nearest filter.
+fn lines_about(lines: Vec<RightsLine>, path: Vec<u8>) -> Vec<u64> {
+    let filter: u64 = 0 // how long the path of that one is
+    for line in lines { if is_at_or_below(path, line.path) && line.grants & GRANT_FILTER != 0 { filter = larger(filter, line.path.len()) } }
+    let about: Vec<u64> = []
+    for i: u64 in 0..lines.len() { if is_at_or_below(path, lines[i].path) && lines[i].path.len() >= filter { about.push(i) } }
+    about
+}
+
+fn add_rights_line(mut lines: Vec<RightsLine>, text: Vec<u8>, is_ours: bool) needs { Cpu, Place } {
+    let words = words_of(text)
+    if words.len() == 0 || words[0][0] == 35 { return } // nothing, or a # and a remark
+    if words[0][0] != 47 { show_name("In /rights.txt, a line has to start with a path, such as /bin/time: ", words[0].clone(), "\n"); return }
+    let grants: u64 = 0
+    for i: u64 in 1..words.len() {
+        let grant = grant_called(words[i])
+        if grant == 0 { show_name("In /rights.txt, there's a word I don't know: ", words[i].clone(), GRANTS_THERE_ARE) }
+        grants = grants | grant
+    }
+    lines.push(RightsLine { path: place_called(words[0]), grants: grants, is_ours: is_ours })
+}
+
+const GRANTS_THERE_ARE: str = ". These are fine: folder, folder:read, network, window, token, filter.\n"
+
+fn grant_called(word: Vec<u8>) -> u64 {
+    for i: u64 in 0..GRANT_WORDS.len() { if is_same_name(word, bytes_of(GRANT_WORDS[i])) { return 1 << i } }
+    0
+}
+
+/// Without a / at the end. So for / it's empty, and everything is below it.
+fn place_called(word: Vec<u8>) -> Vec<u8> {
+    let path = word.clone()
+    while path.len() > 0 && path[path.len() - 1] == 47 { let _ = path.pop() ?? 0 }
+    path
+}
+
+fn words_of(text: Vec<u8>) -> Vec<Vec<u8>> {
     let words: Vec<Vec<u8>> = []
     let word: Vec<u8> = []
     for b in text {
@@ -79,17 +140,7 @@ fn add_rights_line(mut lines: Vec<RightsLine>, text: Vec<u8>) needs { Cpu, Place
         if word.len() > 0 { words.push(word); word = [] }
     }
     if word.len() > 0 { words.push(word) }
-    if words.len() == 0 || words[0][0] == 35 { return } // nothing, or a # and a remark
-    let path = words[0].clone()
-    if path[0] != 47 { show_name("In /rights.txt, a line has to start with a path, such as /bin/time: ", path, "\n"); return }
-    while path.len() > 0 && path[path.len() - 1] == 47 { let _ = path.pop() ?? 0 } // so / is everything
-    let grants: u64 = 0
-    for i: u64 in 1..words.len() {
-        let known = false
-        for j: u64 in 0..GRANT_WORDS.len() { if is_same_name(words[i], bytes_of(GRANT_WORDS[j])) { grants = grants | 1 << j; known = true } }
-        if !known { show_name("In /rights.txt, there's a word I don't know: ", words[i], ". These are fine: folder, folder:read, network, window, token, filter.\n") }
-    }
-    lines.push(RightsLine { path: path, grants: grants })
+    words
 }
 
 /// Whether a path is this place, or something in it.
@@ -202,9 +253,9 @@ fn show_wanted(program: u64) needs { Cpu, Place } {
     if wanted & grants != 0 { put_text("It couldn't use everything it's granted, because what started it isn't granted that.\n") }
     if missing & GRANT_TOKEN != 0 { missing = missing & ~GRANT_TOKEN; put_text("It tried to read your access token for git push, and didn't get it. Be careful with this program.\n") }
     if missing != 0 {
-        put_text("It isn't granted everything it wanted. If you trust it with that, put this line in /rights.txt:\n    ")
+        put_text("It isn't granted everything it wanted. If you trust it with that, type:\n    rights give ")
         for b in path { put_byte(b.to_u64()) }
-        for i: u64 in 0..5 { if (grants | missing) >> i & 1 == 1 && !(i == 1 && (grants | missing) & GRANT_FOLDER != 0) { put_text(" "); put_text(GRANT_WORDS[i]) } }
+        for i: u64 in 0..5 { if missing >> i & 1 == 1 && !(i == 1 && missing & GRANT_FOLDER != 0) { put_text(" "); put_text(GRANT_WORDS[i]) } }
         put_text("\n")
     }
     end_print(saved)

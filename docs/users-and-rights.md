@@ -117,7 +117,7 @@ kitchen               this machine
 ```
 
 There's a command first, and then a window that uses the same calls. So whatever one can do, the other can, and scripts can
-too. What it might look like:
+too. The command does this for programs by now, as `rights browser`, `rights give` and `rights take`. What the rest might look like:
 
     rights show /files/browser              # who may do what here, and where each right comes from
     rights why browser /files/ann           # may it, and which place in the tree says so
@@ -125,6 +125,29 @@ too. What it might look like:
     rights take browser network
 
 Changing rights is a right as well. A program doesn't have it unless it's granted, or it could give itself the rest.
+
+## The first two users
+
+- **`supervisor`** may do everything. That isn't magic in the kernel, as root is in Unix: it's an object with all rights at the top of
+  the tree, like Admin in NDS. So the same rules and commands work for it.
+- **`atom`** is an ordinary user, with a folder and little else. If the limits don't hold, we notice it there first.
+
+**If the tree is damaged,** nobody has rights any more, and nobody could repair it. So the kernel might have to know by itself that the
+supervisor may do everything, for when the tree can't be read. Only that right would be built in, and never a password. *Not decided.* The
+questions are how you prove that you're the supervisor when the tree with your password is what's broken, and whether it should only
+work at the machine itself. However it works, it should be loud: it says so on the screen, and writes it down.
+
+## Watching for changes
+
+A program can ask to be told when something changes, instead of looking again and again. IRIX had FAM for that, Linux has inotify, and the
+BSDs have kqueue. In one tree it's the same for everything:
+
+- **You can watch any object**: a file, a folder, or all that's below one. Also rights, users and devices.
+- **Watching is a right**, because knowing when a file changes tells you something, even if you can't read it.
+- **You only hear about what you may see.** If a filter hides a folder from you, so are its changes.
+- **If too much happens at once**, you're told that you missed something and should look for yourself. Nothing is dropped in silence.
+
+It would be a handle, so a program can wait for it together with keys and connections.
 
 ## Files are in the tree too
 
@@ -182,10 +205,10 @@ Two rules, because tokens get stolen and people leave:
 Each step is useful by itself.
 
 1. **Grants for programs, with one user.** *Done.*
-2. **The `rights` command**, to see and change that list.
+2. **The `rights` command**, to see and change that list. *Done.*
 3. **The browser with no folder but its own**, then a worker for each page.
 4. **A shell that is a program**, with `ls`, `edit` and the others as programs too.
-5. **Users, and logging in.** They get that shell, and not the kernel's prompt. Each program belongs to whoever started it, and so do the programs it starts.
+5. **Users, and logging in**, starting with `supervisor` and `atom`. They get that shell, and not the kernel's prompt. Each program belongs to whoever started it, and so do the programs it starts.
 6. **The tree**, with rights that flow down, and filters. For files it needs a file system that can store owners and rights.
 7. **The window** that shows the tree.
 8. **Several machines.**
@@ -209,6 +232,7 @@ power goes. What someone may do is worked out from that, and never stored as a f
 
 ## Not decided
 
+- Whether the supervisor's rights are also built into the kernel, for when the tree is damaged.
 - What happens when a program wants something it wasn't granted. For now it's refused, and you're told how to grant it. It could ask
   you instead, but asking too often teaches people to say yes.
 - What a program that someone else made says it needs, and how you see that before you start it.
