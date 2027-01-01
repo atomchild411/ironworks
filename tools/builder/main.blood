@@ -1,0 +1,52 @@
+/// The command line. This is the only file here that reads the command, or reads and writes files by itself.
+namespace builder
+
+priv const HOW: str = """
+builder assemble in.S out.o [-DNAME=VALUE]... [-Ifolder]...
+builder link script.ld out.elf in.o... [name=other]...      a kernel or a program
+builder program script.ld out.elf in.o... [name=other]...   the same, marked as BloodOS's
+builder memory script.ld out.bin in.o...                    only what goes in memory
+builder efi in.o out.efi                                    a program for UEFI firmware
+"""
+
+priv fn read_file(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Problem } { std.sys.Fs.read(path) ?? fail Problem { text: "can't read $path" } }
+priv fn write_file(path: str, d: Vec<u8>) needs { std.sys.Fs } fails { Problem } { std.sys.Fs.write(path, d) ?? fail Problem { text: "can't write $path" } }
+priv fn read_words(path: str) -> str needs { std.sys.Fs } fails { Problem } { std.sys.Fs.read_text(path) ?? fail Problem { text: "can't read $path" } }
+
+priv fn run(args: Vec<str>) needs { std.sys.Fs } fails { Problem } {
+    if args.len() < 1 { stop(HOW)? }
+    let files: Vec<str> = []
+    let folders: Vec<str> = [""]
+    let defines: Vec<(str, str)> = []
+    for i in 1..args.len() {
+        let w = args[i].clone()
+        if w.starts_with("-D") {
+            let parts = w.split("=")
+            defines.push((w[2..parts[0].len()].clone(), if parts.len() > 1 { w[parts[0].len() + 1..w.len()].clone() } else { "1" }))
+        } else if w.starts_with("-I") { folders.push(w[2..w.len()].clone()) }
+        else { files.push(w) }
+    }
+    if args[0] == "assemble" && files.len() == 2 { write_file(files[1], assemble(files[0], read_words(files[0])?, defines, folders)?)? }
+    else if args[0] == "efi" && files.len() == 2 { write_file(files[1], efi_image(read_file(files[0])?, files[0])?)? }
+    else if (args[0] == "link" || args[0] == "program" || args[0] == "memory") && files.len() > 2 {
+        let script = read_script(read_words(files[0])?)?
+        let inputs: Vec<(str, Vec<u8>)> = []
+        for i in 2..files.len() {
+            if files[i].contains("=") {
+                let at: u64 = 0
+                let name = take_name(files[i], mut at)
+                script.names.push((name, read_whole(files[i][at + 1..files[i].len()].clone())?))
+            } else { inputs.push((files[i].clone(), read_file(files[i])?)) }
+        }
+        let l = link(script, inputs)?
+        write_file(files[1], if args[0] == "memory" { memory_image(l)? } else { program_image(l, script, if args[0] == "program" { 0xB1 } else { 0 })? })?
+    }
+    else { stop(HOW)? }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemFs, std.os.Libc, std.os.Argv, std.sys.SystemEnv } {
+        let args = std.os.args()
+        try { run(args)?; 0 } catch { Problem { text } => { std.os.write_stderr("$text\n"); 1 } }
+    }
+}

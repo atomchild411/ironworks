@@ -1,0 +1,169 @@
+/// Linker scripts, which say where everything goes in memory. This reads as much of the language as boot/link.ld and
+/// programs/program.ld use, and stops at anything else.
+namespace builder
+
+priv enum Step {
+    /// `name = value;`, or `. += value;`
+    Set { name: str, more: bool, value: Expr }
+    /// Put in every section with one of these names. `keep` is for those that nothing mentions but that are needed.
+    Gather { names: Vec<str>, keep: bool, sorted: bool }
+}
+
+priv struct Target {
+    priv name: str
+    priv address: Option<Expr> = .None
+    priv align: Option<Expr> = .None
+    priv steps: Vec<Step> = []
+    /// Which of the script's segments it's loaded with.
+    priv into: Vec<str> = []
+}
+
+priv enum Item { Put { step: Step }, Fill { target: Target } }
+
+priv struct Segment { priv name: str, priv threads: bool, priv flags: u32 }
+
+priv struct Script {
+    priv entry: str = ""
+    priv items: Vec<Item> = []
+    /// Names for other names, and sums, worked out once everything has its place.
+    priv names: Vec<(str, Expr)> = []
+    priv segments: Vec<Segment> = []
+    priv dropped: Vec<str> = []
+}
+
+priv fn script_space(t: str, mut at: u64) {
+    loop {
+        skip_spaces(t, mut at)
+        if !take(t, mut at, "/*") { return }
+        while at < t.len() && !take(t, mut at, "*/") { at += 1 }
+    }
+}
+
+priv fn script_take(t: str, mut at: u64, want: str) -> bool { script_space(t, mut at); take(t, mut at, want) }
+
+/// A few characters from here, for messages.
+priv fn nearby(t: str, at: u64) -> str {
+    let to = at
+    while to < t.len() && to - at < 30 && t.byte(to) < 128 { to += 1 }
+    if to == at { "" } else { t[at..to].clone() }
+}
+
+priv fn script_need(t: str, mut at: u64, want: str) fails { Problem } {
+    if script_take(t, mut at, want) { return }
+    stop("the linker script should have '$want' before '${nearby(t, at)}'")?
+}
+
+/// A section's name, or a pattern for some, such as `.text.*`.
+priv fn script_pattern(t: str, mut at: u64) -> str fails { Problem } {
+    script_space(t, mut at)
+    let from = at
+    while at < t.len() && (is_name_byte(t.byte(at)) || t.byte(at) == 42 || t.byte(at) == 45) { at += 1 }
+    if at == from { stop("the linker script should name a section before '${nearby(t, at)}'")? }
+    t[from..at].clone()
+}
+
+priv fn script_gather(t: str, mut at: u64, keep: bool) -> Step fails { Problem } {
+    script_need(t, mut at, "*")?
+    script_need(t, mut at, "(")?
+    let names: Vec<str> = []
+    let sorted = false
+    while !script_take(t, mut at, ")") {
+        if script_take(t, mut at, "SORT(") {
+            if names.len() > 0 { stop("SORT next to other names")? }
+            sorted = true
+            names.push(script_pattern(t, mut at)?)
+            script_need(t, mut at, ")")?
+        } else { if sorted { stop("SORT next to other names")? }; names.push(script_pattern(t, mut at)?) }
+    }
+    .Gather { names, keep, sorted }
+}
+
+/// `name = value;`, `name += value;`. Nothing if that isn't what comes next.
+priv fn script_set(t: str, mut at: u64) -> Option<Step> fails { Problem } {
+    script_space(t, mut at)
+    let before = at
+    let name = take_name(t, mut at)
+    if name == "" { return .None }
+    let more = script_take(t, mut at, "+=")
+    if !more && !script_take(t, mut at, "=") { at = before; return .None }
+    if more && name != "." { stop("only . can grow")? }
+    let value = read_expr(t, mut at, 0)?
+    script_need(t, mut at, ";")?
+    .Some(Step.Set { name, more, value })
+}
+
+priv fn script_target(t: str, mut at: u64) -> Target fails { Problem } {
+    let out = Target { name: script_pattern(t, mut at)? }
+    script_space(t, mut at)
+    if !take(t, mut at, ":") { out.address = .Some(read_expr(t, mut at, 0)?); script_need(t, mut at, ":")? }
+    if script_take(t, mut at, "ALIGN(") {
+        out.align = .Some(read_expr(t, mut at, 0)?)
+        script_need(t, mut at, ")")?
+    }
+    script_need(t, mut at, "{")?
+    while !script_take(t, mut at, "}") {
+        if script_take(t, mut at, "KEEP(") { out.steps.push(script_gather(t, mut at, true)?); script_need(t, mut at, ")")?; continue }
+        script_space(t, mut at)
+        if at < t.len() && t.byte(at) == 42 { out.steps.push(script_gather(t, mut at, false)?); continue }
+        out.steps.push(script_set(t, mut at)? ?? fail Problem { text: "the linker script has something we don't know in ${out.name}" })
+    }
+    while script_take(t, mut at, ":") { out.into.push(take_name(t, mut at)) }
+    out
+}
+
+priv fn read_script(t: str) -> Script fails { Problem } {
+    let s = Script {}
+    let at: u64 = 0
+    loop {
+        script_space(t, mut at)
+        if at >= t.len() { break }
+        if take(t, mut at, "ENTRY(") { s.entry = take_name(t, mut at); script_need(t, mut at, ")")?; continue }
+        if take(t, mut at, "PHDRS") {
+            script_need(t, mut at, "{")?
+            while !script_take(t, mut at, "}") {
+                let name = take_name(t, mut at)
+                let threads = script_take(t, mut at, "PT_TLS")
+                if !threads { script_need(t, mut at, "PT_LOAD")? }
+                script_need(t, mut at, "FLAGS(")?
+                let flags = read_expr(t, mut at, 0)?
+                script_need(t, mut at, ")")?
+                script_need(t, mut at, ";")?
+                s.segments.push(Segment { name, threads, flags: match flags { .Number { n } => n.to_u32(), _ => 0 } })
+            }
+            continue
+        }
+        if take(t, mut at, "SECTIONS") {
+            script_need(t, mut at, "{")?
+            while !script_take(t, mut at, "}") {
+                if take(t, mut at, "/DISCARD/") {
+                    script_need(t, mut at, ":")?
+                    script_need(t, mut at, "{")?
+                    while !script_take(t, mut at, "}") { match script_gather(t, mut at, false)? { .Gather { names, .. } => { for n in names { s.dropped.push(n.clone()) } }, _ => () } }
+                    continue
+                }
+                if script_set(t, mut at)? is .Some(step) { s.items.push(.Put { step }); continue }
+                s.items.push(.Fill { target: script_target(t, mut at)? })
+            }
+            continue
+        }
+        match script_set(t, mut at)? { .Some(.Set { name, value, .. }) => s.names.push((name, value)), _ => stop("the linker script has something we don't know near '${nearby(t, at)}'")? }
+    }
+    s
+}
+
+/// Whether a name fits a pattern. A * stands for any text, and only comes last.
+priv fn matches(pattern: str, name: str) -> bool {
+    if pattern.ends_with("*") { name.starts_with(pattern[0..pattern.len() - 1]) } else { pattern == name }
+}
+
+priv fn matches_any(patterns: Vec<str>, name: str) -> bool { for p in patterns { if matches(p, name) { return true } }; false }
+
+/// Every name a sum uses.
+priv fn names_in(e: Expr, mut out: Vec<str>) {
+    match e {
+        .Name { name } => out.push(name.clone())
+        .Two { a, b, .. } => { names_in(a.view(), mut out); names_in(b.view(), mut out) }
+        .Call { name, args } => if name != "ADDR" && name != "SIZEOF" { for x in args { names_in(x, mut out) } }
+        _ => ()
+    }
+}

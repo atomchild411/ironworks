@@ -1,0 +1,262 @@
+/// ELF object files, and the archives that hold many of them: reading both, and writing an object.
+namespace builder
+
+priv const SECTION_TABLE: u32 = 2       // symbols
+priv const SECTION_FIXES: u32 = 4
+priv const SECTION_ZEROS: u32 = 8       // takes no room in the file
+priv const SECTION_SETUP: u32 = 14      // functions to run at startup
+priv const SECTION_GROUP: u32 = 17
+priv const WRITABLE: u64 = 1
+priv const LOADED: u64 = 2
+priv const CODE: u64 = 4
+priv const PER_THREAD: u64 = 1024
+
+priv const LOCAL: u8 = 0
+priv const SHARED: u8 = 1
+priv const WEAK: u8 = 2
+
+priv const NOWHERE: u64 = 0
+priv const ABSOLUTE: u64 = 0xFFF1
+priv const COMMON: u64 = 0xFFF2
+
+priv struct Fix { priv at: u64, priv kind: u32, priv symbol: u64, priv add: u64 }
+
+priv struct Section {
+    priv name: str
+    priv kind: u32
+    priv flags: u64
+    priv align: u64
+    priv size: u64
+    priv data: Vec<u8> = []
+    priv fixes: Vec<Fix> = []
+    /// Which group it's in, or 0. A group is used or left out as a whole.
+    priv group: u64 = 0
+    /// Another file had the same group first.
+    priv dropped: bool = false
+    priv used: bool = false
+    priv address: u64 = 0
+}
+
+priv struct Symbol { priv name: str, priv bind: u8, priv kind: u8, priv section: u64, priv value: u64, priv size: u64 }
+
+priv struct Object {
+    priv name: str
+    priv sections: Vec<Section>
+    priv symbols: Vec<Symbol>
+    /// The name of each group. Files that hold the same function give its group the same name.
+    priv groups: Vec<str>
+}
+
+/// The number in `size` bytes at `at`, lowest byte first.
+priv fn number_at(d: Vec<u8>, at: u64, size: u64) -> u64 fails { Problem } {
+    if at > d.len() || d.len() - at < size { stop("the file ends too soon")? }
+    let n: u64 = 0
+    for k in 0..size { n = n | (d[at + k].to_u64() << (k * 8)) }
+    n
+}
+
+priv fn piece_of(d: Vec<u8>, at: u64, size: u64) -> Vec<u8> fails { Problem } {
+    if at > d.len() || d.len() - at < size { stop("the file ends too soon")? }
+    let out: Vec<u8> = []
+    out.push_bytes(d.view_of()[at..at + size])
+    out
+}
+
+/// The text at `at`, up to a zero byte.
+priv fn text_at(d: Vec<u8>, at: u64) -> str fails { Problem } {
+    let to = at
+    while to < d.len() && d[to] != 0 { to += 1 }
+    if to >= d.len() { stop("a name without an end")? }
+    std.text.from_utf8_slice(d.view_of()[at..to]) ?? fail Problem { text: "a name that isn't text" }
+}
+
+priv fn is_elf(d: Vec<u8>) -> bool { d.len() >= 64 && d[0] == 127 && d[1] == 69 && d[2] == 76 && d[3] == 70 }
+
+priv fn read_object(name: str, d: Vec<u8>) -> Object fails { Problem } {
+    if !is_elf(d) || d[4] != 2 || d[5] != 1 { stop("$name isn't a 64-bit object file")? }
+    if number_at(d, 16, 2)? != 1 || number_at(d, 18, 2)? != 183 { stop("$name isn't an ARM object file")? }
+    let heads = number_at(d, 40, 8)?
+    let count = number_at(d, 60, 2)?
+    let names = number_at(d, 62, 2)?
+    if heads > d.len() { stop("$name ends too soon")? }
+    if count == 0 || names >= count { stop("$name has more sections than we read")? }
+    let names_at = number_at(d, heads + names * 64 + 24, 8)?
+    let o = Object { name: name.clone(), sections: [], symbols: [], groups: [""] }
+    let table: u64 = 0
+    for i in 0..count {
+        let h = heads + i * 64
+        let kind = number_at(d, h + 4, 4)?.to_u32()
+        let size = number_at(d, h + 32, 8)?
+        let at = number_at(d, h + 24, 8)?
+        let flags = number_at(d, h + 8, 8)?
+        let s = Section { name: text_at(d, names_at.wrapping_add(number_at(d, h, 4)?))?, kind, flags, align: number_at(d, h + 48, 8)?, size }
+        if s.align == 0 { s.align = 1 }
+        if s.align & (s.align - 1) != 0 || s.align > 1048576 { stop("$name has an alignment we don't know")? }
+        if kind != SECTION_ZEROS && (flags & LOADED) != 0 { s.data = piece_of(d, at, size)? }
+        if kind == SECTION_TABLE { table = i }
+        o.sections.push(s)
+    }
+    for i in 0..count {
+        let h = heads + i * 64
+        let at = number_at(d, h + 24, 8)?
+        let size = number_at(d, h + 32, 8)?
+        if i == table && table != 0 {
+            let texts = number_at(d, heads + number_at(d, h + 40, 4)? * 64 + 24, 8)?
+            for k in 0..size / 24 {
+                let s = at + k * 24
+                let info = number_at(d, s + 4, 1)?.to_u8()
+                let section = number_at(d, s + 6, 2)?
+                if section >= count && section != ABSOLUTE && section != COMMON { stop("$name has a symbol in no section")? }
+                let text = text_at(d, texts.wrapping_add(number_at(d, s, 4)?))?
+                if text == "" && (info & 15) == 3 { text = o.sections[section].name.clone() }
+                o.symbols.push(Symbol { name: text, bind: info >> 4, kind: info & 15, section, value: number_at(d, s + 8, 8)?, size: number_at(d, s + 16, 8)? })
+            }
+        }
+    }
+    for i in 0..count {
+        let h = heads + i * 64
+        let at = number_at(d, h + 24, 8)?
+        let size = number_at(d, h + 32, 8)?
+        let kind = o.sections[i].kind
+        if size >> 40 != 0 || o.sections[i].align > 65536 || (kind != SECTION_ZEROS && (size > d.len() || at > d.len() - size)) { stop("$name is damaged: a section that can't be that big")? }
+        if kind == SECTION_FIXES {
+            let of = number_at(d, h + 44, 4)?
+            if of >= count { stop("$name has fixes for no section")? }
+            if (o.sections[of].flags & LOADED) == 0 { continue }
+            for k in 0..size / 24 {
+                let info = number_at(d, at + k * 24 + 8, 8)?
+                if info >> 32 >= o.symbols.len() { stop("$name has a fix for no symbol")? }
+                o.sections[of].fixes.push(Fix { at: number_at(d, at + k * 24, 8)?, kind: (info & 0xFFFFFFFF).to_u32(), symbol: info >> 32, add: number_at(d, at + k * 24 + 16, 8)? })
+            }
+        } else if kind == 9 { stop("$name has fixes of a kind ARM doesn't use")? }
+        else if kind == SECTION_GROUP {
+            let sign = number_at(d, h + 44, 4)?
+            if sign >= o.symbols.len() { stop("$name has a group without a name")? }
+            // Only groups marked 1 may be dropped for another file's. Others just stay together.
+            let only_one = (number_at(d, at, 4)? & 1) != 0
+            o.groups.push(if only_one { o.symbols[sign].name.clone() } else { "" })
+            let g = o.groups.len() - 1
+            for k in 1..size / 4 {
+                let of = number_at(d, at + k * 4, 4)?
+                if of >= count { stop("$name has a group with no section")? }
+                o.sections[of].group = g
+            }
+        }
+    }
+    o
+}
+
+/// The object files in an archive, with their names. Anything else in it is skipped.
+priv fn read_archive(name: str, d: Vec<u8>) -> Vec<(str, Vec<u8>)> fails { Problem } {
+    let out: Vec<(str, Vec<u8>)> = []
+    let at: u64 = 8
+    while at + 60 <= d.len() {
+        let size: u64 = 0
+        for k in 48..58u64 { let c = d[at + k]; if is_digit(c) { size = size * 10 + (c - 48).to_u64() } }
+        let skip: u64 = 0
+        // Macs write long names just before the file itself: "#1/" and how long.
+        if d[at] == 35 && d[at + 1] == 49 && d[at + 2] == 47 { for k in 3..16u64 { let c = d[at + k]; if is_digit(c) { skip = skip * 10 + (c - 48).to_u64() } } }
+        if skip > size { stop("$name is damaged")? }
+        let file = piece_of(d, at + 60 + skip, size - skip)?
+        if is_elf(file) { out.push(("$name(${out.len()})", file)) }
+        at = round_up(at + 60 + size, 2)
+    }
+    out
+}
+
+priv fn is_archive(d: Vec<u8>) -> bool { d.len() >= 8 && std.bytes.eq(d.view_of()[0..8], b"!<arch>\n") }
+
+priv fn pad_to(mut out: Vec<u8>, align: u64) { let to = round_up(out.len(), align); while out.len() < to { out.push(0) } }
+priv fn add_zeros(mut out: Vec<u8>, n: u64) { for _ in 0..n { out.push(0) } }
+
+priv fn add_text(mut names: Vec<u8>, t: str) -> u64 {
+    let at = names.len()
+    for c in std.bytes.of_str(t) { names.push(c) }
+    names.push(0)
+    at
+}
+
+priv fn add_section_head(mut out: Vec<u8>, name: u64, kind: u32, flags: u64, address: u64, at: u64, size: u64, link: u64, info: u64, align: u64, each: u64) {
+    out.push_u32_le(name.to_u32())
+    out.push_u32_le(kind)
+    out.push_u64_le(flags)
+    out.push_u64_le(address)
+    out.push_u64_le(at)
+    out.push_u64_le(size)
+    out.push_u32_le(link.to_u32())
+    out.push_u32_le(info.to_u32())
+    out.push_u64_le(align)
+    out.push_u64_le(each)
+}
+
+priv fn add_symbol(mut out: Vec<u8>, name: u64, s: Symbol) {
+    out.push_u32_le(name.to_u32())
+    out.push((s.bind << 4) | s.kind)
+    out.push(0)
+    out.push_u16_le(s.section.to_u16())
+    out.push_u64_le(s.value)
+    out.push_u64_le(s.size)
+}
+
+/// The 64 bytes that every ELF file starts with. `kind` is 1 for an object and 2 for something that runs.
+priv fn elf_head(kind: u16, mark: u8, entry: u64, parts: u64, part_heads: u64, heads_at: u64, heads: u64, names: u64) -> Vec<u8> {
+    let out: Vec<u8> = [127u8, 69u8, 76u8, 70u8, 2u8, 1u8, 1u8, mark]
+    add_zeros(mut out, 8)
+    out.push_u16_le(kind)
+    out.push_u16_le(183)
+    out.push_u32_le(1)
+    out.push_u64_le(entry)
+    out.push_u64_le(part_heads)
+    out.push_u64_le(heads_at)
+    out.push_u32_le(0)
+    out.push_u16_le(64)
+    out.push_u16_le(if parts > 0 { 56 } else { 0 })
+    out.push_u16_le(parts.to_u16())
+    out.push_u16_le(64)
+    out.push_u16_le(heads.to_u16())
+    out.push_u16_le(names.to_u16())
+    out
+}
+
+/// Writes an object file. The first section and symbol are the empty ones that ELF starts both lists with.
+priv fn write_object(o: Object) -> Vec<u8> {
+    let out: Vec<u8> = []
+    add_zeros(mut out, 64)
+    let heads: Vec<u8> = []
+    add_zeros(mut heads, 64)
+    let names: Vec<u8> = [0u8]
+    let n = o.sections.len()
+    let fixed: u64 = 0
+    for s in o.sections { if s.fixes.len() > 0 { fixed += 1 } }
+    let table = n + fixed
+    for i in 1..n {
+        let s = o.sections[i]
+        pad_to(mut out, s.align)
+        add_section_head(mut heads, add_text(mut names, s.name), s.kind, s.flags, 0, out.len(), s.size, 0, 0, s.align, 0)
+        out.push_bytes(s.data.view_of())
+    }
+    for i in 1..n {
+        let s = o.sections[i]
+        if s.fixes.len() == 0 { continue }
+        pad_to(mut out, 8)
+        add_section_head(mut heads, add_text(mut names, ".rela${s.name}"), SECTION_FIXES, 64, 0, out.len(), s.fixes.len() * 24, table, i, 8, 24)
+        for f in s.fixes {
+            out.push_u64_le(f.at)
+            out.push_u64_le((f.symbol << 32) | f.kind.to_u64())
+            out.push_u64_le(f.add)
+        }
+    }
+    pad_to(mut out, 8)
+    let locals: u64 = 0
+    for s in o.symbols { if s.bind == LOCAL { locals += 1 } }
+    add_section_head(mut heads, add_text(mut names, ".symtab"), SECTION_TABLE, 0, 0, out.len(), o.symbols.len() * 24, table + 1, locals, 8, 24)
+    for s in o.symbols { let name = if s.name == "" { 0u64 } else { add_text(mut names, s.name) }; add_symbol(mut out, name, s) }
+    let own = add_text(mut names, ".strtab")
+    add_section_head(mut heads, own, 3, 0, 0, out.len(), names.len(), 0, 0, 1, 0)
+    out.push_bytes(names.view_of())
+    pad_to(mut out, 8)
+    let head = elf_head(1, 0, 0, 0, 0, out.len(), table + 2, table + 1)
+    for k in 0..64u64 { out[k] = head[k] }
+    out.push_bytes(heads.view_of())
+    out
+}

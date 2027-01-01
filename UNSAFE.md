@@ -30,6 +30,7 @@ as before.
 | `boot/start.S` | The first instructions, before Blood can run |
 | `boot/uefi.S` | Starting from the firmware, before Blood can run |
 | `boot/cpu.S` | The helpers that everything below goes through, and controlling the CPU |
+| `boot/memory.S` | Copies, fills and compares memory at whatever addresses it gets. Blood's own code relies on it |
 | `boot/programs.S` | Holds the programs that come with BloodOS, as data |
 | `kernel/memory/checked.blood` | **The checks themselves.** Every read and write here goes through `place_in` |
 | `kernel/memory/heap.blood` | Keeps its notes in the memory it hands out |

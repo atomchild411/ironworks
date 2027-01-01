@@ -92,12 +92,14 @@ the commands, `demo` for a tour, and `off` or Ctrl-C to quit. Backspace works, C
 | `boot/uefi.S` | Starts from UEFI firmware, as in Parallels |
 | `boot/cpu.S` | Assembly helpers: memory access, CPU and clock control, `printf` arguments |
 | `boot/programs.S` | The list of programs that come with BloodOS |
+| `boot/memory.S` | Copying, filling and comparing memory, for the kernel and the programs |
 | `boot/link.ld` | Memory layout, and which Blood function answers each C library name |
 | `c-version.tar.gz` | The earlier version, with these parts in C |
 | `toolchain/` | Blood 0.0.28 for Apple Silicon Macs (official release) |
+| `tools/builder/` | The assembler and linker that make the kernel, the programs and the UEFI file, in Blood |
 
-Needs Homebrew `llvm@23`, `qemu`, and Rust with the `aarch64-unknown-none` target (used for its
-linker and low-level math helpers).
+Needs only Homebrew's `qemu`, or Parallels. `./run.sh debug` also needs Homebrew's `llvm@23` and Rust: our
+linker leaves out what a debugger uses, so that build still goes through clang and lld.
 
 The Blood compiler isn't in Git because of its size. In a fresh copy, download
 `blood-0.0.28-macos-arm64.tar.gz` from

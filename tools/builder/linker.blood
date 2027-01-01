@@ -1,0 +1,360 @@
+/// The linker: picks the code and data that's used out of object files and archives, gives it all a place in memory, and
+/// fills in the addresses.
+namespace builder
+
+priv const WANTED: u8 = 0       // someone uses it, and nobody has it yet
+priv const WAITING: u8 = 1      // it's in an archive, in a file that nothing has needed yet
+priv const FOUND: u8 = 2
+priv const NAMED: u8 = 3        // the linker script says what it is
+
+priv struct Name {
+    priv state: u8
+    /// Everyone who uses it can do without it, or everyone who has it would let another's win.
+    priv weak: bool
+    priv object: u64 = 0
+    priv symbol: u64 = 0
+    priv value: u64 = 0
+}
+
+/// A place in the finished memory: what the script calls a section.
+priv struct Room {
+    priv name: str
+    priv address: u64 = 0
+    priv size: u64 = 0
+    priv flags: u64 = 0
+    priv align: u64 = 1
+    /// Whether it has anything but zeros.
+    priv solid: bool = false
+    priv pieces: Vec<(u64, u64)> = []
+    priv into: Vec<str> = []
+}
+
+priv struct Link {
+    priv objects: Vec<Object> = []
+    /// Files from archives, and whether they're in `objects` already.
+    priv files: Vec<(str, Vec<u8>)> = []
+    priv taken: Vec<bool> = []
+    priv names: Vec<Name> = []
+    priv by_name: Map<str, u64> = Map.new()
+    priv groups: Map<str, bool> = Map.new()
+    priv rooms: Vec<Room> = []
+    priv room_of: Map<str, u64> = Map.new()
+    priv here: u64 = 0
+    /// How far thread-local variables are from the thread register, less their address.
+    priv threads_at: u64 = 0
+    priv threads_align: u64 = 1
+}
+
+priv fn name_number(mut l: Link, name: str) -> u64 {
+    if l.by_name.get_cloned(name) is .Some(i) { return i }
+    l.names.push(Name { state: WANTED, weak: true })
+    let i = l.names.len() - 1
+    let _ = l.by_name.insert(name.clone(), i)
+    i
+}
+
+/// Someone needs this name. If it's in an archive, that file joins in.
+priv fn want(mut l: Link, name: str, weak: bool) fails { Problem } {
+    let i = name_number(mut l, name)
+    if l.names[i].state == WANTED && !weak { l.names[i].weak = false }
+    if l.names[i].state == WAITING && !weak { let f = l.names[i].object; join_file(mut l, f)? }
+}
+
+priv fn join_file(mut l: Link, f: u64) fails { Problem } {
+    if l.taken[f] { return }
+    l.taken[f] = true
+    let (name, d) = l.files[f].clone()
+    join_object(mut l, read_object(name, d)?)?
+}
+
+priv fn join_object(mut l: Link, move o: Object) fails { Problem } {
+    let me = l.objects.len()
+    // Many files can hold the same function, in a group with the same name. The first one wins.
+    let lost: Vec<bool> = []
+    for g in o.groups { if g == "" { lost.push(false) } else { lost.push(l.groups.contains(g)); let _ = l.groups.insert(g.clone(), true) } }
+    for i in 0..o.sections.len() { if lost[o.sections[i].group] { o.sections[i].dropped = true } }
+    let symbols = o.symbols.clone()
+    let dropped: Vec<bool> = [s.dropped for s in o.sections]
+    let file = o.name.clone()
+    l.objects.push(o)
+    for i in 0..symbols.len() {
+        let s = symbols[i].clone()
+        if s.bind == LOCAL || s.section == NOWHERE { continue }
+        if s.section == COMMON { stop("$file: ${s.name} is an old kind of variable that we don't read")? }
+        if s.section < dropped.len() && dropped[s.section] { continue }
+        let n = name_number(mut l, s.name)
+        let weak = s.bind == WEAK
+        if l.names[n].state == FOUND {
+            if weak { continue }
+            if !l.names[n].weak { stop("$file and ${l.objects[l.names[n].object].name} both have ${s.name}")? }
+        }
+        l.names[n] = Name { state: FOUND, weak, object: me, symbol: i }
+    }
+    for s in symbols {
+        if s.bind == LOCAL || s.name == "" { continue }
+        if s.section == NOWHERE || (s.section < dropped.len() && dropped[s.section]) { want(mut l, s.name, s.bind == WEAK)? }
+    }
+}
+
+/// Reads a file named on the command line.
+priv fn join_input(mut l: Link, name: str, d: Vec<u8>) fails { Problem } {
+    if !is_archive(d) { join_object(mut l, read_object(name, d)?)?; return }
+    for (inner, file) in read_archive(name, d)? {
+        let o = read_object(inner, file)?
+        let f = l.files.len()
+        l.files.push((inner.clone(), file.clone()))
+        l.taken.push(false)
+        for s in o.symbols {
+            if s.bind == LOCAL || s.section == NOWHERE { continue }
+            let n = name_number(mut l, s.name)
+            if l.names[n].state != WANTED { continue }
+            if !l.names[n].weak { join_file(mut l, f)?; break }
+            l.names[n].state = WAITING
+            l.names[n].object = f
+        }
+    }
+}
+
+/// Where a symbol is: an object and a symbol in it. Nothing if nobody has it, or the script made it up.
+priv fn owner(l: Link, object: u64, symbol: u64) -> Option<(u64, u64)> {
+    let s = l.objects[object].symbols[symbol].clone()
+    if s.bind == LOCAL { return .Some((object, symbol)) }
+    let n = l.by_name.get_cloned(s.name) ?? return .None
+    if l.names[n].state == FOUND { .Some((l.names[n].object, l.names[n].symbol)) } else { .None }
+}
+
+/// Marks everything that the given sections use, directly or not. What's left unmarked isn't in the result.
+priv fn mark_used(mut l: Link, start: Vec<(u64, u64)>) {
+    let todo: Vec<(u64, u64)> = start.clone()
+    while todo.len() > 0 {
+        let (o, s) = todo.pop() ?? break
+        if l.objects[o].sections[s].used || l.objects[o].sections[s].dropped { continue }
+        l.objects[o].sections[s].used = true
+        let fixes = l.objects[o].sections[s].fixes.clone()
+        for f in fixes {
+            if owner(l, o, f.symbol) is .Some((p, y)) { let t = l.objects[p].symbols[y].section; if t != NOWHERE && t < l.objects[p].sections.len() { todo.push((p, t)) } }
+        }
+        let g = l.objects[o].sections[s].group
+        if g != 0 { for k in 0..l.objects[o].sections.len() { if l.objects[o].sections[k].group == g && !l.objects[o].sections[k].used { todo.push((o, k)) } } }
+    }
+}
+
+/// The address of a name, once everything has its place.
+priv fn address_of(l: Link, name: str) -> Option<u64> {
+    let n = l.by_name.get_cloned(name) ?? return .None
+    if l.names[n].state == NAMED { return .Some(l.names[n].value) }
+    if l.names[n].state != FOUND { return .None }
+    .Some(symbol_address(l, l.names[n].object, l.names[n].symbol))
+}
+
+priv fn symbol_address(l: Link, o: u64, y: u64) -> u64 {
+    let section = l.objects[o].symbols[y].section
+    let value = l.objects[o].symbols[y].value
+    if section == ABSOLUTE { value } else { l.objects[o].sections[section].address.wrapping_add(value) }
+}
+
+priv fn script_value(l: Link, e: Expr) -> u64 fails { Problem } {
+    match e {
+        .Number { n } => n
+        .Here => l.here
+        .Name { name } => address_of(l, name) ?? fail Problem { text: "the linker script uses $name, which nobody has" }
+        .Two { op, a, b } => work_out(op, script_value(l, a.view())?, script_value(l, b.view())?)?
+        .Call { name, args } => {
+            if name == "ALIGN" {
+                let from = if args.len() == 2 { script_value(l, args[0])? } else { l.here }
+                let by = script_value(l, args[args.len() - 1])?
+                if args.len() > 2 || by == 0 || by & (by - 1) != 0 { stop("an ALIGN we can't do")? }
+                return round_up(from, by)
+            }
+            if (name == "ADDR" || name == "SIZEOF") && args.len() == 1 {
+                if args[0] is .Name { name: of } {
+                    let r = l.room_of.get_cloned(of) ?? fail Problem { text: "the linker script uses $of before it has a place" }
+                    return if name == "ADDR" { l.rooms[r].address } else { l.rooms[r].size }
+                }
+            }
+            fail Problem { text: "the linker script uses $name in a way we don't know" }
+        }
+    }
+}
+
+priv fn script_name(mut l: Link, name: str, value: u64) {
+    let n = name_number(mut l, name)
+    l.names[n].state = NAMED
+    l.names[n].value = value
+}
+
+/// Puts a section at the current place in the last room.
+priv fn place_piece(mut l: Link, r: u64, o: u64, s: u64) {
+    let align = l.objects[o].sections[s].align
+    let flags = l.objects[o].sections[s].flags
+    let size = l.objects[o].sections[s].size
+    l.here = round_up(l.here, align)
+    l.objects[o].sections[s].address = l.here
+    l.here += size
+    l.rooms[r].flags = l.rooms[r].flags | (flags & (WRITABLE | LOADED | CODE | PER_THREAD))
+    if align > l.rooms[r].align { l.rooms[r].align = align }
+    if l.objects[o].sections[s].kind != SECTION_ZEROS { l.rooms[r].solid = true }
+    l.rooms[r].pieces.push((o, s))
+}
+
+/// Which sections go in each room, in order. The first pattern that fits a section gets it.
+priv fn gather(mut l: Link, names: Vec<str>, sorted: bool, mut placed: Map<u64, bool>) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    for o in 0..l.objects.len() {
+        for s in 0..l.objects[o].sections.len() {
+            if !l.objects[o].sections[s].used || placed.contains((o << 32) | s) || !matches_any(names, l.objects[o].sections[s].name) { continue }
+            let _ = placed.insert((o << 32) | s, true)
+            out.push((o, s))
+        }
+    }
+    if sorted {
+        // Few enough that moving each one back to its place is quick.
+        for i in 1..(if out.len() == 0 { 1 } else { out.len() }) {
+            let k = i
+            while k > 0 && l.objects[out[k].0].sections[out[k].1].name < l.objects[out[k - 1].0].sections[out[k - 1].1].name { let t = out[k]; out[k] = out[k - 1]; out[k - 1] = t; k -= 1 }
+        }
+    }
+    out
+}
+
+priv fn open_room(mut l: Link, name: str) -> u64 {
+    l.rooms.push(Room { name: name.clone() })
+    let r = l.rooms.len() - 1
+    let _ = l.room_of.insert(name.clone(), r)
+    r
+}
+
+priv fn most_align(l: Link, pieces: Vec<(u64, u64)>) -> u64 { let a: u64 = 1; for (o, s) in pieces { if l.objects[o].sections[s].align > a { a = l.objects[o].sections[s].align } }; a }
+
+priv fn lay_out(mut l: Link, script: Script) fails { Problem } {
+    let placed: Map<u64, bool> = Map.new()
+    // Choose first, so that sections the script doesn't mention are known before anything has a place.
+    let chosen: Vec<Vec<Vec<(u64, u64)>>> = []
+    for item in script.items {
+        let mine: Vec<Vec<(u64, u64)>> = []
+        if item is .Fill { target } { for step in target.steps { mine.push(match step { .Gather { names, sorted, .. } => gather(mut l, names, sorted, mut placed), _ => [] }) } }
+        chosen.push(mine)
+    }
+    // Constants with names of their own go in rooms of their own, after the other constants.
+    let extra: Vec<(str, Vec<(u64, u64)>)> = []
+    for o in 0..l.objects.len() {
+        for s in 0..l.objects[o].sections.len() {
+            let x = l.objects[o].sections[s].name.clone()
+            if !l.objects[o].sections[s].used || placed.contains((o << 32) | s) { continue }
+            if l.objects[o].sections[s].flags & (WRITABLE | CODE | PER_THREAD) != 0 { stop("the linker script has no place for $x")? }
+            let found = false
+            for k in 0..extra.len() { if extra[k].0 == x { extra[k].1.push((o, s)); found = true } }
+            if !found { extra.push((x, [(o, s)])) }
+        }
+    }
+    let into: Vec<str> = []
+    for i in 0..script.items.len() {
+        match script.items[i] {
+            .Put { step: .Set { name, more, value } } => {
+                let v = script_value(l, value)?
+                if name == "." { if more { v = l.here + v }; if v < l.here { stop("the linker script goes back")? }; l.here = v } else { script_name(mut l, name, v) }
+            }
+            .Put { .. } => stop("sections outside of any room")?
+            .Fill { target } => {
+                if target.into.len() > 0 { into = target.into.clone() }
+                let align: u64 = 1
+                for p in chosen[i] { let a = most_align(l, p); if a > align { align = a } }
+                if target.align is .Some(e) { let a = script_value(l, e)?; if a > align { align = a } }
+                let back = l.here
+                if target.address is .Some(e) { l.here = script_value(l, e)? }
+                l.here = round_up(l.here, align)
+                let r = open_room(mut l, target.name)
+                l.rooms[r].address = l.here
+                l.rooms[r].into = into.clone()
+                l.rooms[r].align = align
+                for k in 0..target.steps.len() {
+                    match target.steps[k] {
+                        .Set { name, more, value } => {
+                            let v = script_value(l, value)?
+                            if name == "." { if more { v = l.here + v }; if v < l.here { stop("the linker script goes back")? }; l.here = v } else { script_name(mut l, name, v) }
+                        }
+                        .Gather { .. } => { for (o, s) in chosen[i][k] { place_piece(mut l, r, o, s) } }
+                    }
+                    l.rooms[r].size = l.here - l.rooms[r].address
+                }
+                // Each thread has its own copy of these, somewhere else, so they don't take room here.
+                if l.rooms[r].flags & PER_THREAD != 0 {
+                    if align > l.threads_align { l.threads_align = align }
+                    if !l.rooms[r].solid { l.here = back }
+                }
+                if target.name == ".rodata" {
+                    for (name, pieces) in extra {
+                        l.here = round_up(l.here, most_align(l, pieces))
+                        let q = open_room(mut l, name)
+                        l.rooms[q].address = l.here
+                        l.rooms[q].into = into.clone()
+                        for (o, s) in pieces { place_piece(mut l, q, o, s) }
+                        l.rooms[q].size = l.here - l.rooms[q].address
+                    }
+                    extra = []
+                }
+            }
+        }
+    }
+    if extra.len() > 0 { stop("the linker script has no place for ${extra[0].0}")? }
+    // ARM keeps the first 16 bytes after the thread register free.
+    for r in l.rooms { if r.flags & PER_THREAD != 0 { l.threads_at = round_up(16, l.threads_align).wrapping_sub(r.address); break } }
+    for (name, e) in script.names { let v = script_value(l, e)?; script_name(mut l, name, v) }
+}
+
+/// What's in a room, with every address filled in.
+priv fn room_bytes(l: Link, r: u64, mut missing: Vec<str>) -> Vec<u8> fails { Problem } {
+    let out: Vec<u8> = Vec.with_capacity(l.rooms[r].size)
+    let base = l.rooms[r].address
+    for (o, s) in l.rooms[r].pieces {
+        let c = l.objects[o].sections[s]
+        while out.len() < c.address - base { if l.rooms[r].flags & CODE != 0 { let left = c.address - base - out.len(); if left >= 4 && out.len() & 3 == 0 { out.push_u32_le(DO_NOTHING); continue } }; out.push(0) }
+        if c.kind == SECTION_ZEROS { add_zeros(mut out, c.size); continue }
+        let d = c.data.clone()
+        for f in c.fixes {
+            let y = l.objects[o].symbols[f.symbol].clone()
+            let value: u64 = 0
+            let nobody = false
+            if y.bind == LOCAL && y.section == NOWHERE { stop("${l.objects[o].name}: a fix for nothing")? }
+            else if y.bind == LOCAL {
+                if y.section != ABSOLUTE && !l.objects[o].sections[y.section].used { stop("${l.objects[o].name}: ${y.name} was left out, but ${c.name} uses it")? }
+                value = symbol_address(l, o, f.symbol)
+            }
+            else if address_of(l, y.name) is .Some(v) { value = v }
+            else if y.bind == WEAK { nobody = true }
+            else { let already = false; for m in missing { if m == y.name { already = true } }; if !already { missing.push(y.name.clone()) }; continue }
+            value = value.wrapping_add(f.add)
+            if is_thread_fix(f.kind) { value = value.wrapping_add(l.threads_at) }
+            try { fill_in(mut d, f.at, f.kind, c.address.wrapping_add(f.at), value, nobody)? } catch { Problem { text } => stop("${l.objects[o].name}: ${c.name} uses ${y.name}: $text")? }
+        }
+        out.push_bytes(d.view_of())
+    }
+    while out.len() < l.rooms[r].size { out.push(0) }
+    out
+}
+
+/// Links files. `also` gives names other names, as the linker script can.
+priv fn link(script: Script, inputs: Vec<(str, Vec<u8>)>) -> Link fails { Problem } {
+    let l = Link {}
+    for (name, d) in inputs { join_input(mut l, name, d)? }
+    // Then what the script itself needs.
+    let needed: Vec<str> = []
+    for item in script.items { match item { .Put { step: .Set { value, .. } } => names_in(value, mut needed), .Fill { target } => { for s in target.steps { if s is .Set { value, .. } { names_in(value, mut needed) } } }, _ => () } }
+    for (_, e) in script.names { names_in(e, mut needed) }
+    needed.push(script.entry.clone())
+    for n in needed { if n != "" { want(mut l, n, false)? } }
+
+    let start: Vec<(u64, u64)> = []
+    for n in needed { if l.by_name.get_cloned(n) is .Some(i) { if l.names[i].state == FOUND { let s = l.objects[l.names[i].object].symbols[l.names[i].symbol].section; if s != ABSOLUTE { start.push((l.names[i].object, s)) } } } }
+    for o in 0..l.objects.len() {
+        for s in 0..l.objects[o].sections.len() {
+            let c = l.objects[o].sections[s]
+            if (c.flags & LOADED) == 0 || matches_any(script.dropped, c.name) { l.objects[o].sections[s].dropped = true; continue }
+            if c.kind == SECTION_SETUP { start.push((o, s)) }
+            for item in script.items { if item is .Fill { target } { for step in target.steps { if step is .Gather { names, keep: true, .. } { if matches_any(names, c.name) { start.push((o, s)) } } } } }
+        }
+    }
+    mark_used(mut l, start)
+    lay_out(mut l, script)?
+    l
+}

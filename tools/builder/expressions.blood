@@ -1,0 +1,161 @@
+/// Sums in assembly files and linker scripts, such as `(16 + 3 * 8)`, `2b - 1b` and `ADDR(.tbss) + 64`.
+namespace builder
+
+/// What's wrong with something we were given, in words.
+pub struct Problem { pub text: str }
+
+priv fn stop(text: str) fails { Problem } { fail Problem { text: text.clone() } }
+
+priv enum Expr {
+    Number { n: u64 }
+    Name { name: str }
+    /// A dot: the current place.
+    Here
+    Call { name: str, args: Vec<Expr> }
+    Two { op: u8, a: Box<Expr>, b: Box<Expr> }
+}
+
+priv const OP_ADD: u8 = 1
+priv const OP_TAKE: u8 = 2
+priv const OP_TIMES: u8 = 3
+priv const OP_OVER: u8 = 4
+priv const OP_LEFT: u8 = 5
+priv const OP_RIGHT: u8 = 6
+priv const OP_AND: u8 = 7
+priv const OP_OR: u8 = 8
+
+priv fn is_digit(c: u8) -> bool { c >= 48 && c <= 57 }
+priv fn is_name_start(c: u8) -> bool { (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 || c == 46 || c == 36 }
+priv fn is_name_byte(c: u8) -> bool { is_name_start(c) || is_digit(c) }
+priv fn is_space(c: u8) -> bool { c == 32 || c == 9 || c == 10 || c == 13 }
+
+priv fn skip_spaces(t: str, mut at: u64) { while at < t.len() && is_space(t.byte(at)) { at += 1 } }
+
+/// Whether `want` comes next. If so, `at` moves past it.
+priv fn take(t: str, mut at: u64, want: str) -> bool {
+    if t.len() - at < want.len() { return false }
+    for i in 0..want.len() { if t.byte(at + i) != want.byte(i) { return false } }
+    at += want.len()
+    true
+}
+
+priv fn take_name(t: str, mut at: u64) -> str {
+    let from = at
+    if at < t.len() && is_name_start(t.byte(at)) { while at < t.len() && is_name_byte(t.byte(at)) { at += 1 } }
+    t[from..at].clone()
+}
+
+priv fn trimmed(t: str) -> str {
+    let from: u64 = 0
+    let to = t.len()
+    while from < to && is_space(t.byte(from)) { from += 1 }
+    while to > from && is_space(t.byte(to - 1)) { to -= 1 }
+    t[from..to].clone()
+}
+
+priv fn hex_digit(c: u8) -> u64 {
+    if is_digit(c) { (c - 48).to_u64() } else if c >= 97 && c <= 102 { (c - 87).to_u64() } else if c >= 65 && c <= 70 { (c - 55).to_u64() } else { 99 }
+}
+
+/// A number, or a numbered label such as `1b`, which comes back as a name.
+priv fn read_number(t: str, mut at: u64) -> Expr fails { Problem } {
+    let from = at
+    let n: u64 = 0
+    if take(t, mut at, "0x") || take(t, mut at, "0X") {
+        let first = at
+        while at < t.len() && hex_digit(t.byte(at)) < 16 {
+            if n >> 60 != 0 { stop("a number that's too big")? }
+            n = n * 16 + hex_digit(t.byte(at))
+            at += 1
+        }
+        if at == first { stop("0x without digits")? }
+        return .Number { n }
+    }
+    while at < t.len() && is_digit(t.byte(at)) {
+        let d = (t.byte(at) - 48).to_u64()
+        if n > (18446744073709551615 - d) / 10 { stop("a number that's too big")? }
+        n = n * 10 + d
+        at += 1
+    }
+    if at < t.len() && (t.byte(at) == 98 || t.byte(at) == 102) && (at + 1 == t.len() || !is_name_byte(t.byte(at + 1))) {
+        at += 1
+        return .Name { name: t[from..at].clone() }
+    }
+    if at < t.len() && is_name_byte(t.byte(at)) { stop("'${t[from..at + 1]}' isn't a number")? }
+    .Number { n }
+}
+
+priv fn read_one(t: str, mut at: u64) -> Expr fails { Problem } {
+    skip_spaces(t, mut at)
+    if at >= t.len() { stop("something is missing at the end of '$t'")? }
+    let c = t.byte(at)
+    if c == 45 { at += 1; return .Two { op: OP_TAKE, a: Box.new(Expr.Number { n: 0 }), b: Box.new(read_one(t, mut at)?) } }
+    if c == 40 {
+        at += 1
+        let e = read_expr(t, mut at, 0)?
+        skip_spaces(t, mut at)
+        if !take(t, mut at, ")") { stop("a bracket isn't closed in '$t'")? }
+        return e
+    }
+    if c == 39 {
+        if at + 2 >= t.len() || t.byte(at + 2) != 39 { stop("a letter isn't closed in '$t'")? }
+        at += 3
+        return .Number { n: t.byte(at - 2).to_u64() }
+    }
+    if is_digit(c) { return read_number(t, mut at)? }
+    let name = take_name(t, mut at)
+    if name == "" { stop("can't read '${t[at..t.len()]}'")? }
+    if name == "." { return .Here }
+    let after = at
+    skip_spaces(t, mut at)
+    if take(t, mut at, "(") {
+        let args: Vec<Expr> = []
+        loop {
+            args.push(read_expr(t, mut at, 0)?)
+            skip_spaces(t, mut at)
+            if take(t, mut at, ")") { break }
+            if !take(t, mut at, ",") { stop("expected a comma in '$t'")? }
+        }
+        return .Call { name, args }
+    }
+    at = after
+    .Name { name }
+}
+
+/// Reads as much as makes one value. `least` is how tightly an operator has to bind to be part of it.
+priv fn read_expr(t: str, mut at: u64, least: u64) -> Expr fails { Problem } {
+    let left = read_one(t, mut at)?
+    loop {
+        skip_spaces(t, mut at)
+        let before = at
+        let (op, strength) = if take(t, mut at, "<<") { (OP_LEFT, 3u64) } else if take(t, mut at, ">>") { (OP_RIGHT, 3u64) }
+            else if take(t, mut at, "+") { (OP_ADD, 4u64) } else if take(t, mut at, "-") { (OP_TAKE, 4u64) }
+            else if take(t, mut at, "*") { (OP_TIMES, 5u64) } else if take(t, mut at, "/") { (OP_OVER, 5u64) }
+            else if take(t, mut at, "&") { (OP_AND, 2u64) } else if take(t, mut at, "|") { (OP_OR, 1u64) } else { (0u8, 0u64) }
+        if op == 0 || strength <= least { at = before; return left }
+        let right = read_expr(t, mut at, strength)?
+        left = Expr.Two { op, a: Box.new(left), b: Box.new(right) }
+    }
+}
+
+priv fn read_whole(t: str) -> Expr fails { Problem } {
+    let at: u64 = 0
+    let e = read_expr(t, mut at, 0)?
+    skip_spaces(t, mut at)
+    if at != t.len() { stop("can't read '${t[at..t.len()]}' in '$t'")? }
+    e
+}
+
+/// Two numbers combined. Sums wrap around, as the CPU's do.
+priv fn work_out(op: u8, a: u64, b: u64) -> u64 fails { Problem } {
+    if op == OP_ADD { return a.wrapping_add(b) }
+    if op == OP_TAKE { return a.wrapping_sub(b) }
+    if op == OP_TIMES { return a.wrapping_mul(b) }
+    if op == OP_OVER { if b == 0 { stop("a division by zero")? }; return a / b }
+    if op == OP_AND { return a & b }
+    if op == OP_OR { return a | b }
+    if b > 63 { stop("a shift by more than 63")? }
+    if op == OP_LEFT { a << b } else { a >> b }
+}
+
+priv fn round_up(n: u64, to: u64) -> u64 { if to < 2 { n } else { (n + to - 1) / to * to } }

@@ -5,7 +5,7 @@
 #   ./run.sh debug    to build with debug info and wait for a debugger on port 12399
 # See parallels.sh for running it in Parallels.
 # Set CORES=1 (up to 8, or more with `window`) to change how many CPU cores it has, and MEMORY=4 (up to 63) for gigabytes of memory.
-# Set BLOOD=/path/to/blood or LLVM_BIN=/path/to/llvm/bin to override the tools.
+# Set BLOOD=/path/to/blood to use another Blood. Only `debug` needs LLVM and Rust, and LLVM_BIN=/path/to/llvm/bin says where LLVM is.
 set -euo pipefail
 cd "$(dirname "$0")"
 MODE=${1:-run}
@@ -16,17 +16,18 @@ case $MODE in
 esac
 mkdir -p $OUT
 BLOOD=${BLOOD:-$PWD/toolchain/blood}
-CLANG=${LLVM_BIN:-/opt/homebrew/opt/llvm@23/bin}/clang
 QEMU=${QEMU:-qemu-system-aarch64}
-for t in "$BLOOD" "$CLANG" rustc "$QEMU"; do
-  command -v "$t" >/dev/null || { echo "BloodOS needs '$t', which isn't here" >&2; exit 1; }
-done
-RUST=$(rustc --print sysroot)/lib/rustlib
-LLD=$RUST/$(rustc -vV | sed -n 's/^host: //p')/bin/rust-lld
-BUILTINS=$(ls "$RUST"/aarch64-unknown-none/lib/libcompiler_builtins-*.rlib 2>/dev/null | head -1 || true)
-[ -n "$BUILTINS" ] || { echo "run: rustup target add aarch64-unknown-none" >&2; exit 1; }
+need() { command -v "$1" >/dev/null || { echo "BloodOS needs '$1', which isn't here" >&2; exit 1; }; }
+need "$BLOOD"
+[ $MODE = build ] || need "$QEMU"
 
 ./unsafe.sh
+
+# Our own assembler and linker, which are written in Blood.
+BUILDER=$PWD/build/builder
+if [ -n "$(find tools/builder toolchain/blood -newer $BUILDER 2>/dev/null || echo new)" ]; then
+  (cd tools/builder && "$BLOOD" build builder.main -o "$BUILDER")
+fi
 
 # Blood has no bare-metal target, so build an ARM Linux library and link it without Linux.
 (cd kernel && "$BLOOD" build bloodos.main ${BLOODFLAGS[@]+"${BLOODFLAGS[@]}"} --emit staticlib \
@@ -35,30 +36,39 @@ BUILTINS=$(ls "$RUST"/aarch64-unknown-none/lib/libcompiler_builtins-*.rlib 2>/de
 # The programs that run outside the kernel. They're all in one library, and each links its own part of it.
 mkdir -p $OUT/programs
 (cd programs && "$BLOOD" build programs.main --emit staticlib --target aarch64-unknown-linux-musl -o ../$OUT/libprograms.a)
-"$CLANG" --target=aarch64-none-elf -c programs/start.S -o $OUT/programs/start.o
+"$BUILDER" assemble boot/memory.S $OUT/memory.o
+"$BUILDER" assemble programs/start.S $OUT/programs/start.o
 for p in $(sed -n 's/^program \([a-z]*\)$/\1/p' boot/programs.S); do
-  "$LLD" -flavor gnu -T programs/program.ld --gc-sections --defsym=program_main=program_$p -z max-page-size=4096 \
-    $OUT/programs/start.o $OUT/libprograms.a "$BUILTINS" -o $OUT/programs/$p.elf
-  printf '\xb1' | dd of=$OUT/programs/$p.elf bs=1 seek=7 conv=notrunc 2>/dev/null # the mark that says it's for BloodOS
+  "$BUILDER" program programs/program.ld $OUT/programs/$p.elf $OUT/programs/start.o $OUT/memory.o $OUT/libprograms.a program_main=program_$p
 done
 
-OBJECTS=()
 # The machine's clock says what time it is in UTC. Tell the kernel how far this Mac is from that, in minutes.
 Z=$(date +%z)
 ZONE_MINUTES=$(( ${Z:0:1}(10#${Z:1:2} * 60 + 10#${Z:3:2}) ))
-for f in "$PWD"/boot/{start,cpu,programs}.S; do
-  o=$OUT/$(basename "${f%.*}").o
-  "$CLANG" --target=aarch64-none-elf "-DZONE_MINUTES=($ZONE_MINUTES)" -Wa,-I,$OUT -g -c "$f" -o "$o"
-  OBJECTS+=("$o")
-done
-"$LLD" -flavor gnu -T boot/link.ld --gc-sections "${OBJECTS[@]}" \
-  $OUT/libbloodos.a "$BUILTINS" -o $OUT/bloodos.elf
-# The same kernel inside a UEFI program, for machines with firmware, such as Parallels.
-"${CLANG%clang}llvm-objcopy" -O binary $OUT/bloodos.elf $OUT/bloodos.bin
-"$CLANG" --target=aarch64-unknown-windows -Wa,-I,$OUT -c boot/uefi.S -o $OUT/uefi.o
-mkdir -p $OUT/disk/EFI/BOOT
-"$LLD" -flavor link -subsystem:efi_application -entry:efi_main -nodefaultlib \
-  -out:$OUT/disk/EFI/BOOT/BOOTAA64.EFI $OUT/uefi.o
+KERNEL=()
+if [ $MODE = debug ]; then
+  # Our linker leaves out what a debugger needs, so this one still comes from LLVM's tools.
+  CLANG=${LLVM_BIN:-/opt/homebrew/opt/llvm@23/bin}/clang
+  need "$CLANG"; need rustc
+  LLD=$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | sed -n 's/^host: //p')/bin/rust-lld
+  for f in "$PWD"/boot/{start,cpu,programs,memory}.S; do
+    o=$OUT/$(basename "${f%.*}").o
+    "$CLANG" --target=aarch64-none-elf "-DZONE_MINUTES=($ZONE_MINUTES)" -Wa,-I,$OUT -g -c "$f" -o "$o"
+    KERNEL+=("$o")
+  done
+  "$LLD" -flavor gnu -T boot/link.ld --gc-sections "${KERNEL[@]}" $OUT/libbloodos.a -o $OUT/bloodos.elf
+else
+  for f in start cpu programs memory; do
+    "$BUILDER" assemble boot/$f.S $OUT/$f.o -I$OUT "-DZONE_MINUTES=($ZONE_MINUTES)"
+    KERNEL+=($OUT/$f.o)
+  done
+  "$BUILDER" link boot/link.ld $OUT/bloodos.elf "${KERNEL[@]}" $OUT/libbloodos.a
+  # The same kernel inside a UEFI program, for machines with firmware, such as Parallels.
+  "$BUILDER" memory boot/link.ld $OUT/bloodos.bin "${KERNEL[@]}" $OUT/libbloodos.a
+  "$BUILDER" assemble boot/uefi.S $OUT/uefi.o -I$OUT
+  mkdir -p $OUT/disk/EFI/BOOT
+  "$BUILDER" efi $OUT/uefi.o $OUT/disk/EFI/BOOT/BOOTAA64.EFI
+fi
 echo "built $OUT/bloodos.elf"
 [ $MODE = build ] && exit 0
 if [ $MODE = window ]; then

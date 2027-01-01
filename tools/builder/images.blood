@@ -1,0 +1,227 @@
+/// The finished files: a kernel or program as an ELF file, plain memory, and a UEFI program.
+namespace builder
+
+priv const PAGE: u64 = 4096
+
+/// One stretch of memory to load.
+priv struct Load { priv address: u64, priv flags: u32, priv align: u64, priv at: u64 = 0, priv stored: u64 = 0, priv size: u64 = 0, priv threads: bool = false }
+
+/// Every room's bytes. Rooms that are all zeros have none.
+priv fn all_bytes(l: Link) -> Vec<Vec<u8>> fails { Problem } {
+    let missing: Vec<str> = []
+    let out: Vec<Vec<u8>> = []
+    for r in 0..l.rooms.len() { out.push(if l.rooms[r].solid { room_bytes(l, r, mut missing)? } else { [] }) }
+    if missing.len() > 0 {
+        let list: str = ""
+        for i in 0..missing.len() { if i < 20 { list.push("\n  ${missing[i]}") } }
+        stop("nobody has ${missing.len()} of the things that are used:$list")?
+    }
+    out
+}
+
+/// Where the memory from the first room on ends, without the zeros at its end.
+priv fn memory_image(l: Link) -> Vec<u8> fails { Problem } {
+    let bytes = all_bytes(l)?
+    let out: Vec<u8> = []
+    let base: u64 = 0
+    let first = true
+    for r in 0..l.rooms.len() {
+        if !l.rooms[r].solid || l.rooms[r].size == 0 { continue }
+        if first { base = l.rooms[r].address; first = false }
+        add_zeros(mut out, l.rooms[r].address - base - out.len())
+        out.push_bytes(bytes[r].view_of())
+    }
+    out
+}
+
+/// An ELF file that runs. `mark` goes where ELF says which system a program is for.
+priv fn program_image(l: Link, script: Script, mark: u8) -> Vec<u8> fails { Problem } {
+    let bytes = all_bytes(l)?
+    let loads: Vec<Load> = []
+    let load_of: Vec<u64> = []
+    for s in script.segments { loads.push(Load { address: 0, flags: s.flags, align: 0, threads: s.threads }) }
+    for r in l.rooms {
+        let only_threads = r.flags & PER_THREAD != 0 && !r.solid
+        let flags: u32 = 4 | (if r.flags & WRITABLE != 0 { 2 } else { 0 }) | (if r.flags & CODE != 0 { 1 } else { 0 })
+        let which: u64 = loads.len()
+        if script.segments.len() > 0 {
+            // The script says which stretch.
+            which = 99999
+            for i in 0..script.segments.len() { for n in r.into { if script.segments[i].name == n && !script.segments[i].threads { which = i } } }
+            if which == 99999 { stop("${r.name} isn't in any segment")? }
+        } else if loads.len() > 0 && (loads[loads.len() - 1].flags == flags || r.size == 0 || only_threads) { which = loads.len() - 1 }
+        else { loads.push(Load { address: r.address, flags, align: 0 }) }
+        load_of.push(which)
+        if r.size == 0 || only_threads { continue }
+        if loads[which].align == 0 { loads[which].address = r.address; loads[which].align = PAGE }
+        if r.address < loads[which].address { stop("${r.name} comes before the start of its segment")? }
+        loads[which].size = r.address + r.size - loads[which].address
+        if r.solid { loads[which].stored = loads[which].size }
+    }
+    let threads = Load { address: 0, flags: 4, align: l.threads_align, threads: true }
+    let any = false
+    for r in l.rooms {
+        if r.flags & PER_THREAD == 0 { continue }
+        if !any { any = true; threads.address = r.address }
+        threads.size = r.address + r.size - threads.address
+        if r.solid { threads.stored = threads.size }
+    }
+
+    let out: Vec<u8> = []
+    add_zeros(mut out, 64 + 56 * (loads.len() + 1))
+    for i in 0..loads.len() {
+        if loads[i].threads || loads[i].align == 0 { continue }
+        // The file has to be as far into a page as the memory is.
+        pad_to(mut out, PAGE)
+        add_zeros(mut out, loads[i].address % PAGE)
+        loads[i].at = out.len()
+        for r in 0..l.rooms.len() {
+            if load_of[r] != i || bytes[r].len() == 0 { continue }
+            add_zeros(mut out, loads[i].at + (l.rooms[r].address - loads[i].address) - out.len())
+            out.push_bytes(bytes[r].view_of())
+        }
+        if any && threads.address >= loads[i].address && threads.address < loads[i].address + loads[i].size { threads.at = loads[i].at + (threads.address - loads[i].address) }
+    }
+
+    // Names for debuggers, and for finding out where a crash was.
+    let names: Vec<u8> = [0u8]
+    let heads: Vec<u8> = []
+    add_zeros(mut heads, 64)
+    for r in 0..l.rooms.len() {
+        let c = l.rooms[r]
+        let at = if loads[load_of[r]].align == 0 || c.address < loads[load_of[r]].address { 0 } else { loads[load_of[r]].at + (c.address - loads[load_of[r]].address) }
+        add_section_head(mut heads, add_text(mut names, c.name), if c.solid { 1 } else { SECTION_ZEROS }, c.flags | LOADED, c.address, at, c.size, 0, 0, c.align, 0)
+    }
+    let table: Vec<u8> = []
+    add_zeros(mut table, 24)
+    let count: u64 = 1
+    let locals: u64 = 1
+    for o in 0..l.objects.len() {
+        for s in l.objects[o].symbols {
+            if s.bind != LOCAL || s.name == "" || s.kind == 3 || s.section == NOWHERE || s.section >= l.objects[o].sections.len() || !l.objects[o].sections[s.section].used || s.name.contains("#") || s.name.starts_with("$") { continue }
+            let c = l.objects[o].sections[s.section]
+            add_symbol(mut table, add_text(mut names, s.name), Symbol { name: "", bind: LOCAL, kind: s.kind, section: room_number(l, c.address), value: c.address.wrapping_add(s.value).wrapping_sub(if s.kind == 6 { threads.address } else { 0 }), size: s.size })
+            count += 1
+            locals += 1
+        }
+    }
+    for (name, n) in l.by_name.entries() {
+        let v = l.names[n].clone()
+        if v.state == NAMED { add_symbol(mut table, add_text(mut names, name), Symbol { name: "", bind: SHARED, kind: 0, section: ABSOLUTE, value: v.value, size: 0 }); count += 1; continue }
+        if v.state != FOUND { continue }
+        let s = l.objects[v.object].symbols[v.symbol].clone()
+        if s.section >= l.objects[v.object].sections.len() || !l.objects[v.object].sections[s.section].used { continue }
+        let address = symbol_address(l, v.object, v.symbol)
+        add_symbol(mut table, add_text(mut names, name), Symbol { name: "", bind: SHARED, kind: s.kind, section: room_number(l, l.objects[v.object].sections[s.section].address), value: address.wrapping_sub(if s.kind == 6 { threads.address } else { 0 }), size: s.size })
+        count += 1
+    }
+    let rooms = l.rooms.len()
+    pad_to(mut out, 8)
+    add_section_head(mut heads, add_text(mut names, ".symtab"), SECTION_TABLE, 0, 0, out.len(), table.len(), rooms + 2, locals, 8, 24)
+    out.push_bytes(table.view_of())
+    let own = add_text(mut names, ".strtab")
+    add_section_head(mut heads, own, 3, 0, 0, out.len(), names.len(), 0, 0, 1, 0)
+    out.push_bytes(names.view_of())
+    pad_to(mut out, 8)
+
+    let parts: Vec<u8> = []
+    let n: u64 = 0
+    for p in loads { if !p.threads && p.align != 0 { add_part(mut parts, p, 1); n += 1 } }
+    if any { add_part(mut parts, threads, 7); n += 1 }
+    let entry = address_of(l, script.entry) ?? fail Problem { text: "nobody has ${script.entry}, where it should start" }
+    let head = elf_head(2, mark, entry, n, 64, out.len(), rooms + 3, rooms + 2)
+    for k in 0..64u64 { out[k] = head[k] }
+    for k in 0..parts.len() { out[64 + k] = parts[k] }
+    out.push_bytes(heads.view_of())
+    out
+}
+
+priv fn add_part(mut out: Vec<u8>, p: Load, kind: u32) {
+    out.push_u32_le(kind)
+    out.push_u32_le(p.flags)
+    for n in [p.at, p.address, p.address, p.stored, p.size, p.align] { out.push_u64_le(n) }
+}
+
+/// Which room an address is in, counted from 1.
+priv fn room_number(l: Link, address: u64) -> u64 {
+    for r in 0..l.rooms.len() { if address >= l.rooms[r].address && address < l.rooms[r].address + l.rooms[r].size { return r + 1 } }
+    ABSOLUTE
+}
+
+// ---- UEFI
+
+priv const EFI_BASE: u64 = 0x140000000
+
+priv const EFI_SCRIPT: str = """
+ENTRY(efi_main)
+SECTIONS {
+  . = 0x140001000;
+  .text : { *(.text .text.*) }
+  . = ALIGN(4096);
+  .data : { *(.data .rodata) }
+  .bss : { *(.bss) }
+}
+"""
+
+/// A program for UEFI firmware, in the format that Windows uses. The firmware can load it anywhere, so nothing in it may
+/// depend on its address.
+priv fn efi_image(d: Vec<u8>, name: str) -> Vec<u8> fails { Problem } {
+    let script = read_script(EFI_SCRIPT)?
+    let l = link(script, [(name.clone(), d.clone())])?
+    for o in l.objects { for s in o.sections { for f in s.fixes { if f.kind == FIX_ADDRESS64 || f.kind == FIX_ADDRESS32 { stop("$name has an address in it, so it could only run in one place")? } } } }
+    let bytes = all_bytes(l)?
+    let code = l.rooms[0].clone()
+    let data = l.rooms[1].clone()
+    let zeros = l.rooms[2].clone()
+    let code_stored = round_up(code.size, 512)
+    let data_stored = round_up(data.size, 512)
+    let data_all = zeros.address + zeros.size - data.address
+    let end = data.address + data_all - EFI_BASE
+    let entry = address_of(l, script.entry) ?? fail Problem { text: "$name has no efi_main" }
+
+    let out: Vec<u8> = [77u8, 90u8]
+    add_zeros(mut out, 58)
+    out.push_u32_le(64)
+    out.push_u32_le(0x4550)                         // "PE", then what it's for
+    out.push_u16_le(0xAA64)
+    out.push_u16_le(2)                              // sections
+    add_zeros(mut out, 12)
+    out.push_u16_le(240)                            // how long the next part is
+    out.push_u16_le(0x22)                           // it runs, and can be anywhere
+    out.push_u16_le(0x20B)
+    out.push_u16_le(0)
+    out.push_u32_le(code_stored.to_u32())
+    out.push_u32_le(data_stored.to_u32())
+    out.push_u32_le(0)
+    out.push_u32_le((entry - EFI_BASE).to_u32())
+    out.push_u32_le((code.address - EFI_BASE).to_u32())
+    out.push_u64_le(EFI_BASE)
+    out.push_u32_le(4096)
+    out.push_u32_le(512)
+    for n in [6u16, 0u16, 0u16, 0u16, 6u16, 0u16] { out.push_u16_le(n) }
+    out.push_u32_le(0)
+    out.push_u32_le(round_up(end, 4096).to_u32())
+    out.push_u32_le(1024)                           // these headers, rounded up
+    out.push_u32_le(0)
+    out.push_u16_le(10)                             // a UEFI application
+    out.push_u16_le(0x160)                          // it can be anywhere, and its data isn't code
+    for n in [1048576u64, 4096u64, 1048576u64, 4096u64] { out.push_u64_le(n) }
+    out.push_u32_le(0)
+    out.push_u32_le(16)
+    add_zeros(mut out, 128)
+    add_efi_section(mut out, ".text", code.size, code.address - EFI_BASE, code_stored, 1024, 0x60000020)
+    add_efi_section(mut out, ".data", data_all, data.address - EFI_BASE, data_stored, 1024 + code_stored, 0xC0000040)
+    pad_to(mut out, 1024)
+    out.push_bytes(bytes[0].view_of())
+    pad_to(mut out, 512)
+    out.push_bytes(bytes[1].view_of())
+    pad_to(mut out, 512)
+    out
+}
+
+priv fn add_efi_section(mut out: Vec<u8>, name: str, size: u64, address: u64, stored: u64, at: u64, flags: u32) {
+    for k in 0..8u64 { out.push(if k < name.len() { name.byte(k) } else { 0 }) }
+    for n in [size, address, stored, at] { out.push_u32_le(n.to_u32()) }
+    add_zeros(mut out, 12)
+    out.push_u32_le(flags)
+}

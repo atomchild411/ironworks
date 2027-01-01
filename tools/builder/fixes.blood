@@ -1,0 +1,93 @@
+/// Filling in addresses that weren't known when code was written. The numbers are from ARM's rules for ELF files.
+namespace builder
+
+priv const FIX_ADDRESS64: u32 = 257
+priv const FIX_ADDRESS32: u32 = 258
+priv const FIX_AWAY64: u32 = 260        // how far it is from here
+priv const FIX_AWAY32: u32 = 261
+priv const FIX_LOAD_NEAR: u32 = 273
+priv const FIX_NEAR: u32 = 274
+priv const FIX_PAGE: u32 = 275
+priv const FIX_PAGE_ANY: u32 = 276
+priv const FIX_LOW: u32 = 277
+priv const FIX_LOW1: u32 = 278
+priv const FIX_BIT_BRANCH: u32 = 279
+priv const FIX_IF_BRANCH: u32 = 280
+priv const FIX_JUMP: u32 = 282
+priv const FIX_CALL: u32 = 283
+priv const FIX_LOW2: u32 = 284
+priv const FIX_LOW4: u32 = 285
+priv const FIX_LOW8: u32 = 286
+priv const FIX_LOW16: u32 = 299
+priv const FIX_LISTED_PAGE: u32 = 311   // by way of a list of addresses, which we don't need
+priv const FIX_LISTED_LOW: u32 = 312
+priv const FIX_THREAD_PAGE: u32 = 541   // thread-local variables, in two styles
+priv const FIX_THREAD_LOW: u32 = 542
+priv const FIX_THREAD2_PAGE: u32 = 562
+priv const FIX_THREAD2_LOW: u32 = 563
+priv const FIX_THREAD2_ADD: u32 = 564
+priv const FIX_THREAD2_CALL: u32 = 569
+
+priv const DO_NOTHING: u32 = 0xD503201F
+
+priv fn word_at(d: Vec<u8>, at: u64) -> u32 { d[at].to_u32() | (d[at + 1].to_u32() << 8) | (d[at + 2].to_u32() << 16) | (d[at + 3].to_u32() << 24) }
+priv fn put_word(mut d: Vec<u8>, at: u64, w: u32) { for k in 0..4u64 { d[at + k] = ((w >> (k.to_u32() * 8)) & 255).to_u8() } }
+
+/// Whether a number, counted from 0 in both directions, fits in this many bits.
+priv fn fits(n: u64, bits: u64) -> bool { n.wrapping_add(1u64 << (bits - 1)) >> bits == 0 }
+
+priv fn is_thread_fix(kind: u32) -> bool { kind == FIX_THREAD_PAGE || kind == FIX_THREAD_LOW || kind == FIX_THREAD2_PAGE || kind == FIX_THREAD2_LOW || kind == FIX_THREAD2_ADD || kind == FIX_THREAD2_CALL }
+
+/// Fills in `value` at `at`, which the CPU will see at address `place`. For a thread-local variable, `value` is how far it is
+/// from the thread register. `missing` means nobody has the symbol and that's allowed: then its address is 0.
+priv fn fill_in(mut d: Vec<u8>, at: u64, kind: u32, place: u64, value: u64, missing: bool) fails { Problem } {
+    let size = if kind == FIX_ADDRESS64 || kind == FIX_AWAY64 { 8u64 } else { 4u64 }
+    if at > d.len() || d.len() - at < size { stop("a fix outside its section")? }
+    if size == 8 {
+        let v = if kind == FIX_AWAY64 { value.wrapping_sub(place) } else { value }
+        for k in 0..8u64 { d[at + k] = ((v >> (k * 8)) & 255).to_u8() }
+        return
+    }
+    let away = value.wrapping_sub(place)
+    if kind == FIX_ADDRESS32 { if value >> 32 != 0 { stop("an address that doesn't fit in 32 bits")? }; put_word(mut d, at, value.to_u32()); return }
+    if kind == FIX_AWAY32 { if !fits(away, 32) { stop("too far away for 32 bits")? }; put_word(mut d, at, (away & 0xFFFFFFFF).to_u32()); return }
+    if at & 3 != 0 { stop("an instruction in an odd place")? }
+    let w = word_at(d, at)
+    let low = (value & 4095).to_u32()
+    if kind == FIX_CALL || kind == FIX_JUMP {
+        // Calling something that isn't there does nothing: callers check for that first.
+        if missing { put_word(mut d, at, if kind == FIX_CALL { DO_NOTHING } else { 0x14000001u32 }); return }
+        if away & 3 != 0 || !fits(away, 28) { stop("a jump that's too far")? }
+        w = (w & 0xFC000000u32) | ((away >> 2) & 0x3FFFFFF).to_u32()
+    } else if kind == FIX_PAGE || kind == FIX_PAGE_ANY || kind == FIX_LISTED_PAGE || kind == FIX_NEAR {
+        if missing { put_word(mut d, at, 0xD2800000u32 | (w & 31)); return }
+        let n = if kind == FIX_NEAR { away } else { (value >> 12).wrapping_sub(place >> 12) }
+        if !fits(n, 21) { stop("an address that's too far")? }
+        w = (w & 0x9F00001Fu32) | ((n & 3).to_u32() << 29) | (((n >> 2) & 0x7FFFF).to_u32() << 5)
+    } else if kind == FIX_LISTED_LOW {
+        // Our addresses are all known by now, so work the address out instead of looking it up.
+        if (w & 0xFFC00000u32) != 0xF9400000u32 { stop("an unusual look-up of an address")? }
+        w = 0x91000000u32 | (w & 1023) | (low << 10)
+    } else if kind == FIX_LOW || kind == FIX_LOW1 { w = (w & 0xFFC003FFu32) | (low << 10) }
+    else if kind == FIX_LOW2 || kind == FIX_LOW4 || kind == FIX_LOW8 || kind == FIX_LOW16 {
+        let by = if kind == FIX_LOW2 { 1u32 } else if kind == FIX_LOW4 { 2u32 } else if kind == FIX_LOW8 { 3u32 } else { 4u32 }
+        if low & ((1u32 << by) - 1) != 0 { stop("something that isn't lined up as its code expects")? }
+        w = (w & 0xFFC003FFu32) | ((low >> by) << 10)
+    } else if kind == FIX_LOAD_NEAR || kind == FIX_IF_BRANCH {
+        if away & 3 != 0 || !fits(away, 21) { stop("a place that's too far")? }
+        w = (w & 0xFF00001Fu32) | (((away >> 2) & 0x7FFFF).to_u32() << 5)
+    } else if kind == FIX_BIT_BRANCH {
+        if away & 3 != 0 || !fits(away, 16) { stop("a place that's too far")? }
+        w = (w & 0xFFF8001Fu32) | (((away >> 2) & 0x3FFF).to_u32() << 5)
+    } else if is_thread_fix(kind) {
+        // Every thread-local variable is at a known distance from the thread register. So put that in the register
+        // with two instructions, instead of looking it up.
+        if value >> 32 != 0 { stop("too many thread-local variables")? }
+        let high = 0xD2A00000u32 | (((value >> 16) & 0xFFFF).to_u32() << 5)
+        let rest = 0xF2800000u32 | ((value & 0xFFFF).to_u32() << 5)
+        if kind == FIX_THREAD_PAGE { w = high | (w & 31) }
+        else if kind == FIX_THREAD_LOW { if (w >> 5) & 31 != w & 31 { stop("a thread-local variable's address in two registers")? }; w = rest | (w & 31) }
+        else if kind == FIX_THREAD2_PAGE { w = high } else if kind == FIX_THREAD2_LOW { w = rest } else { w = DO_NOTHING }
+    } else { stop("a kind of fix we don't know: ${kind}")? }
+    put_word(mut d, at, w)
+}

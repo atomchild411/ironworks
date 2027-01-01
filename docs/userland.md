@@ -161,14 +161,14 @@ What is missing, in order:
 4. **Faster code from Blood's generator. First part done, to be finished.** It keeps values in registers, drops work that
    isn't needed and uses 16-byte instructions for short runs of bytes. Lists, text and maps
    still take two to three times as long as with LLVM. What's left is listed under "Speed work still to do".
-5. **An assembler and a linker in Blood**, for our own assembly files, the kernel
-   image and the UEFI file.
+5. **An assembler and a linker in Blood. Done.** `tools/builder` turns our assembly files into object files,
+   links the kernel and the programs, and makes the UEFI file. `run.sh` uses it for every build but `debug`.
 6. **Build the kernel on BloodOS**, then the compiler. The proof is a compiler
    that builds itself and gets the same file twice.
 
 Steps 3 to 5 change Blood's compiler, so they need our own copy of it.
 
-### Where steps 3 and 4 stand
+### Where steps 3 to 5 stand
 
 Our copy of the compiler is `blood-bloodos`, next to this folder, on the branch `bloodos`. Setting
 `BLOOD_NATIVE_ARM64=1` turns the generator on. Without it, the compiler writes exactly what an unchanged one
@@ -178,11 +178,18 @@ With it on, Blood makes all 58 object files of the kernel's library and all 39 o
 of code that has something new in it goes to LLVM instead. `BLOOD_PACK=log` says so and why, so look there after
 changing the kernel, a program or Blood. `BLOOD_PACK=0` gives LLVM every batch.
 
-Three things still come from elsewhere:
-- clang assembles our `.S` files, and Rust's `lld` links everything. That is step 5.
-- `memcpy` and friends come from Rust's library.
-- The compiler still looks LLVM up when it starts, to tell its saved files apart. It won't run on BloodOS
-  until that goes.
+clang, lld and Rust's library are no longer used, but for the `debug` build. `memcpy` and friends are in `boot/memory.S`.
+One thing from outside is left: the compiler still looks LLVM up when it starts, to tell its saved files apart. It won't
+run on BloodOS until that goes.
+
+The assembler and linker know only what BloodOS uses, and stop with a message at anything else. They were compared with
+LLVM's: every assembly file gives the same bytes as clang, and the kernel and programs made by Blood's generator are
+the same as from lld, byte for byte. Code that LLVM made is linked a little differently, because ours doesn't need a table of
+addresses. There, each address was checked against lld's. Linking the kernel takes about a tenth of a second.
+
+What they don't do yet:
+- Debug information, so `./run.sh debug` still needs clang and lld.
+- Run on BloodOS. Only the file `main.blood` there deals with files and the command line, so that's what has to change.
 
 The code uses ARM's newer atomic instructions, so it needs ARMv8.1 or later. Every Apple silicon Mac has them.
 
@@ -208,7 +215,7 @@ ones that report crashes.
 
 #### Speed work still to do
 
-We're coming back to this after the assembler and linker. The goal is for BloodOS to use Blood's generator every day.
+This comes next, now that the assembler and linker are done. The goal is for BloodOS to use Blood's generator every day.
 
 - Sorting with a rule of your own, short lists, text and maps: two to three times LLVM's time. Most of it goes to
   small functions that are called instead of being placed inline: taking and giving back small blocks of memory,

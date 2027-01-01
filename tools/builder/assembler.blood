@@ -1,0 +1,465 @@
+/// The assembler: turns an assembly file into an object file. It knows what BloodOS's own files use, and stops at
+/// anything else. It writes what clang would, which is how it's tested.
+namespace builder
+
+/// A number, or how far it is from one or two labels. `plus` and `minus` are names, or "".
+priv struct Sum { priv n: u64 = 0, priv plus: str = "", priv minus: str = "" }
+
+priv struct Later { priv at: u64, priv kind: u32, priv sum: Sum }
+/// A number that `ldr x0, =number` loads from just after the code.
+priv struct Kept { priv sum: Sum, priv size: u64, priv users: Vec<u64> }
+
+priv struct Part {
+    priv name: str
+    priv flags: u64
+    /// Only zeros, which the file doesn't store.
+    priv zeros: bool
+    priv align: u64 = 1
+    priv size: u64 = 0
+    priv data: Vec<u8> = []
+    priv later: Vec<Later> = []
+    priv kept: Vec<Kept> = []
+}
+
+priv struct Macro { priv params: Vec<str>, priv lines: Vec<str> }
+
+priv struct Assembler {
+    priv parts: Vec<Part> = []
+    priv now: u64 = 0
+    priv before: Vec<u64> = []
+    priv by_name: Map<str, u64> = Map.new()
+    /// Each label's part and place in it.
+    priv labels: Map<str, (u64, u64)> = Map.new()
+    priv order: Vec<str> = []
+    priv shared: Map<str, bool> = Map.new()
+    /// How many times each numbered label has appeared.
+    priv numbered: Map<str, u64> = Map.new()
+    priv macros: Map<str, Macro> = Map.new()
+    priv defines: Map<str, str> = Map.new()
+    priv folders: Vec<str> = []
+}
+
+priv fn use_part(mut a: Assembler, name: str, flags: u64, zeros: bool) {
+    if a.by_name.get_cloned(name) is .Some(i) { a.now = i; return }
+    a.parts.push(Part { name: name.clone(), flags, zeros, align: if name == ".text" { 4 } else { 1 } })
+    a.now = a.parts.len() - 1
+    let _ = a.by_name.insert(name.clone(), a.now)
+}
+
+/// Goes to a section whose name says what it's for, or whose flags do.
+priv fn open_part(mut a: Assembler, name: str, flags: str) fails { Problem } {
+    let f: u64 = LOADED
+    if name == ".text" || name.starts_with(".text.") { f = LOADED | CODE }
+    else if name == ".data" || name == ".bss" { f = LOADED | WRITABLE }
+    else if name != ".rodata" && flags == "" { stop("the section $name needs flags")? }
+    if flags != "" {
+        let g: u64 = 0
+        for c in std.bytes.of_str(flags) { g = g | (if c == 97 { LOADED } else if c == 119 { WRITABLE } else if c == 120 { CODE } else { stop("a section flag we don't know: $flags")?; 0 }) }
+        f = g
+    }
+    use_part(mut a, name, f, name == ".bss")
+}
+
+priv fn add_byte(mut a: Assembler, b: u8) fails { Problem } {
+    let i = a.now
+    if a.parts[i].zeros { if b != 0 { stop("something other than zeros in ${a.parts[i].name}")? } } else { a.parts[i].data.push(b) }
+    a.parts[i].size += 1
+}
+
+priv fn add_word(mut a: Assembler, w: u32) fails { Problem } {
+    if a.parts[a.now].size & 3 != 0 { stop("an instruction in an odd place")? }
+    if a.parts[a.now].align < 4 { a.parts[a.now].align = 4 }
+    for k in 0..4u32 { add_byte(mut a, ((w >> (k * 8)) & 255).to_u8())? }
+}
+
+/// An instruction with an address to fill in later.
+priv fn add_word_for(mut a: Assembler, w: u32, kind: u32, sum: Sum) fails { Problem } {
+    let at = a.parts[a.now].size
+    add_word(mut a, w)?
+    a.parts[a.now].later.push(Later { at, kind, sum: sum.clone() })
+}
+
+priv fn line_up(mut a: Assembler, align: u64) fails { Problem } {
+    if align == 0 || align & (align - 1) != 0 { stop("an alignment of $align")? }
+    let i = a.now
+    if a.parts[i].align < align { a.parts[i].align = align }
+    let to = round_up(a.parts[i].size, align)
+    while a.parts[i].size < to {
+        if (a.parts[i].flags & CODE) != 0 && a.parts[i].size & 3 == 0 { add_word(mut a, DO_NOTHING)? } else { add_byte(mut a, 0)? }
+    }
+}
+
+priv fn put_label(mut a: Assembler, name: str) fails { Problem } {
+    let full = name.clone()
+    if is_digit(name.byte(0)) {
+        let n = (a.numbered.get_cloned(name) ?? 0) + 1
+        let _ = a.numbered.insert(name.clone(), n)
+        full = "$name#$n"
+    }
+    if a.labels.contains(full) { stop("the label $name is there twice")? }
+    let _ = a.labels.insert(full.clone(), (a.now, a.parts[a.now].size))
+    a.order.push(full)
+}
+
+/// What a name in a sum means. `1b` is the last label 1 before here, and `1f` the next one.
+priv fn label_name(a: Assembler, name: str) -> str fails { Problem } {
+    if !is_digit(name.byte(0)) { return name.clone() }
+    let number = name[0..name.len() - 1].clone()
+    let n = a.numbered.get_cloned(number) ?? 0
+    if name.ends_with("f") { return "$number#${n + 1}" }
+    if n == 0 { stop("there's no label $number before this")? }
+    "$number#$n"
+}
+
+priv fn sum_of(mut a: Assembler, e: Expr) -> Sum fails { Problem } {
+    match e {
+        .Number { n } => Sum { n }
+        .Name { name } => Sum { plus: label_name(a, name)? }
+        .Here => {
+            // A label nobody can name marks the spot.
+            let spot = "here#${a.labels.len()}"
+            let _ = a.labels.insert(spot.clone(), (a.now, a.parts[a.now].size))
+            Sum { plus: spot }
+        }
+        .Call { name, .. } => fail Problem { text: "$name(...) isn't something an assembly file can use" }
+        .Two { op, a: x, b: y } => {
+            let l = sum_of(mut a, x.view())?
+            let r = sum_of(mut a, y.view())?
+            if op == OP_ADD && r.plus == "" && r.minus == "" { return Sum { n: l.n.wrapping_add(r.n), plus: l.plus, minus: l.minus } }
+            if op == OP_ADD && l.plus == "" && l.minus == "" { return Sum { n: l.n.wrapping_add(r.n), plus: r.plus, minus: r.minus } }
+            if op == OP_TAKE && r.minus == "" && (r.plus == "" || l.minus == "") {
+                let n = l.n.wrapping_sub(r.n)
+                if r.plus == "" { return Sum { n, plus: l.plus, minus: l.minus } }
+                if a.labels.get_cloned(l.plus) is .Some((p, at)) { if a.labels.get_cloned(r.plus) is .Some((q, from)) { if p == q { return Sum { n: n.wrapping_add(at).wrapping_sub(from) } } } }
+                if l.plus != "" { return Sum { n, plus: l.plus, minus: r.plus } }
+            }
+            if l.plus != "" || r.plus != "" || l.minus != "" || r.minus != "" { stop("a sum with labels that can't be worked out")? }
+            Sum { n: work_out(op, l.n, r.n)? }
+        }
+    }
+}
+
+priv fn read_sum(mut a: Assembler, t: str) -> Sum fails { Problem } { let e = read_whole(t)?; sum_of(mut a, e)? }
+
+priv fn read_plain(mut a: Assembler, t: str) -> u64 fails { Problem } {
+    let s = read_sum(mut a, t)?
+    if s.plus != "" || s.minus != "" { stop("'$t' has to be a number that's already known")? }
+    s.n
+}
+
+/// Writes a number of `size` bytes, or leaves room for an address.
+priv fn add_number(mut a: Assembler, size: u64, s: Sum) fails { Problem } {
+    let at = a.parts[a.now].size
+    let n = s.n
+    if s.plus != "" {
+        if size < 4 { stop("an address in $size bytes")? }
+        let kind = if size == 8 { FIX_ADDRESS64 } else { FIX_ADDRESS32 }
+        let add = s.n
+        if s.minus != "" {
+            // How far it is from a label is how far it is from here, and then some.
+            let (p, from) = a.labels.get_cloned(s.minus) ?? fail Problem { text: "${s.minus} has to come before this" }
+            if p != a.now { stop("how far it is between two sections, seen from a third")? }
+            kind = if size == 8 { FIX_AWAY64 } else { FIX_AWAY32 }
+            add = add.wrapping_add(at).wrapping_sub(from)
+        }
+        a.parts[a.now].later.push(Later { at, kind, sum: Sum { n: add, plus: s.plus.clone() } })
+        n = 0
+    } else if s.minus != "" { stop("an address taken from a number")? }
+    else if size < 8 && n >> (size * 8) != 0 && !fits(n, size * 8) { stop("a number too big for $size bytes")? }
+    for k in 0..size { add_byte(mut a, ((n >> (k * 8)) & 255).to_u8())? }
+}
+
+/// Notes a number to put after the code, for an instruction at the current place to load.
+priv fn keep_number(mut a: Assembler, s: Sum, size: u64) {
+    let at = a.parts[a.now].size
+    for k in 0..a.parts[a.now].kept.len() {
+        let v = a.parts[a.now].kept[k].clone()
+        if v.size == size && v.sum.n == s.n && v.sum.plus == s.plus && v.sum.minus == s.minus { a.parts[a.now].kept[k].users.push(at); return }
+    }
+    a.parts[a.now].kept.push(Kept { sum: s.clone(), size, users: [at] })
+}
+
+priv fn put_kept_numbers(mut a: Assembler) fails { Problem } {
+    for i in 0..a.parts.len() {
+        a.now = i
+        let kept = a.parts[i].kept.clone()
+        for v in kept {
+            while a.parts[i].size % v.size != 0 { add_byte(mut a, 0)? }
+            if a.parts[i].align < v.size { a.parts[i].align = v.size }
+            let at = a.parts[i].size
+            add_number(mut a, v.size, v.sum)?
+            for user in v.users { fill_in(mut a.parts[i].data, user, FIX_LOAD_NEAR, user, at, false)? }
+        }
+    }
+}
+
+// ---- Lines
+
+/// Cuts text at commas that aren't inside brackets or quotes.
+priv fn split_commas(t: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    let depth: u64 = 0
+    let quote: u8 = 0
+    let i: u64 = 0
+    while i < t.len() {
+        let c = t.byte(i)
+        if quote != 0 { if c == 92 { i += 1 } else if c == quote { quote = 0 } }
+        else if c == 34 || c == 39 { quote = c }
+        else if c == 40 || c == 91 || c == 123 { depth += 1 }
+        else if (c == 41 || c == 93 || c == 125) && depth > 0 { depth -= 1 }
+        else if c == 44 && depth == 0 { out.push(trimmed(t[from..i].clone())); from = i + 1 }
+        i += 1
+    }
+    let last = trimmed(t[from..t.len()].clone())
+    if last != "" || out.len() > 0 { out.push(last) }
+    out
+}
+
+/// The file's lines, without comments.
+priv fn clean_lines(t: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let line: str = ""
+    let from: u64 = 0
+    let quote: u8 = 0
+    let i: u64 = 0
+    while i < t.len() {
+        let c = t.byte(i)
+        let next = if i + 1 < t.len() { t.byte(i + 1) } else { 0u8 }
+        if c == 10 { line.push(t[from..i]); out.push(trimmed(line)); line = ""; from = i + 1; quote = 0; i += 1; continue }
+        if quote != 0 { if c == 92 { i += 1 } else if c == quote { quote = 0 }; i += 1; continue }
+        if c == 34 || c == 39 { quote = c }
+        else if c == 47 && next == 47 { line.push(t[from..i]); while i < t.len() && t.byte(i) != 10 { i += 1 }; from = i; continue }
+        else if c == 47 && next == 42 {
+            line.push(t[from..i])
+            i += 2
+            while i + 1 < t.len() && !(t.byte(i) == 42 && t.byte(i + 1) == 47) { if t.byte(i) == 10 { out.push(trimmed(line)); line = "" }; i += 1 }
+            i += 2
+            from = if i < t.len() { i } else { t.len() }
+            continue
+        }
+        i += 1
+    }
+    line.push(t[from..t.len()])
+    out.push(trimmed(line))
+    out
+}
+
+/// Replaces names from `#define`. What they stand for may hold such names too.
+priv fn spell_out(a: Assembler, t: str, depth: u64) -> str {
+    if a.defines.is_empty() || depth > 8 { return t.clone() }
+    let out: str = ""
+    let from: u64 = 0
+    let quote: u8 = 0
+    let i: u64 = 0
+    while i < t.len() {
+        let c = t.byte(i)
+        if quote != 0 { if c == 92 { i += 1 } else if c == quote { quote = 0 }; i += 1; continue }
+        if c == 34 || c == 39 { quote = c; i += 1; continue }
+        if !is_name_byte(c) { i += 1; continue }
+        let start = i
+        while i < t.len() && is_name_byte(t.byte(i)) { i += 1 }
+        if a.defines.get_cloned(t[start..i]) is .Some(value) {
+            out.push(t[from..start])
+            out.push(spell_out(a, value, depth + 1))
+            from = i
+        }
+    }
+    out.push(t[from..t.len()])
+    out
+}
+
+/// A macro's line with the caller's words in place of \name. `\()` only marks where a name ends.
+priv fn fill_line(t: str, params: Vec<str>, given: Vec<str>) -> str fails { Problem } {
+    let out: str = ""
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < t.len() {
+        if t.byte(i) != 92 { i += 1; continue }
+        let after = i + 1
+        if take(t, mut after, "()") { out.push(t[from..i]); from = after; i = after; continue }
+        let to = after
+        while to < t.len() && is_name_byte(t.byte(to)) && t.byte(to) != 46 { to += 1 }
+        let found = false
+        for k in 0..params.len() {
+            if to > after && params[k] == t[after..to] {
+                if k >= given.len() { stop("the macro needs ${params.len()} words")? }
+                out.push(t[from..i])
+                out.push(given[k])
+                from = to
+                found = true
+            }
+        }
+        i = if found { to } else { i + 2 }
+    }
+    if from < t.len() { out.push(t[from..t.len()]) }
+    out
+}
+
+priv fn quoted(t: str) -> Vec<u8> fails { Problem } {
+    if t.len() < 2 || t.byte(0) != 34 || t.byte(t.len() - 1) != 34 { stop("expected text in quotes, not '$t'")? }
+    let out: Vec<u8> = []
+    let i: u64 = 1
+    while i + 1 < t.len() {
+        let c = t.byte(i)
+        if c == 92 {
+            i += 1
+            let e = t.byte(i)
+            c = if e == 110 { 10 } else if e == 116 { 9 } else if e == 48 { 0 } else if e == 34 || e == 92 { e } else { stop("a letter after \\ that we don't know")?; 0 }
+        }
+        out.push(c)
+        i += 1
+    }
+    out
+}
+
+/// Runs lines one after another. `depth` counts macros that use macros.
+priv fn run_lines(mut a: Assembler, lines: Vec<str>, name: str, depth: u64) needs { std.sys.Fs } fails { Problem } {
+    if depth > 20 { stop("$name: a macro that uses itself")? }
+    let i: u64 = 0
+    while i < lines.len() {
+        let line = lines[i].clone()
+        let number = i + 1
+        i += 1
+        if line == "" { continue }
+        if line.starts_with(".macro ") || line.starts_with(".rept ") {
+            let end = if line.starts_with(".macro ") { ".endm" } else { ".endr" }
+            let body: Vec<str> = []
+            while i < lines.len() && lines[i] != end { body.push(lines[i].clone()); i += 1 }
+            if i >= lines.len() { stop("$name:$number: there's no $end")? }
+            i += 1
+            try {
+                if end == ".endr" {
+                    let text = spell_out(a, line[6..line.len()].clone(), 0)
+                    let times = read_plain(mut a, text)?
+                    for _ in 0..times { run_lines(mut a, body, name, depth + 1)? }
+                } else {
+                    let rest = trimmed(line[7..line.len()].clone())
+                    let at: u64 = 0
+                    let own = take_name(rest, mut at)
+                    let _ = a.macros.insert(own, Macro { params: split_commas(rest[at..rest.len()].clone()), lines: body })
+                }
+            } catch { Problem { text } => stop("$name:$number: $text")? }
+            continue
+        }
+        try { run_line(mut a, line, name, depth)? } catch { Problem { text } => stop("$name:$number: $text")? }
+    }
+}
+
+priv fn run_line(mut a: Assembler, whole: str, file: str, depth: u64) needs { std.sys.Fs } fails { Problem } {
+    if whole.starts_with("#define ") {
+        let rest = trimmed(whole[8..whole.len()].clone())
+        let at: u64 = 0
+        let name = take_name(rest, mut at)
+        if name == "" { stop("a #define without a name")? }
+        let _ = a.defines.insert(name, trimmed(rest[at..rest.len()].clone()))
+        return
+    }
+    if whole.byte(0) == 35 { stop("only #define is known")? }
+    let t = spell_out(a, whole, 0)
+    let at: u64 = 0
+    loop {
+        // Labels come first, and there may be none.
+        skip_spaces(t, mut at)
+        let from = at
+        let to = at
+        while to < t.len() && is_name_byte(t.byte(to)) { to += 1 }
+        if to == from || to >= t.len() || t.byte(to) != 58 { break }
+        put_label(mut a, t[from..to].clone())?
+        at = to + 1
+    }
+    if at >= t.len() { return }
+    let op = take_name(t, mut at)
+    let args = split_commas(t[at..t.len()].clone())
+    if op == "" { stop("can't read '$t'")? }
+    if a.macros.contains(op) {
+        let m = a.macros.get_cloned(op) ?? fail Problem { text: "the macro $op is gone" }
+        let body: Vec<str> = []
+        for l in m.lines { body.push(fill_line(l, m.params, args)?) }
+        run_lines(mut a, body, "$file: $op", depth + 1)?
+        return
+    }
+    if op.byte(0) != 46 { add_instruction(mut a, op, args)?; return }
+    if op == ".text" || op == ".data" || op == ".bss" { open_part(mut a, op, "")?; return }
+    if op == ".popsection" { a.now = a.before.pop() ?? fail Problem { text: ".popsection without .pushsection" }; return }
+    if args.len() == 0 { stop("$op needs something after it")? }
+    if op == ".section" || op == ".pushsection" {
+        let flags: str = ""
+        if args.len() > 1 { let q = quoted(args[1])?; for c in q { flags.push(if c == 97 { "a" } else if c == 119 { "w" } else if c == 120 { "x" } else { "?" }) } }
+        let old = a.now
+        open_part(mut a, args[0], flags)?
+        if op == ".pushsection" { a.before.push(old) }
+    }
+    else if op == ".global" { for s in args { let _ = a.shared.insert(s.clone(), true) } }
+    else if op == ".balign" { let n = read_plain(mut a, args[0])?; line_up(mut a, n)? }
+    else if op == ".skip" {
+        let n = read_plain(mut a, args[0])?
+        if n > 1073741824 { stop(".skip of $n bytes")? }
+        for _ in 0..n { add_byte(mut a, 0)? }
+    }
+    else if op == ".quad" || op == ".long" || op == ".short" || op == ".byte" {
+        let size = if op == ".quad" { 8u64 } else if op == ".long" { 4u64 } else if op == ".short" { 2u64 } else { 1u64 }
+        for s in args { let v = read_sum(mut a, s)?; add_number(mut a, size, v)? }
+    }
+    else if op == ".ascii" || op == ".asciz" { for s in args { for c in quoted(s)? { add_byte(mut a, c)? }; if op == ".asciz" { add_byte(mut a, 0)? } } }
+    else if op == ".incbin" {
+        let path: str = ""
+        std.text.push_utf8(mut path, quoted(args[0])?.view_of()) ?? fail Problem { text: "a file name that isn't text" }
+        let found = false
+        for f in a.folders {
+            let full = if f == "" { path.clone() } else { "$f/$path" }
+            if !(std.sys.Fs.exists(full) ?? false) { continue }
+            let d = std.sys.Fs.read(full) ?? fail Problem { text: "can't read $full" }
+            if a.parts[a.now].zeros { stop("a file in ${a.parts[a.now].name}")? }
+            a.parts[a.now].data.push_bytes(d.view_of())
+            a.parts[a.now].size += d.len()
+            found = true
+            break
+        }
+        if !found { stop("there's no file $path")? }
+    }
+    else { stop("$op isn't known")? }
+}
+
+/// Assembles a file's text. `folders` is where `.incbin` looks for files.
+pub fn assemble(name: str, text: str, defines: Vec<(str, str)>, folders: Vec<str>) -> Vec<u8> needs { std.sys.Fs } fails { Problem } {
+    let a = Assembler { folders: folders.clone() }
+    for (k, v) in defines { let _ = a.defines.insert(k.clone(), v.clone()) }
+    open_part(mut a, ".text", "")?
+    run_lines(mut a, clean_lines(text), name, 0)?
+    put_kept_numbers(mut a)?
+
+    let o = Object { name: name.clone(), sections: [Section { name: "", kind: 0, flags: 0, align: 0, size: 0 }], symbols: [Symbol { name: "", bind: LOCAL, kind: 0, section: 0, value: 0, size: 0 }], groups: [] }
+    let number: Map<str, u64> = Map.new()
+    for round in 0..2u64 {
+        // ELF wants the labels that only this file uses before the shared ones.
+        for l in a.order {
+            let shared = a.shared.contains(l)
+            if shared != (round == 1) { continue }
+            let (p, at) = a.labels.get_cloned(l) ?? continue
+            let _ = number.insert(l.clone(), o.symbols.len())
+            o.symbols.push(Symbol { name: l.clone(), bind: if shared { SHARED } else { LOCAL }, kind: 0, section: p + 1, value: at, size: 0 })
+        }
+    }
+    for i in 0..a.parts.len() {
+        let later = a.parts[i].later.clone()
+        let s = Section { name: a.parts[i].name.clone(), kind: if a.parts[i].zeros { SECTION_ZEROS } else { 1u32 }, flags: a.parts[i].flags, align: a.parts[i].align, size: a.parts[i].size, data: a.parts[i].data.clone() }
+        for l in later {
+            let near = l.kind == FIX_JUMP || l.kind == FIX_CALL || l.kind == FIX_IF_BRANCH || l.kind == FIX_BIT_BRANCH || l.kind == FIX_LOAD_NEAR || l.kind == FIX_NEAR
+            if a.labels.get_cloned(l.sum.plus) is .Some((p, at)) {
+                // Shared labels are left to the linker, as clang does.
+                if p == i && near && !a.shared.contains(l.sum.plus) {
+                    try { fill_in(mut s.data, l.at, l.kind, l.at, at.wrapping_add(l.sum.n), false)? } catch { Problem { text } => stop("$name: ${l.sum.plus}: $text")? }
+                    continue
+                }
+            } else if l.sum.plus.contains("#") { stop("$name: there's no label ${l.sum.plus[0..1]} after where it's used")? }
+            if !number.contains(l.sum.plus) {
+                let _ = number.insert(l.sum.plus.clone(), o.symbols.len())
+                o.symbols.push(Symbol { name: l.sum.plus.clone(), bind: SHARED, kind: 0, section: NOWHERE, value: 0, size: 0 })
+            }
+            s.fixes.push(Fix { at: l.at, kind: l.kind, symbol: number.get_cloned(l.sum.plus) ?? 0, add: l.sum.n })
+        }
+        o.sections.push(s)
+    }
+    write_object(o)
+}

@@ -1,0 +1,495 @@
+/// ARM instructions as 32-bit words. ARM's manual gives each one's bits. Registers take 5 bits each: usually the
+/// one that gets the result at bit 0, then the first operand at bit 5 and the second at bit 16.
+namespace builder
+
+/// `kind` is the letter a register starts with: x for 64 bits, w for 32, and d, q and v for the floating point ones.
+@derive(Copy)
+priv struct Register { priv kind: u8, priv n: u32, priv stack: bool }
+
+priv const KIND_X: u8 = 120
+priv const KIND_W: u8 = 119
+priv const KIND_D: u8 = 100
+priv const KIND_Q: u8 = 113
+
+priv fn register(t: str) -> Option<Register> {
+    if t == "sp" { return .Some(Register { kind: KIND_X, n: 31, stack: true }) }
+    if t == "xzr" { return .Some(Register { kind: KIND_X, n: 31, stack: false }) }
+    if t == "wzr" { return .Some(Register { kind: KIND_W, n: 31, stack: false }) }
+    if t.len() < 2 || t.len() > 3 { return .None }
+    let kind = t.byte(0)
+    if kind != KIND_X && kind != KIND_W && kind != KIND_D && kind != KIND_Q { return .None }
+    let n: u32 = 0
+    for i in 1..t.len() { if !is_digit(t.byte(i)) { return .None }; n = n * 10 + (t.byte(i) - 48).to_u32() }
+    if n > 31 || (n == 31 && (kind == KIND_X || kind == KIND_W)) { return .None }
+    .Some(Register { kind, n, stack: false })
+}
+
+/// A general register: x or w.
+priv fn general(args: Vec<str>, i: u64) -> Register fails { Problem } {
+    if i >= args.len() { stop("a register is missing")? }
+    let r = register(args[i]) ?? fail Problem { text: "expected a register, not '${args[i]}'" }
+    if r.kind != KIND_X && r.kind != KIND_W { stop("'${args[i]}' can't be used here")? }
+    r
+}
+
+/// Bit 31 of most instructions says whether they work on 64 bits.
+priv fn wide(r: Register) -> u32 { if r.kind == KIND_X { 0x80000000u32 } else { 0u32 } }
+
+priv fn same_size(a: Register, b: Register) fails { Problem } { if a.kind != b.kind { stop("registers of different sizes")? } }
+
+priv fn no_stack(r: Register) fails { Problem } { if r.stack { stop("sp can't be used here")? } }
+
+/// A number after `#`, which may be left out.
+priv fn plain(mut a: Assembler, args: Vec<str>, i: u64) -> u64 fails { Problem } {
+    if i >= args.len() { stop("a number is missing")? }
+    let t = if args[i].starts_with("#") { args[i][1..args[i].len()].clone() } else { args[i].clone() }
+    read_plain(mut a, t)?
+}
+
+priv fn condition(t: str) -> u32 fails { Problem } {
+    let names = ["eq", "ne", "hs", "lo", "mi", "pl", "vs", "vc", "hi", "ls", "ge", "lt", "gt", "le"]
+    for i in 0..14u64 { if names[i] == t { return i.to_u32() } }
+    fail Problem { text: "$t isn't a condition" }
+}
+
+/// The CPU's control registers: five numbers each, which the manual calls op0, op1, CRn, CRm and op2.
+priv fn control_register(t: str) -> u32 fails { Problem } {
+    let numbers: (u32, u32, u32, u32, u32) = match t {
+        "sctlr_el1" => (3, 0, 1, 0, 0)
+        "cpacr_el1" => (3, 0, 1, 0, 2)
+        "ttbr0_el1" => (3, 0, 2, 0, 0)
+        "tcr_el1" => (3, 0, 2, 0, 2)
+        "spsr_el1" => (3, 0, 4, 0, 0)
+        "elr_el1" => (3, 0, 4, 0, 1)
+        "sp_el0" => (3, 0, 4, 1, 0)
+        "esr_el1" => (3, 0, 5, 2, 0)
+        "far_el1" => (3, 0, 6, 0, 0)
+        "mair_el1" => (3, 0, 10, 2, 0)
+        "vbar_el1" => (3, 0, 12, 0, 0)
+        "tpidr_el1" => (3, 0, 13, 0, 4)
+        "tpidr_el0" => (3, 3, 13, 0, 2)
+        "tpidrro_el0" => (3, 3, 13, 0, 3)
+        "daif" => (3, 3, 4, 2, 1)
+        "fpcr" => (3, 3, 4, 4, 0)
+        "fpsr" => (3, 3, 4, 4, 1)
+        "mpidr_el1" => (3, 0, 0, 0, 5)
+        "id_aa64dfr0_el1" => (3, 0, 0, 5, 0)
+        "pmuserenr_el0" => (3, 3, 9, 14, 0)
+        "cntkctl_el1" => (3, 0, 14, 1, 0)
+        "cntfrq_el0" => (3, 3, 14, 0, 0)
+        "cntvct_el0" => (3, 3, 14, 0, 2)
+        "cntv_ctl_el0" => (3, 3, 14, 3, 1)
+        "cntv_cval_el0" => (3, 3, 14, 3, 2)
+        "icc_pmr_el1" => (3, 0, 4, 6, 0)
+        "icc_sgi1r_el1" => (3, 0, 12, 11, 5)
+        "icc_iar1_el1" => (3, 0, 12, 12, 0)
+        "icc_eoir1_el1" => (3, 0, 12, 12, 1)
+        "icc_ctlr_el1" => (3, 0, 12, 12, 4)
+        "icc_sre_el1" => (3, 0, 12, 12, 5)
+        "icc_igrpen1_el1" => (3, 0, 12, 12, 7)
+        _ => (0, 0, 0, 0, 0)
+    }
+    let (a, b, c, d, e) = numbers
+    if a == 0 { stop("the control register $t isn't known")? }
+    let word: u32 = (a << 19) | (b << 16) | (c << 12) | (d << 8) | (e << 5)
+    word
+}
+
+/// Work on caches and on remembered address translations. The flag says whether it takes an address.
+priv fn upkeep(op: str, what: str) -> (u32, bool) fails { Problem } {
+    let numbers: (u32, u32, u32, u32, bool) = match "$op $what" {
+        "ic ialluis" => (0, 7, 1, 0, false)
+        "ic iallu" => (0, 7, 5, 0, false)
+        "dc cvac" => (3, 7, 10, 1, true)
+        "dc cvau" => (3, 7, 11, 1, true)
+        "tlbi vmalle1" => (0, 8, 7, 0, false)
+        "tlbi aside1is" => (0, 8, 3, 2, true)
+        "tlbi vaae1is" => (0, 8, 3, 3, true)
+        _ => (0, 0, 0, 0, false)
+    }
+    let (b, c, d, e, takes) = numbers
+    if c == 0 { stop("$op $what isn't known")? }
+    let word: u32 = 0xD5080000 | (b << 16) | (c << 12) | (d << 8) | (e << 5)
+    (word, takes)
+}
+
+/// `and`, `orr` and friends take a number only if it's a row of ones, perhaps turned around and repeated.
+/// Answers with the bits that describe it, at the place where the instruction has them.
+priv fn pattern_bits(n: u64, big: bool) -> Option<u32> {
+    let v = if big { n } else { (n & 0xFFFFFFFF) | (n << 32) }
+    if !big && n >> 32 != 0 { return .None }
+    let size: u64 = 2
+    while size <= 64 {
+        let mask = if size == 64 { 0xFFFFFFFFFFFFFFFFu64 } else { (1u64 << size) - 1 }
+        let one = v & mask
+        let repeats = true
+        let at = size
+        while at < 64 { if (v >> at) & mask != one { repeats = false }; at += size }
+        if repeats {
+            for ones in 1..size {
+                let row = (1u64 << ones) - 1
+                for turn in 0..size {
+                    let turned = if turn == 0 { row } else { ((row >> turn) | (row << (size - turn))) & mask }
+                    if turned == one {
+                        let s = if size == 64 { ones - 1 } else { ((63 - (size * 2 - 1)) & 63) | (ones - 1) }
+                        if size == 32 { s = ones - 1 }
+                        return .Some(((if size == 64 { 1u64 } else { 0u64 }) << 22 | (turn << 16) | (s << 10)).to_u32())
+                    }
+                }
+            }
+            return .None
+        }
+        size *= 2
+    }
+    .None
+}
+
+priv fn move_number(mut a: Assembler, to: Register, number: u64) fails { Problem } {
+    let big = to.kind == KIND_X
+    let n = if big { number } else { number & 0xFFFFFFFF }
+    if !big && number >> 32 != 0 && !fits(number, 32) { stop("a number too big for a w register")? }
+    let not = if big { ~n } else { (~n) & 0xFFFFFFFF }
+    for quarter in 0..(if big { 4u64 } else { 2u64 }) {
+        let by = quarter * 16
+        if n & ~(0xFFFFu64 << by) == 0 { add_word(mut a, 0x52800000u32 | wide(to) | (quarter.to_u32() << 21) | ((n >> by).to_u32() << 5) | to.n)?; return }
+    }
+    for quarter in 0..(if big { 4u64 } else { 2u64 }) {
+        let by = quarter * 16
+        if not & ~(0xFFFFu64 << by) == 0 { add_word(mut a, 0x12800000u32 | wide(to) | (quarter.to_u32() << 21) | ((not >> by).to_u32() << 5) | to.n)?; return }
+    }
+    let bits = pattern_bits(n, big) ?? fail Problem { text: "a number that mov can't make: use ldr and =" }
+    add_word(mut a, 0x320003E0u32 | wide(to) | bits | to.n)?
+}
+
+/// `add`, `sub`, and the ones that only compare. `base` is the word for two registers.
+priv fn add_or_take(mut a: Assembler, base: u32, d: Register, n: Register, args: Vec<str>, i: u64) fails { Problem } {
+    same_size(d, n)?
+    if i >= args.len() { stop("something to add or take is missing")? }
+    if args[i].starts_with(":lo12:") {
+        let s = read_sum(mut a, args[i][6..args[i].len()].clone())?
+        add_word_for(mut a, 0x11000000u32 | (base & 0x60000000u32) | wide(d) | (n.n << 5) | d.n, FIX_LOW, s)?
+        return
+    }
+    if register(args[i]) is .Some(m) {
+        same_size(n, m)?
+        no_stack(m)?
+        let by: u32 = 0
+        if i + 1 < args.len() {
+            if !args[i + 1].starts_with("lsl ") { stop("only lsl is known here")? }
+            by = (read_plain(mut a, trimmed(args[i + 1][4..args[i + 1].len()].clone().replace("#", "")))? & 63).to_u32()
+        }
+        // With sp, the CPU wants another form of the same instruction.
+        if d.stack || n.stack {
+            if by > 4 { stop("too big a shift with sp")? }
+            add_word(mut a, 0x0B200000u32 | base | wide(d) | (m.n << 16) | (if d.kind == KIND_X { 0x6000u32 } else { 0x4000u32 }) | (by << 10) | (n.n << 5) | d.n)?
+        } else { add_word(mut a, 0x0B000000u32 | base | wide(d) | (m.n << 16) | (by << 10) | (n.n << 5) | d.n)? }
+        return
+    }
+    let v = plain(mut a, args, i)?
+    let high: u32 = 0
+    if v > 4095 { if v & 4095 != 0 || v >> 24 != 0 { stop("$v is too big for one instruction")? }; v = v >> 12; high = 1u32 << 22 }
+    add_word(mut a, 0x11000000u32 | (base & 0x60000000u32) | wide(d) | high | (v.to_u32() << 10) | (n.n << 5) | d.n)?
+}
+
+/// `and`, `orr`, `bic` and `tst`.
+priv fn bits_of(mut a: Assembler, base: u32, flip: bool, d: Register, n: Register, args: Vec<str>, i: u64) fails { Problem } {
+    same_size(d, n)?
+    no_stack(n)?
+    if i >= args.len() { stop("a register or number is missing")? }
+    if register(args[i]) is .Some(m) {
+        same_size(n, m)?
+        no_stack(m)?
+        add_word(mut a, 0x0A000000u32 | base | wide(d) | (if flip { 1u32 << 21 } else { 0u32 }) | (m.n << 16) | (n.n << 5) | d.n)?
+        return
+    }
+    let big = d.kind == KIND_X
+    let v = plain(mut a, args, i)?
+    if flip { v = if big { ~v } else { (~v) & 0xFFFFFFFF } }
+    let bits = pattern_bits(v, big) ?? fail Problem { text: "a number that this instruction can't hold" }
+    add_word(mut a, 0x12000000u32 | base | wide(d) | bits | (n.n << 5) | d.n)?
+}
+
+/// Where a load or store goes: a register with an address, a number to add, and when. `when` is 0 for only this time,
+/// 1 to change the register before, and 2 for after.
+priv struct Place { priv base: Register, priv add: u64, priv when: u8, priv low: str }
+
+priv fn place(mut a: Assembler, args: Vec<str>, i: u64) -> Place fails { Problem } {
+    if i >= args.len() { stop("an address is missing")? }
+    let t = args[i].clone()
+    let before = t.ends_with("]!")
+    if !t.starts_with("[") || (!before && !t.ends_with("]")) { stop("expected an address in [ ], not '$t'")? }
+    let inside = split_commas(t[1..t.len() - (if before { 2 } else { 1 })].clone())
+    let base = general(inside, 0)?
+    if base.kind != KIND_X { stop("an address in a w register")? }
+    let p = Place { base, add: 0, when: if before { 1 } else { 0 }, low: "" }
+    if inside.len() > 2 { stop("too much in [ ]")? }
+    if inside.len() == 2 { if inside[1].starts_with(":lo12:") { p.low = inside[1][6..inside[1].len()].clone() } else { p.add = plain(mut a, inside, 1)? } }
+    if i + 1 < args.len() {
+        if before || inside.len() > 1 { stop("two numbers to add to an address")? }
+        p.when = 2
+        p.add = plain(mut a, args, i + 1)?
+    }
+    p
+}
+
+/// Loads and stores of one register. `size` is how many bytes, as a power of two.
+priv fn load_or_store(mut a: Assembler, load: bool, size: u32, r: Register, args: Vec<str>) fails { Problem } {
+    no_stack(r)?
+    let p = place(mut a, args, 1)?
+    let float = r.kind == KIND_D || r.kind == KIND_Q
+    let w = (if size == 4 { 0u32 } else { size << 30 }) | (if float { 1u32 << 26 } else { 0u32 }) | (if size == 4 { 2u32 << 22 } else { 0u32 }) | (if load { 1u32 << 22 } else { 0u32 }) | (p.base.n << 5) | r.n
+    if p.low != "" {
+        let kind = if size == 0 { FIX_LOW1 } else if size == 1 { FIX_LOW2 } else if size == 2 { FIX_LOW4 } else if size == 3 { FIX_LOW8 } else { FIX_LOW16 }
+        let s = read_sum(mut a, p.low)?
+        add_word_for(mut a, 0x39000000u32 | w, kind, s)?
+        return
+    }
+    let step = 1u64 << size
+    if p.when == 0 && p.add % step == 0 && p.add / step < 4096 { add_word(mut a, 0x39000000u32 | w | ((p.add / step).to_u32() << 10))?; return }
+    if !fits(p.add, 9) { stop("an address too far from its register")? }
+    add_word(mut a, 0x38000000u32 | w | ((p.add & 511).to_u32() << 12) | (if p.when == 1 { 0xC00u32 } else if p.when == 2 { 0x400u32 } else { 0u32 }))?
+}
+
+/// Loads and stores of two registers at once.
+priv fn load_or_store_two(mut a: Assembler, load: bool, args: Vec<str>) fails { Problem } {
+    if args.len() < 3 { stop("two registers and an address are needed")? }
+    let r = register(args[0]) ?? fail Problem { text: "expected a register, not '${args[0]}'" }
+    let s = register(args[1]) ?? fail Problem { text: "expected a register, not '${args[1]}'" }
+    same_size(r, s)?
+    no_stack(r)?
+    no_stack(s)?
+    if load && r.n == s.n { stop("both registers are the same")? }
+    let p = place(mut a, args, 2)?
+    if p.low != "" { stop("only one register can be loaded that way")? }
+    let (base, step) = if r.kind == KIND_X { (0xA8000000u32, 8u64) } else if r.kind == KIND_W { (0x28000000u32, 4u64) } else if r.kind == KIND_D { (0x6C000000u32, 8u64) } else { (0xAC000000u32, 16u64) }
+    let n = p.add.wrapping_add(step * 64)
+    if n % step != 0 || n / step > 127 { stop("an address too far from its register")? }
+    let steps = ((n / step + 64) & 127).to_u32()
+    add_word(mut a, base | (if p.when == 1 { 3u32 << 23 } else if p.when == 2 { 1u32 << 23 } else { 2u32 << 23 }) | (if load { 1u32 << 22 } else { 0u32 }) | (steps << 15) | (s.n << 10) | (p.base.n << 5) | r.n)?
+}
+
+/// `{v0.2d-v3.2d}`, four registers in a row. Answers with the first one's number.
+priv fn four_registers(t: str) -> u32 fails { Problem } {
+    for n in 0..32u64 { if t[1..t.len()] == "v${n}.2d-v${(n + 3) % 32}.2d${t[t.len() - 1..t.len()]}" { return n.to_u32() } }
+    fail Problem { text: "only four registers in a row are known, such as v0.2d to v3.2d" }
+}
+
+priv fn jump_to(mut a: Assembler, w: u32, kind: u32, args: Vec<str>, i: u64) fails { Problem } {
+    if i + 1 != args.len() { stop("expected one place to jump to")? }
+    let s = read_sum(mut a, args[i])?
+    if s.plus == "" || s.minus != "" { stop("a jump to a number")? }
+    add_word_for(mut a, w, kind, s)?
+}
+
+/// How many operands an instruction has to have, so that nothing extra goes unnoticed.
+priv fn count(args: Vec<str>, least: u64, most: u64) fails { Problem } { if args.len() < least || args.len() > most { stop("${args.len()} operands, which is too many or too few")? } }
+
+priv fn add_instruction(mut a: Assembler, op: str, args: Vec<str>) fails { Problem } {
+    match op {
+        "ret" => { count(args, 0, 0)?; add_word(mut a, 0xD65F03C0)? }
+        "eret" => { count(args, 0, 0)?; add_word(mut a, 0xD69F03E0)? }
+        "nop" => { count(args, 0, 0)?; add_word(mut a, DO_NOTHING)? }
+        "wfe" => { count(args, 0, 0)?; add_word(mut a, 0xD503205F)? }
+        "wfi" => { count(args, 0, 0)?; add_word(mut a, 0xD503207F)? }
+        "isb" => { count(args, 0, 0)?; add_word(mut a, 0xD5033FDF)? }
+        "dsb" => {
+            count(args, 1, 1)?
+            let what: u32 = if args[0] == "sy" { 15 } else if args[0] == "ish" { 11 } else if args[0] == "ishst" { 10 } else { stop("dsb ${args[0]} isn't known")?; 0 }
+            add_word(mut a, 0xD503309Fu32 | (what << 8))?
+        }
+        "svc" | "hvc" | "smc" | "brk" => {
+            count(args, 1, 1)?
+            let n = plain(mut a, args, 0)?
+            if n > 65535 { stop("a number too big for $op")? }
+            add_word(mut a, (if op == "svc" { 0xD4000001u32 } else if op == "hvc" { 0xD4000002u32 } else if op == "smc" { 0xD4000003u32 } else { 0xD4200000u32 }) | (n.to_u32() << 5))?
+        }
+        "b" => jump_to(mut a, 0x14000000, FIX_JUMP, args, 0)?
+        "bl" => jump_to(mut a, 0x94000000, FIX_CALL, args, 0)?
+        "br" | "blr" => {
+            count(args, 1, 1)?
+            let r = general(args, 0)?
+            if r.kind != KIND_X || r.stack { stop("$op needs an x register")? }
+            add_word(mut a, (if op == "br" { 0xD61F0000u32 } else { 0xD63F0000u32 }) | (r.n << 5))?
+        }
+        "cbz" | "cbnz" => {
+            let r = general(args, 0)?
+            no_stack(r)?
+            jump_to(mut a, (if op == "cbz" { 0x34000000u32 } else { 0x35000000u32 }) | wide(r) | r.n, FIX_IF_BRANCH, args, 1)?
+        }
+        "tbz" | "tbnz" => {
+            let r = general(args, 0)?
+            no_stack(r)?
+            let bit = plain(mut a, args, 1)?.to_u32()
+            if bit > 63 || (bit > 31 && r.kind == KIND_W) { stop("there's no bit $bit")? }
+            jump_to(mut a, (if op == "tbz" { 0x36000000u32 } else { 0x37000000u32 }) | ((bit >> 5) << 31) | ((bit & 31) << 19) | r.n, FIX_BIT_BRANCH, args, 2)?
+        }
+        "adr" | "adrp" => {
+            count(args, 2, 2)?
+            let r = general(args, 0)?
+            if r.kind != KIND_X || r.stack { stop("$op needs an x register")? }
+            let s = read_sum(mut a, args[1])?
+            add_word_for(mut a, (if op == "adr" { 0x10000000u32 } else { 0x90000000u32 }) | r.n, if op == "adr" { FIX_NEAR } else { FIX_PAGE }, s)?
+        }
+        "mov" => {
+            count(args, 2, 2)?
+            let d = general(args, 0)?
+            if register(args[1]) is .Some(_) {
+                let n = general(args, 1)?
+                same_size(d, n)?
+                if d.stack || n.stack { add_word(mut a, 0x11000000u32 | wide(d) | (n.n << 5) | d.n)? } else { add_word(mut a, 0x2A0003E0u32 | wide(d) | (n.n << 16) | d.n)? }
+            } else { no_stack(d)?; let n = plain(mut a, args, 1)?; move_number(mut a, d, n)? }
+        }
+        "add" | "sub" | "adds" | "subs" => {
+            count(args, 3, 4)?
+            let d = general(args, 0)?
+            let n = general(args, 1)?
+            let base = (if op.starts_with("sub") { 1u32 << 30 } else { 0u32 }) | (if op.ends_with("s") { 1u32 << 29 } else { 0u32 })
+            if op.ends_with("s") { no_stack(d)? }
+            add_or_take(mut a, base, d, n, args, 2)?
+        }
+        "cmp" => {
+            count(args, 2, 3)?
+            let n = general(args, 0)?
+            add_or_take(mut a, 3u32 << 29, Register { kind: n.kind, n: 31, stack: false }, n, args, 1)?
+        }
+        "and" | "orr" | "bic" | "ands" => {
+            count(args, 3, 3)?
+            let d = general(args, 0)?
+            let n = general(args, 1)?
+            no_stack(d)?
+            bits_of(mut a, if op == "orr" { 1u32 << 29 } else if op == "ands" { 3u32 << 29 } else { 0u32 }, op == "bic", d, n, args, 2)?
+        }
+        "tst" => {
+            count(args, 2, 2)?
+            let n = general(args, 0)?
+            bits_of(mut a, 3u32 << 29, false, Register { kind: n.kind, n: 31, stack: false }, n, args, 1)?
+        }
+        "lsl" | "lsr" | "ubfx" => {
+            count(args, 3, 4)?
+            let d = general(args, 0)?
+            let n = general(args, 1)?
+            same_size(d, n)?
+            no_stack(d)?
+            no_stack(n)?
+            let bits = if d.kind == KIND_X { 64u64 } else { 32u64 }
+            let by = plain(mut a, args, 2)?
+            let long = if op == "ubfx" { plain(mut a, args, 3)? } else { count(args, 3, 3)?; 0 }
+            if by >= bits || (op == "ubfx" && (long == 0 || long > bits - by)) { stop("bits that the register doesn't have")? }
+            let (turn, last) = if op == "lsr" { (by, bits - 1) } else if op == "lsl" { ((bits - by) % bits, bits - 1 - by) } else { (by, by + long - 1) }
+            add_word(mut a, 0x53000000u32 | wide(d) | (if bits == 64 { 1u32 << 22 } else { 0u32 }) | (turn.to_u32() << 16) | (last.to_u32() << 10) | (n.n << 5) | d.n)?
+        }
+        "rev" => {
+            count(args, 2, 2)?
+            let d = general(args, 0)?
+            let n = general(args, 1)?
+            same_size(d, n)?
+            no_stack(d)?
+            no_stack(n)?
+            add_word(mut a, (if d.kind == KIND_X { 0xDAC00C00u32 } else { 0x5AC00800u32 }) | (n.n << 5) | d.n)?
+        }
+        "csel" | "csinc" => {
+            count(args, 4, 4)?
+            let d = general(args, 0)?
+            let n = general(args, 1)?
+            let m = general(args, 2)?
+            same_size(d, n)?
+            same_size(d, m)?
+            for r in [d, n, m] { no_stack(r)? }
+            add_word(mut a, 0x1A800000u32 | (if op == "csinc" { 0x400u32 } else { 0u32 }) | wide(d) | (m.n << 16) | (condition(args[3])? << 12) | (n.n << 5) | d.n)?
+        }
+        "ccmp" => {
+            count(args, 4, 4)?
+            let n = general(args, 0)?
+            let m = general(args, 1)?
+            let flags = plain(mut a, args, 2)?
+            same_size(n, m)?
+            no_stack(n)?
+            no_stack(m)?
+            if flags > 15 { stop("there are only four flags")? }
+            add_word(mut a, 0x7A400000u32 | wide(n) | (m.n << 16) | (condition(args[3])? << 12) | (n.n << 5) | flags.to_u32())?
+        }
+        "ldr" | "str" => {
+            count(args, 2, 3)?
+            let r = register(args[0]) ?? fail Problem { text: "expected a register, not '${args[0]}'" }
+            if op == "ldr" && args[1].starts_with("=") {
+                count(args, 2, 2)?
+                let to = general(args, 0)?
+                no_stack(to)?
+                let s = read_sum(mut a, args[1][1..args[1].len()].clone())?
+                // A short number, perhaps followed by zeros, fits in the instruction itself.
+                if s.plus == "" { for q in 0..(if to.kind == KIND_X { 4u64 } else { 2u64 }) { if s.n & ~(0xFFFFu64 << (q * 16)) == 0 { move_number(mut a, to, s.n)?; return } } }
+                keep_number(mut a, s, if to.kind == KIND_X { 8 } else { 4 })
+                add_word(mut a, (if to.kind == KIND_X { 0x58000000u32 } else { 0x18000000u32 }) | to.n)?
+                return
+            }
+            load_or_store(mut a, op == "ldr", if r.kind == KIND_W { 2 } else if r.kind == KIND_Q { 4 } else { 3 }, r, args)?
+        }
+        "ldrb" | "strb" | "ldrh" | "strh" => {
+            count(args, 2, 3)?
+            let r = general(args, 0)?
+            if r.kind != KIND_W { stop("$op needs a w register")? }
+            load_or_store(mut a, op.starts_with("ld"), if op.ends_with("b") { 0 } else { 1 }, r, args)?
+        }
+        "ldp" | "stp" => { count(args, 3, 4)?; load_or_store_two(mut a, op == "ldp", args)? }
+        "ldar" | "stlr" | "ldxr" | "ldaxr" | "stxr" | "stlxr" => {
+            let two = op == "stxr" || op == "stlxr"
+            let i: u64 = if two { 1 } else { 0 }
+            count(args, i + 2, i + 2)?
+            let r = general(args, i)?
+            no_stack(r)?
+            let p = place(mut a, args, i + 1)?
+            if p.add != 0 || p.when != 0 || p.low != "" { stop("$op can't add to an address")? }
+            let done: u32 = 31
+            if two { let s = general(args, 0)?; no_stack(s)?; if s.kind != KIND_W { stop("$op answers in a w register")? }; done = s.n }
+            let base = if op == "ldar" { 0x88C08000u32 } else if op == "stlr" { 0x88808000u32 } else if op == "ldxr" { 0x88400000u32 } else if op == "ldaxr" { 0x88408000u32 } else if op == "stxr" { 0x88000000u32 } else { 0x88008000u32 }
+            add_word(mut a, base | (if r.kind == KIND_X { 1u32 << 30 } else { 0u32 }) | (done << 16) | (31u32 << 10) | (p.base.n << 5) | r.n)?
+        }
+        "ld1" | "st1" => {
+            count(args, 2, 3)?
+            let first = four_registers(args[0])?
+            let p = place(mut a, args, 1)?
+            if p.low != "" || p.when == 1 || (p.when == 0 && p.add != 0) || (p.when == 2 && p.add != 64) { stop("$op can only move on by 64")? }
+            add_word(mut a, 0x4C002C00u32 | (if op == "ld1" { 1u32 << 22 } else { 0u32 }) | (if p.when == 2 { 0x009F0000u32 } else { 0u32 }) | (p.base.n << 5) | first)?
+        }
+        "dup" => {
+            count(args, 2, 2)?
+            let n = general(args, 1)?
+            no_stack(n)?
+            let at: u64 = 1
+            if !args[0].starts_with("v") || !args[0].ends_with(".16b") || n.kind != KIND_W { stop("only dup of a byte is known")? }
+            let d = read_plain(mut a, args[0][at..args[0].len() - 4].clone())?
+            if d > 31 { stop("there's no v$d")? }
+            add_word(mut a, 0x4E010C00u32 | (n.n << 5) | d.to_u32())?
+        }
+        "mrs" => {
+            count(args, 2, 2)?
+            let r = general(args, 0)?
+            if r.kind != KIND_X || r.stack { stop("mrs needs an x register")? }
+            add_word(mut a, 0xD5200000u32 | control_register(args[1])? | r.n)?
+        }
+        "msr" => {
+            count(args, 2, 2)?
+            if args[0] == "daifset" || args[0] == "daifclr" {
+                let n = plain(mut a, args, 1)?
+                if n > 15 { stop("there are only four flags")? }
+                add_word(mut a, (if args[0] == "daifset" { 0xD50340DFu32 } else { 0xD50340FFu32 }) | (n.to_u32() << 8))?
+                return
+            }
+            let r = general(args, 1)?
+            if r.kind != KIND_X || r.stack { stop("msr needs an x register")? }
+            add_word(mut a, 0xD5000000u32 | control_register(args[0])? | r.n)?
+        }
+        "dc" | "ic" | "tlbi" => {
+            count(args, 1, 2)?
+            let (w, takes) = upkeep(op, args[0])?
+            if takes != (args.len() == 2) { stop("$op ${args[0]} with too much or too little")? }
+            let n: u32 = 31
+            if takes { let r = general(args, 1)?; if r.kind != KIND_X || r.stack { stop("$op needs an x register")? }; n = r.n }
+            add_word(mut a, w | n)?
+        }
+        _ => {
+            if !op.starts_with("b.") { stop("the instruction $op isn't known")? }
+            jump_to(mut a, 0x54000000u32 | condition(op[2..op.len()].clone())?, FIX_IF_BRANCH, args, 0)?
+        }
+    }
+}

@@ -1,0 +1,98 @@
+/// Tests for the assembler and linker. Run them with `blood test` in this folder.
+namespace builder
+
+/// Instructions, and what LLVM's assembler makes of them.
+priv fn known() -> Vec<(str, u32)> {
+    [
+        ("ldp q0, q1, [x1], #32", 0xACC10420u32),
+        ("stp q0, q1, [x0, #-32]!", 0xADBF0400u32),
+        ("ldp q2, q3, [x1, #1008]", 0xAD5F8C22u32),
+        ("ldr q0, [x1, #16]", 0x3DC00420u32),
+        ("str q0, [x3], #16", 0x3C810460u32),
+        ("ldr q5, [x1, #-16]", 0x3CDF0025u32),
+        ("ldr d1, [x2, #8]", 0xFD400441u32),
+        ("str w3, [x4, #-4]", 0xB81FC083u32),
+        ("ldrb w1, [x2], #1", 0x38401441u32),
+        ("strb w1, [x2, #-1]!", 0x381FFC41u32),
+        ("ldrh w1, [x2, #2]", 0x79400441u32),
+        ("dup v3.16b, w1", 0x4E010C23u32),
+        ("add x0, x1, x2, lsl #3", 0x8B020C20u32),
+        ("add x0, sp, x2", 0x8B2263E0u32),
+        ("sub sp, sp, x3", 0xCB2363FFu32),
+        ("adds x1, x2, #1", 0xB1000441u32),
+        ("subs w1, w2, w3", 0x6B030041u32),
+        ("add x1, x2, #0x5000", 0x91401441u32),
+        ("orr w0, w1, #0xff00ff00", 0x32089C20u32),
+        ("and x0, x1, #0x5555555555555555", 0x9200F020u32),
+        ("orr x0, x1, #0xfffffffffffffffe", 0xB27FF820u32),
+        ("bic w0, w1, #0xf", 0x121C6C20u32),
+        ("bic x0, x1, x2", 0x8A220020u32),
+        ("ands x0, x1, #7", 0xF2400820u32),
+        ("tst w1, #3", 0x7200043Fu32),
+        ("lsl x0, x1, #5", 0xD37BE820u32),
+        ("lsr w0, w1, #31", 0x531F7C20u32),
+        ("ubfx w0, w1, #3, #7", 0x53032420u32),
+        ("csel x0, x1, x2, hi", 0x9A828020u32),
+        ("ccmp w1, w2, #5, ge", 0x7A42A025u32),
+        ("mov x0, #-2", 0x92800020u32),
+        ("mov w0, #-1", 0x12800000u32),
+        ("mov x1, #0x1234000000000000", 0xD2E24681u32),
+        ("mov x1, #0xffff1234ffffffff", 0x92DDB961u32),
+        ("mov x1, #0x0f0f0f0f0f0f0f0f", 0xB200CFE1u32),
+        ("mov w1, #0x7ffff000", 0x32144BE1u32),
+        ("ldar x1, [x2]", 0xC8DFFC41u32),
+        ("stlr x1, [x2]", 0xC89FFC41u32),
+        ("ldxr x1, [x2]", 0xC85F7C41u32),
+        ("stlxr w3, x1, [x2]", 0xC803FC41u32),
+        ("nop", 0xD503201Fu32),
+        ("csinc x0, x1, x2, eq", 0x9A820420u32),
+        ("dsb ish", 0xD5033B9Fu32),
+        ("msr daifset, #3", 0xD50343DFu32),
+        ("mrs x1, mpidr_el1", 0xD53800A1u32),
+        ("tlbi vaae1is, x3", 0xD5088363u32),
+        ("svc #0xb10d", 0xD41621A1u32),
+        ("ld1 {v0.2d-v3.2d}, [x0], #64", 0x4CDF2C00u32),
+        ("rev x3, x4", 0xDAC00C83u32),
+    ]
+}
+
+priv fn assembled(text: str) -> Object needs { std.sys.Fs } fails { Problem } { read_object("test", assemble("test", text, [], [""])?)? }
+
+test "instructions are the same as LLVM's" {
+    provide { std.sys.SystemFs } {
+        for (text, want) in known() {
+            let o = assembled(".text\n $text\n")?
+            let got: u32 = 0
+            for s in o.sections { if s.name == ".text" { for i in 0..4u64 { got = got | (s.data[3 - i].to_u32() << ((3 - i) * 8).to_u32()) } } }
+            if got != want { stop("$text became $got and not $want")? }
+        }
+    }
+}
+
+test "mistakes are refused" {
+    provide { std.sys.SystemFs } {
+        for text in ["mov x0, #0x12345678", "add x0, x1, #4097", "add x0, w1, #1", "ldp x0, x1, [x2, #512]", "and x0, x1, #5", "frob x1", "b 1f", "ldr x32, [x0]", "ret x3", "msr foo_el1, x0"] {
+            let refused = try { let _ = assembled(".text\n $text\n")?; false } catch { Problem { .. } => true }
+            if !refused { stop("$text should be refused")? }
+        }
+    }
+}
+
+priv const SMALL: str = "ENTRY(go)\nSECTIONS { . = 0x1000; .text : { *(.text .text.*) } .data : { *(.data) } }\n"
+
+test "what's used is linked, and nothing else" {
+    provide { std.sys.SystemFs } {
+        let code = ".section .text.a, \"ax\"\n.global go\ngo: bl far\n.section .text.b, \"ax\"\n.global unused\nunused: nop\n.section .text.c, \"ax\"\n.global far\nfar: ret\n"
+        let image = memory_image(link(read_script(SMALL)?, [("a", assemble("a", code, [], [""])?)])?)?
+        let want: Vec<u8> = [1u8, 0u8, 0u8, 0x94u8, 0xC0u8, 3u8, 0x5Fu8, 0xD6u8]
+        if image != want { stop("the wrong code was linked: ${image.len()} bytes")? }
+    }
+}
+
+test "something that nobody has is an error" {
+    provide { std.sys.SystemFs } {
+        let d = assemble("a", ".text\n.global go\ngo: bl nowhere\n", [], [""])?
+        let refused = try { let _ = memory_image(link(read_script(SMALL)?, [("a", d)])?)?; false } catch { Problem { text } => text.contains("nowhere") }
+        if !refused { stop("a missing name should be an error that names it")? }
+    }
+}
