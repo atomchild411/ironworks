@@ -344,10 +344,24 @@ kernel. What a program has finished with goes back while it runs, apart from som
 What a program writes is saved when it closes the file or ends. If it crashes or you stop it first, the file stays as
 it was. Ctrl-C in a window stops a program, and so does closing the window.
 
-To write one, copy `programs/hello.blood`, or `programs/wc.blood` for one that reads files. Then add its name to the
-lists in `programs/main.blood` and `boot/programs.S`. Start the new Ironworks and type `install` again. Or copy it from
-`build/programs/hello.elf` to the disk yourself, with `./parallels.sh files`. A program that uses
-tasks needs a little more: see `programs/primes.blood`. Blood's own functions for files and the network don't work in
+### Write your own
+
+With Blood's compiler on the disk, one file is enough. Type `vi hi.blood`, and write:
+
+    namespace programs
+
+    @export("program_hi")
+    pub fn hi(terminal: u64) needs { System } {
+        print(terminal, "Hi!\n")
+    }
+
+Then `blood hi.blood` makes `hi`, and `./hi` runs it. Use `-o` to pick another name. What `programs/system.blood` has is there
+without asking for it. The first time in a folder takes about five seconds, and after that about one. The compiler keeps what it
+knows in a folder called `.blood`, which you can delete. `docs/userland.md` says how to put the compiler on a disk.
+
+Copy `programs/wc.blood` for a program that reads files. One that uses tasks needs a little more: see `programs/primes.blood`.
+To make a program come with Ironworks, put it in `programs/`, add its name to the lists in `programs/main.blood` and
+`boot/programs.S`, start the new Ironworks, and type `install`. Blood's own functions for files and the network don't work in
 programs, which use handles instead. `docs/userland.md` has the plan for what comes next.
 
 ## Limits

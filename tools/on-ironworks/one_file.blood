@@ -1,0 +1,165 @@
+/// Makes a program from one file, so that `blood time.blood` is enough. The file gets what every program needs from
+/// /bin/library: what's in programs/system.blood, and the runtime.
+///
+/// It's put together in a folder of its own, .blood/one/NAME, where only that file and the library are. So other files next to
+/// it can't get in the way, and mistakes are reported with the file's own name and line numbers.
+namespace programs
+
+const LONGEST_NAME: u64 = 60
+const IS_THERE_ALREADY: u64 = 14 // a folder, when it's about moving a file there
+
+/// What to make. `source` is empty if the words don't ask for one file.
+struct OneFile { source: Vec<u8>, program: Vec<u8>, entry: Vec<u8>, folder: Vec<u8> }
+
+fn text_bytes(text: str) -> Vec<u8> {
+    let data: Vec<u8> = []
+    for i: u64 in 0..text.len() { data.push(text.byte(i)) }
+    data
+}
+
+fn joined(a: Vec<u8>, b: Vec<u8>) -> Vec<u8> {
+    let data = a.clone()
+    for c in b { data.push(c) }
+    data
+}
+
+fn starts_at(data: Vec<u8>, at: u64, text: Vec<u8>) -> bool {
+    if at + text.len() > data.len() { return false }
+    for i: u64 in 0..text.len() { if data[at + i] != text[i] { return false } }
+    true
+}
+
+fn give_up(text: str) needs { System } { print(THE_TERMINAL, text); exit(1) }
+
+/// Gets everything ready if the words are `time.blood` or `build time.blood`, with or without `-o NAME`. Ends the program if
+/// it can't be done.
+fn prepare_one_file(words: Vec<Vec<u8>>) -> OneFile needs { System } {
+    let at: u64 = if words.len() > 0 && words[0] == text_bytes("build") { 1 } else { 0 }
+    let ending = text_bytes(".blood")
+    let one = OneFile { source: [], program: [], entry: [], folder: [] }
+    if at >= words.len() || words[at].len() <= ending.len() || !starts_at(words[at], words[at].len() - ending.len(), ending) { return one }
+    let source = words[at].clone()
+    let first: u64 = 0
+    for i: u64 in 0..source.len() { if source[i] == 47 { first = i + 1 } }
+    let name: Vec<u8> = []
+    for i: u64 in first..source.len() - ending.len() { name.push(source[i]) }
+    let program = name.clone()
+    if words.len() == at + 3 && words[at + 1] == text_bytes("-o") { program = words[at + 2].clone() }
+    else if words.len() != at + 1 { give_up("To make a program from one file, type blood FILE.blood, or blood FILE.blood -o NAME.\n") }
+    if name.len() == 0 || name.len() > LONGEST_NAME { give_up("That file's name is too short or too long for a program.\n") }
+
+    let file = open_in(THE_FOLDER, source, MAY_READ)
+    if file.problem != 0 { print_problem(THE_TERMINAL, source, file.problem); exit(1) }
+    let text = read_all(file.result)
+    if text.problem != 0 { print_problem(THE_TERMINAL, source, text.problem); exit(1) }
+    let _ = close_handle(file.result)
+    let entry = entry_in(text.data)
+    if entry.len() == 0 {
+        print_bytes(THE_TERMINAL, source)
+        give_up(" doesn't say where it starts. Put this right before a function:\n\n    @export(\"program_NAME\")\n")
+    }
+    if !has_namespace(text.data) {
+        print_bytes(THE_TERMINAL, source)
+        give_up(" can't use what programs need yet. Add this line, above everything but comments:\n\n    namespace programs\n")
+    }
+
+    // The folder, with a copy of everything.
+    let folder = text_bytes(".blood")
+    let _ = make_folder_here(folder)
+    folder = joined(folder, text_bytes("/one"))
+    let _ = make_folder_here(folder)
+    folder = joined(joined(folder, text_bytes("/")), name)
+    let _ = make_folder_here(folder)
+    let _ = make_folder_here(joined(folder, text_bytes("/ironworks")))
+    let _ = make_folder_here(joined(folder, text_bytes("/ironworks/runtime")))
+    for part in ["package.blood", "ironworks/system.blood", "ironworks/runtime/format.blood", "ironworks/runtime/heap.blood", "ironworks/runtime/keep.blood", "ironworks/runtime/runtime.blood", "ironworks/runtime/threads.blood"] {
+        let from = joined(text_bytes("library/"), text_bytes(part))
+        let file = open_in(THE_PROGRAMS, from, MAY_READ)
+        if file.problem != 0 { give_up("The library that programs need isn't in /bin/library.\n") }
+        let data = read_all(file.result)
+        let _ = close_handle(file.result)
+        if data.problem != 0 { give_up("The library that programs need can't be read.\n") }
+        save_here(joined(joined(folder, text_bytes("/")), text_bytes(part)), data.data)
+    }
+    save_here(joined(joined(joined(folder, text_bytes("/")), name), ending), text.data)
+    let start = "namespace programs\n\nextern service Keep { @c_symbol(\"program_"
+    let rest = "\") fn program() -> std.ffi.CFn<u64> }\n\n@export(\"program_keep\")\npub fn keep() -> bool { provide { Keep } { Keep.program().is_null() } }\n\npub fn main() {}\n"
+    save_here(joined(folder, text_bytes("/ironworks/start.blood")), joined(joined(text_bytes(start), entry), text_bytes(rest)))
+    OneFile { source: source, program: program, entry: entry, folder: folder }
+}
+
+fn make_folder_here(path: Vec<u8>) -> u64 needs { System } {
+    let memory = memory_with(path)
+    let problem = System.call(CALL_MAKE_FOLDER, THE_FOLDER, memory, path.len(), 0)
+    release(memory)
+    problem
+}
+
+fn save_here(path: Vec<u8>, data: Vec<u8>) needs { System } {
+    let file = open_in(THE_FOLDER, path, MAY_READ | MAY_WRITE | OPEN_NEW)
+    let problem = file.problem
+    if problem == 0 { problem = write_bytes(file.result, data, 0) }
+    if file.problem == 0 { let closing = close_handle(file.result); if problem == 0 { problem = closing } }
+    if problem != 0 { print_problem(THE_TERMINAL, path, problem); exit(1) }
+}
+
+/// The NAME in the first `@export("program_NAME")` that isn't in a comment.
+fn entry_in(text: Vec<u8>) -> Vec<u8> {
+    let mark = text_bytes("@export(\"program_")
+    let name: Vec<u8> = []
+    let is_comment = false
+    for i: u64 in 0..text.len() {
+        if text[i] == 10 { is_comment = false }
+        if i + 1 < text.len() && text[i] == 47 && text[i + 1] == 47 { is_comment = true }
+        if is_comment || !starts_at(text, i, mark) { continue }
+        for j: u64 in i + mark.len()..text.len() {
+            let c = text[j]
+            let is_letter = c >= 97 && c <= 122 || c >= 65 && c <= 90 || c >= 48 && c <= 57 || c == 95
+            if !is_letter { break }
+            name.push(c)
+        }
+        return name
+    }
+    name
+}
+
+fn has_namespace(text: Vec<u8>) -> bool {
+    let mark = text_bytes("namespace programs")
+    for i: u64 in 0..text.len() { if (i == 0 || text[i - 1] == 10) && starts_at(text, i, mark) { return true } }
+    false
+}
+
+/// What the compiler is told.
+fn words_for_one_file() -> Vec<u8> {
+    let data: Vec<u8> = []
+    for word in ["build", "programs.main", "--emit", "staticlib", "--target", "aarch64-unknown-linux-musl", "-o", "program.a"] {
+        for c in text_bytes(word) { data.push(c) }
+        data.push(0)
+    }
+    data
+}
+
+/// Links what the compiler made, and puts the program where you are. `here` is the handle of its folder.
+fn finish_one_file(one: OneFile, here: u64) needs { System } {
+    let builder = open_program(text_bytes("builder"))
+    if builder.problem != 0 { give_up("The linker isn't in /bin. It's called builder.\n") }
+    let words: Vec<Vec<u8>> = []
+    for word in ["program", "/bin/library/program.ld", "program.elf", "/bin/library/start.o", "/bin/library/memory.o", "program.a"] { words.push(text_bytes(word)) }
+    words.push(joined(text_bytes("program_main=program_"), one.entry))
+    let both = MAY_READ | MAY_WRITE
+    let linker = start_program(builder.result, [Gift { handle: THE_TERMINAL, allows: both }, Gift { handle: here, allows: both }, Gift { handle: THE_PROGRAMS, allows: MAY_READ }], words)
+    if linker.problem != 0 { print_problem(THE_TERMINAL, text_bytes("builder"), linker.problem); exit(1) }
+    if wait_for_program(linker.result, FOREVER).result != 0 { give_up("It compiled, but couldn't be linked.\n") }
+
+    let archive = memory_with(joined(one.folder, text_bytes("/program.a")))
+    let _ = System.call(CALL_DELETE, THE_FOLDER, archive, one.folder.len() + 10, 0) // it's big, and not needed again
+    let from = joined(one.folder, text_bytes("/program.elf"))
+    let problem = System.call(CALL_MOVE, THE_FOLDER, memory_with(joined(from, one.program)), from.len(), one.program.len())
+    if problem == IS_THERE_ALREADY { print_bytes(THE_TERMINAL, one.program); give_up(": there's a folder with that name. Use -o to pick another.\n") }
+    if problem != 0 { print_problem(THE_TERMINAL, one.program, problem); exit(1) }
+    let has_slash = false
+    for c in one.program { if c == 47 { has_slash = true } }
+    print_bytes(THE_TERMINAL, joined(text_bytes("Made "), one.program))
+    print_bytes(THE_TERMINAL, joined(text_bytes(if has_slash { ". To run it, type " } else { ". To run it, type ./" }), one.program))
+    print(THE_TERMINAL, "\n")
+}

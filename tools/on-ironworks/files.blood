@@ -14,6 +14,8 @@ const FILES_LOCK: u64 = 0
 const CREATE_LOCK: u64 = 8
 const PLACE_CACHE: u64 = 16 // handles for /cache and /tmp
 const PLACE_TEMPORARY: u64 = 24
+const PLACE_HERE: u64 = 32 // a handle to use as /here, in place of the folder the program was started in. 0 if there isn't one
+const IS_QUIET: u64 = 40 // 1 if what's printed isn't shown, except for what went wrong
 const FILES_LIST: u64 = 64
 const MOST_FILES: u64 = 240
 const F_KIND: u64 = 0 // one of these, or 0 if it's free
@@ -152,10 +154,12 @@ fn starts_with(path: u64, name: str) -> bool needs { System } {
     System.load8(path + name.len()) == 47 || System.load8(path + name.len()) == 0
 }
 
+fn here_handle() -> u64 needs { System, FileTable } { let own = System.load64(FileTable.start() + PLACE_HERE); if own == 0 { THE_FOLDER } else { own } }
+
 fn whereabouts(path: u64) -> Whereabouts needs { System, FileTable } {
     let handle: u64 = 0
     let size: u64 = 0
-    if starts_with(path, "here") { handle = THE_FOLDER; size = 4 }
+    if starts_with(path, "here") { handle = here_handle(); size = 4 }
     else if starts_with(path, "bin") { handle = THE_PROGRAMS; size = 3 }
     else if starts_with(path, "cache") { handle = System.load64(FileTable.start() + PLACE_CACHE); size = 5 }
     else if starts_with(path, "tmp") { handle = System.load64(FileTable.start() + PLACE_TEMPORARY); size = 3 }
@@ -166,6 +170,9 @@ fn whereabouts(path: u64) -> Whereabouts needs { System, FileTable } {
 fn set_up_places() needs { System, FileTable } {
     System.store64(FileTable.start() + PLACE_CACHE, place_in_here(".blood/cache", 6))
     System.store64(FileTable.start() + PLACE_TEMPORARY, place_in_here(".blood/tmp", 6))
+    let known: Vec<u8> = []
+    for i: u64 in 0..KNOWN.len() { known.push(KNOWN.byte(i)) }
+    copy_known_folders(known)
 }
 
 /// `first` is the size of the name of the folder it's in.
@@ -180,6 +187,48 @@ fn place_in_here(name: str, first: u64) -> u64 needs { System } {
     if problem == 0 { handle } else { 0 }
 }
 
+/// What the compiler already knows about Blood's library is in /bin/library/cache, so that it isn't worked out again in every
+/// folder. A file that isn't in /cache is looked for there. It's only read: changes go to /cache, which has the same folders.
+const KNOWN: str = "library/cache"
+
+/// The path of such a file in /bin, if `path` is in /cache. The caller releases it. 0 if it isn't.
+fn known_path(path: u64) -> u64 needs { System } {
+    if !starts_with(path, "cache") || System.load8(path + 5) == 0 { return 0 }
+    let size = text_size(path + 5)
+    let known = allocate(KNOWN.len() + size + 1, HEADER, false)
+    for i: u64 in 0..KNOWN.len() { System.store8(known + i, KNOWN.byte(i).to_u64()) }
+    let _ = System.copy(known + KNOWN.len(), path + 5, size + 1)
+    known
+}
+
+/// Looks for one. True if it's there, and then `facts` is about it.
+fn is_known(path: u64, facts: u64) -> bool needs { System } {
+    let known = known_path(path)
+    if known == 0 { return false }
+    let problem = System.call(CALL_LOOK, THE_PROGRAMS, known, text_size(known), facts)
+    release(known)
+    problem == 0 && System.load64(facts) != A_FOLDER
+}
+
+/// Makes the folders in /cache that are in /bin/library/cache.
+fn copy_known_folders(name: Vec<u8>) needs { System, FileTable } {
+    let folder = open_in(THE_PROGRAMS, name, MAY_READ)
+    if folder.problem != 0 { return }
+    let list = list_folder(folder.result) ?? []
+    let _ = close_handle(folder.result)
+    for entry in list {
+        if !entry.is_folder || entry.name.len() == 0 || entry.name[0] == 46 { continue }
+        let path = name.clone()
+        path.push(47)
+        for c in entry.name { path.push(c) }
+        let memory = memory_with(path)
+        let skip = KNOWN.len() + 1
+        let _ = System.call(CALL_MAKE_FOLDER, System.load64(FileTable.start() + PLACE_CACHE), memory + skip, path.len() - skip, 0)
+        release(memory)
+        copy_known_folders(path)
+    }
+}
+
 /// What a path leads to: puts its kind, size and time at `facts`. Returns what went wrong, or 0.
 fn look(path: u64, facts: u64) -> u64 needs { System, FileTable } {
     let place = whereabouts(path)
@@ -190,7 +239,8 @@ fn look(path: u64, facts: u64) -> u64 needs { System, FileTable } {
         return 0
     }
     if place.handle == 0 { return NOT_FOUND }
-    System.call(CALL_LOOK, place.handle, path + place.skip, text_size(path + place.skip), facts)
+    let problem = System.call(CALL_LOOK, place.handle, path + place.skip, text_size(path + place.skip), facts)
+    if problem == NOT_FOUND && is_known(path, facts) { 0 } else { problem }
 }
 
 /// The start of a path's last name.
@@ -228,7 +278,14 @@ fn open_from(folder: i32, given: u64, flags: u64) -> i64 needs { System, FileTab
 /// Returns what went wrong in Linux's numbers, or 0.
 fn open_entry(entry: u64, path: u64, flags: u64, facts: u64) -> u64 needs { System, FileTable } {
     let writes = flags & (OPEN_WRITE | OPEN_BOTH) != 0
+    let known: u64 = 0
     let problem = look(path, facts)
+    if problem == 0 && System.load64(facts) == IS_FILE && starts_with(path, "cache") {
+        let place = whereabouts(path)
+        if System.call(CALL_LOOK, place.handle, path + place.skip, text_size(path + place.skip), facts) == NOT_FOUND && is_known(path, facts) {
+            if writes { problem = NOT_FOUND } else { known = known_path(path) }
+        }
+    }
     let is_new = problem == NOT_FOUND && flags & OPEN_CREATE != 0
     if problem != 0 && !is_new { let _ = fail_as(problem); return System.load32(errno_location()) }
     if problem == 0 && flags & OPEN_CREATE != 0 && flags & OPEN_ONLY_NEW != 0 { return IT_EXISTS }
@@ -251,15 +308,18 @@ fn open_entry(entry: u64, path: u64, flags: u64, facts: u64) -> u64 needs { Syst
     let place = whereabouts(path)
     let from = place.handle
     let skip = place.skip
-    if from == 0 { return NO_ACCESS } // the folder that the main ones are in
-    if System.load8(path + skip) == 0 { problem = System.call(CALL_SHARE, from, MAY_READ, 0, 0) }
+    if from == 0 && System.load8(path) != 0 { return NO_ACCESS }
+    if from == 0 { problem = System.call(CALL_SHARE, THE_PROGRAMS, MAY_READ, 0, 0) } // the folder that the main ones are in. It only leads to those
+    else if System.load8(path + skip) == 0 { problem = System.call(CALL_SHARE, from, MAY_READ, 0, 0) }
     else {
         let how = if is_new || flags & 3 == OPEN_BOTH { MAY_READ | MAY_WRITE } else if writes { MAY_WRITE } else { MAY_READ }
         if is_new || writes && flags & OPEN_EMPTY != 0 { how = how | OPEN_NEW }
-        problem = System.call(CALL_OPEN, from, path + skip, text_size(path + skip), how)
+        problem = if known != 0 { System.call(CALL_OPEN, THE_PROGRAMS, known, text_size(known), MAY_READ) } else { System.call(CALL_OPEN, from, path + skip, text_size(path + skip), how) }
     }
+    let handle = System.result()
+    release(known)
     if problem != 0 { let _ = fail_as(problem); return System.load32(errno_location()) }
-    System.store64(entry + F_HANDLE, System.result())
+    System.store64(entry + F_HANDLE, handle)
     System.store64(entry + F_POSITION, 0)
     System.store64(entry + F_FLAGS, flags)
     System.store64(entry + F_PATH, path)
@@ -355,6 +415,7 @@ pub fn read_file(file: i32, address: u64, size: u64) -> i64 needs { System, File
 
 @c_fn("program_write_file", signal_safe: true)
 pub fn write_file(file: i32, address: u64, size: u64) -> i64 needs { System, FileTable } {
+    if file == 1 && System.load64(FileTable.start() + IS_QUIET) == 1 { return size.to_i64() }
     if file == 1 || file == 2 { return write(file, address, size) }
     let entry = find_file(file)
     if entry == 0 { return fail_with(BAD_NUMBER) }
@@ -490,6 +551,7 @@ fn list_entries(file: i32, address: u64, size: u64) -> i64 needs { System, FileT
     let entry = find_file(file)
     if entry == 0 { return fail_with(BAD_NUMBER) }
     if System.load64(entry + F_KIND) != IS_FOLDER { return fail_with(NOT_A_FOLDER) }
+    if System.load8(System.load64(entry + F_PATH)) == 0 { return 0 } // the main ones aren't listed
     let list = allocate(LONGEST_COPY, HEADER, false)
     let from = System.load64(entry + F_POSITION)
     let problem = System.call(CALL_LIST_MANY, System.load64(entry + F_HANDLE), list, LONGEST_COPY, from)

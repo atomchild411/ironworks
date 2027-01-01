@@ -228,8 +228,19 @@ Ironworks disk they go in `bin`, as `blood` and `builder`. The disk also needs o
 example in `/src` and `/os`, and 6 GB of memory is plenty.
 
 Once for each new compiler, Ironworks makes the standard library: `cd /src`, then `blood build --std-store /here/store`,
-then `mv store /bin/std-store`. After that, `tools/on-ironworks/commands.sh` prints the commands that build Ironworks. There are
+then `mv store /bin/std-store`. To compile single files, put `build/on-ironworks/library` in `/bin` too. After that, `tools/on-ironworks/commands.sh` prints the commands that build Ironworks. There are
 about twenty, because Ironworks can't run a list of commands from a file yet.
+
+### How one file becomes a program
+
+`blood time.blood` copies the file and `/bin/library` into `.blood/one/time`, builds there, links, and moves the result to
+where you are. So other files next to it don't matter, and mistakes have the file's own name and line numbers.
+`tools/on-ironworks/one_file.blood` does this. Only that form is special: with a `workspace.blood`, `blood build` works as on the Mac.
+
+In each new folder, the compiler would first check all of Blood's library again. That took 18 seconds, and more than 1 GB of
+memory. So what it found out can be kept in `/bin/library/cache`, where it looks for anything that isn't in the folder's own
+`.blood/cache`. Once for each new compiler: compile a file in a new folder, then copy `k2-std` and `objs` from its
+`.blood/cache/blood` to `/bin/library/cache/blood`. Nothing else from there: the rest changes, and belongs to one folder.
 
 ### How to build the compiler on Ironworks
 
@@ -244,7 +255,7 @@ folder `out` in it, and put `start.o`, `memory.o`, `unix.o` and `unix.ld` from `
 
 | In QEMU on an Apple silicon Mac, 8 cores | Before | Now |
 |---|---|---|
-| Ironworks's kernel | over 55 s | 22 s |
+| Ironworks's kernel | over 55 s | 22 s. With its programs and all the linking, 15 s if the library has been checked before |
 | The standard library, once for each compiler | not noted | 50 s |
 | The compiler | not tried | about 9 minutes |
 
@@ -263,7 +274,7 @@ sees as `/here`, and `/bin`. What's simpler than on Unix:
 - Random numbers come from the clock, so this mustn't be used for anything secret.
 - 54 functions, such as the ones for the network, only print their name and fail.
 - Only release builds work, because that's all the library is made for.
-- It prints two warnings about its cache, and keeps nothing for next time. Everything is built from scratch.
+- `/` can be opened, but not listed. It only leads to the folders above.
 
 #### Speed work
 

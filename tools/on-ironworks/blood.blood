@@ -1,4 +1,4 @@
-/// Blood's compiler as an Ironworks program.
+/// Blood's compiler as an Ironworks program. With just one file to build, one_file.blood helps.
 namespace programs
 
 extern service Keep { @c_symbol("program_blood") fn blood() -> std.ffi.CFn<u64> }
@@ -8,8 +8,22 @@ pub fn keep() -> bool { provide { Keep } { Keep.blood().is_null() } }
 
 @export("program_blood")
 pub fn blood_program(_terminal: u64, _folder: u64, words: u64, size: u64) {
-    provide { System, Arguments, Variables, FileTable } { pass_words(words, size, "blood") }
+    let one = provide { System } { prepare_one_file(words_from(words, size)) }
+    let is_one = one.source.len() > 0
+    let here: u64 = 0
+    provide { System, Arguments, Variables, FileTable } {
+        if is_one {
+            let folder = open_in(THE_FOLDER, one.folder, MAY_READ | MAY_WRITE)
+            if folder.problem != 0 { print_problem(THE_TERMINAL, one.folder, folder.problem); exit(1) }
+            here = folder.result
+            System.store64(FileTable.start() + PLACE_HERE, here)
+            System.store64(FileTable.start() + IS_QUIET, 1)
+            let told = words_for_one_file()
+            pass_words(memory_with(told), told.len(), "blood")
+        } else { pass_words(words, size, "blood") }
+    }
     if blood.drive.start() != 0 { provide { System } { exit(1) } }
+    if is_one { provide { System } { finish_one_file(one, here) } }
 }
 
 pub fn main() {}
