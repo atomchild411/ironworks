@@ -16,6 +16,9 @@ const DISK_FAILED: str = "The disk isn't working properly.\n"
 const DISK_FULL: str = "The disk is full.\n"
 const NO_MEMORY_FOR_FILE: str = "There isn't enough memory for a file that big.\n"
 const FILE_NOT_FOUND: str = "There's no file or folder with that name.\n"
+const FOLDER_NOT_FOUND: str = "There's no folder with that name.\n"
+const NAME_IS_TAKEN: str = "There's something with that name already.\n"
+const FOLDER_NOT_EMPTY: str = "That folder isn't empty. If it looks empty, a Mac may have put hidden files in it.\n"
 
 struct Contents { problem: str, data: Vec<u8> }
 struct Loaded { problem: str, data: Memory } // give the memory back with return_memory
@@ -103,7 +106,7 @@ fn follow_path(path: Vec<u8>) -> Path needs { Cpu, Place } {
         if !folder.good { result.problem = problem_or(DAMAGED); return result }
         let number = find_entry(folder, result.name)
         if number == NOT_FOUND || folder.entries[number].kind & IS_FOLDER == 0 {
-            result.problem = if result.through.len() < inside { "The folder you were in is gone. Type cd to go to the main one.\n" } else { "There's no folder with that name.\n" }
+            result.problem = if result.through.len() < inside { "The folder you were in is gone. Type cd to go to the main one.\n" } else { FOLDER_NOT_FOUND }
             return result
         }
         result.folder = folder_cluster(folder.entries[number])
@@ -148,11 +151,11 @@ fn read_file(path: Vec<u8>) -> Contents needs { Cpu, Place } {
 }
 
 /// `path` is with the names as they are on the disk, because FAT32 files have two names each.
-struct Looked { problem: str, is_folder: bool, size: u64, path: Vec<u8> }
+struct Looked { problem: str, is_folder: bool, size: u64, stamp: u64, path: Vec<u8> }
 
 /// What a path leads to, without reading it.
 fn look_at_file(path: Vec<u8>) -> Looked needs { Cpu, Place } {
-    let result = Looked { problem: begin_files(), is_folder: false, size: 0, path: [] }
+    let result = Looked { problem: begin_files(), is_folder: false, size: 0, stamp: NO_STAMP, path: [] }
     if result.problem.len() > 0 { return result }
     let place = follow_path(path)
     result.problem = place.problem.clone()
@@ -162,6 +165,7 @@ fn look_at_file(path: Vec<u8>) -> Looked needs { Cpu, Place } {
         if number != NOT_FOUND {
             result.is_folder = folder.entries[number].kind & IS_FOLDER != 0
             result.size = folder.entries[number].size
+            result.stamp = folder.entries[number].stamp
             result.path = place.full.clone()
             result.path.push(47)
             for b in folder.entries[number].name { result.path.push(b) }
@@ -207,10 +211,13 @@ fn load_now(path: Vec<u8>, more: u64) -> Loaded needs { Cpu, Place } {
 }
 
 /// Creates a file, or replaces what's in it.
-fn store_file(path: Vec<u8>, data: Memory) -> str needs { Cpu, Place } {
+fn store_file(path: Vec<u8>, data: Memory) -> str needs { Cpu, Place } { store_file_from(path, data, stamp_now()) }
+
+/// The same, for one that changed at another time.
+fn store_file_from(path: Vec<u8>, data: Memory, stamp: u64) -> str needs { Cpu, Place } {
     let problem = begin_files()
     if problem.len() > 0 { return problem }
-    problem = save_at(follow_path(path), data, [], data.size, stamp_now())
+    problem = save_at(follow_path(path), data, [], data.size, stamp)
     end_files()
     problem
 }
@@ -349,7 +356,7 @@ fn move_folder(source: Path, entry: Entry, place: Path) -> str needs { Cpu, Plac
     let target = read_folder(place.folder)
     let inside = read_folder(entry.cluster)
     if !target.good || !inside.good { return problem_or(DAMAGED) }
-    if find_entry(target, place.name) != NOT_FOUND { return "There's something with that name already.\n" }
+    if find_entry(target, place.name) != NOT_FOUND { return NAME_IS_TAKEN }
     // Every folder has a second entry, .. , for the one it's in.
     if inside.entries.len() < 2 || inside.entries[1].at != ENTRY_SIZE || inside.entries[1].kind & IS_FOLDER == 0 { return DAMAGED }
 
@@ -386,7 +393,7 @@ fn delete_file_now(path: Vec<u8>) -> str needs { Cpu, Place } {
     if entry.kind & IS_FOLDER != 0 {
         let inside = read_folder(entry.cluster)
         if !inside.good { return problem_or(DAMAGED) }
-        for e in inside.entries { if is_good_name(e.name) || e.name.len() == 0 || e.name[0] != 46 { return "That folder isn't empty. If it looks empty, a Mac may have put hidden files in it.\n" } } // . and .. don't count
+        for e in inside.entries { if is_good_name(e.name) || e.name.len() == 0 || e.name[0] != 46 { return FOLDER_NOT_EMPTY } } // . and .. don't count
     }
     if !remove_entry(mut folder, number) { return DISK_FAILED }
     if entry.cluster != 0 { free_chain(chain_from(entry.cluster, fact(FILES_END))) }
@@ -407,7 +414,7 @@ fn make_folder_now(path: Vec<u8>) -> str needs { Cpu, Place } {
     if !is_good_name(place.name) { return "That isn't a name for a folder.\n" }
     let folder = read_folder(place.folder)
     if !folder.good { return problem_or(DAMAGED) }
-    if find_entry(folder, place.name) != NOT_FOUND { return "There's something with that name already.\n" }
+    if find_entry(folder, place.name) != NOT_FOUND { return NAME_IS_TAKEN }
     let chain = new_chain(1)
     if chain.len() == 0 { return DISK_FULL }
 

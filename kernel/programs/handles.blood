@@ -19,7 +19,7 @@ const A_FILE: u64 = 2
 const A_FOLDER: u64 = 3
 const A_PROGRAM: u64 = 4 // one that this program started. THING_DATA is its record. Reading means waiting for it, writing means stopping it
 
-const MOST_HANDLES: u64 = 64 // at a time
+const MOST_HANDLES: u64 = 256 // at a time
 const NO_HANDLE: u64 = 0xffffffff
 
 // The program's handles, in one list, and the things they stand for, in another.
@@ -35,7 +35,8 @@ const THING_PATH_SIZE: u64 = 32
 const THING_DATA: u64 = 40 // what's in the file, how much that is, and how much there's room for
 const THING_DATA_SIZE: u64 = 48
 const THING_ROOM: u64 = 56
-const THING_SIZE: u64 = 64
+const THING_STAMP: u64 = 64 // when it changed, as FAT32 has it. It's saved with the file, so a program sees one time and not several
+const THING_SIZE: u64 = 72
 const HANDS_SIZE: u64 = MOST_HANDLES * (HANDLE_SIZE + THING_SIZE)
 
 fn hands_of(program: u64) -> Memory needs { Cpu } { Memory { start: Cpu.load64(program + P_HANDS), size: HANDS_SIZE } }
@@ -56,7 +57,8 @@ fn hand_to(program: u64, kind: u64, path: Vec<u8>, data: Memory, is_changed: boo
     let thing = thing_at(program, place)
     set64(thing, THING_KIND, kind)
     set64(thing, THING_USES, 0)
-    set64(thing, THING_IS_CHANGED, if is_changed { 1 } else { 0 })
+    set64(thing, THING_IS_CHANGED, 0)
+    if is_changed { note_change(thing) }
     set64(thing, THING_PATH, kept.start)
     set64(thing, THING_PATH_SIZE, kept.size)
     set64(thing, THING_DATA, data.start)
@@ -107,10 +109,17 @@ fn drop_use(program: u64, place: u64) -> str needs { Cpu, Place } {
     let thing = thing_at(program, place)
     set64(thing, THING_USES, get64(thing, THING_USES) - 1)
     if get64(thing, THING_USES) > 0 { return "" }
-    let problem = if get64(thing, THING_IS_CHANGED) == 1 { store_file(path_of_thing(thing), data_of(thing)) } else { "" }
+    let problem = if get64(thing, THING_IS_CHANGED) == 1 { store_changed(thing) } else { "" }
     forget_thing(thing)
     problem
 }
+
+fn note_change(thing: Memory) needs { Cpu, Place } {
+    set64(thing, THING_IS_CHANGED, 1)
+    set64(thing, THING_STAMP, stamp_now())
+}
+
+fn store_changed(thing: Memory) -> str needs { Cpu, Place } { store_file_from(path_of_thing(thing), data_of(thing), get64(thing, THING_STAMP)) }
 
 fn forget_thing(thing: Memory) needs { Cpu, Place } {
     if get64(thing, THING_KIND) == A_PROGRAM { end_child(get64(thing, THING_DATA)) } else { release(get64(thing, THING_DATA)) }

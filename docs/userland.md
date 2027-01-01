@@ -66,8 +66,9 @@ They follow [users-and-rights.md](users-and-rights.md): a program can only use w
 The number goes in `x8` and the rest from `x0` on. The answer comes back in two parts: `x0` says what went wrong,
 or 0, and `x1` has the result. So a result can never be mistaken for a problem.
 
-That's about 25. The 21 that exist are end, write, read, open, close, share, ask, list, make a folder, delete, get memory,
-return memory, clear memory but keep the addresses, start a thread, end a thread, wait for a number to change, wake whoever waits, ask about the machine, start a program, wait for a program, and stop a program:
+There are 25 so far: end, write, read, open, close, share, ask, list, make a folder, delete, get memory,
+return memory, clear memory but keep the addresses, start a thread, end a thread, wait for a number to change, wake whoever waits, ask about the machine, start a program, wait for a program, stop a program,
+move a file or folder, set a file's size, look at a file without opening it, and list many files at once:
 `kernel/programs/calls.blood` has their numbers. Numbers are never reused, and a call never changes what it means. If one turns out wrong, it
 gets a replacement with a new number.
 
@@ -163,14 +164,12 @@ What is missing, in order:
    take one to two times as long as with LLVM. What could still be gained is listed under "Speed work".
 5. **An assembler and a linker in Blood. Done.** `tools/builder` turns our assembly files into object files,
    links the kernel and the programs, and makes the UEFI file. `run.sh` uses it for every build but `debug`.
-6. **Build the kernel on BloodOS**, then the compiler. The proof is a compiler
-   that builds itself and gets the same file twice.
+6. **Build the kernel on BloodOS. Done.** Blood's compiler, and our assembler and linker, run there as programs. They
+   build BloodOS's programs, its kernel and the UEFI file, byte for byte the same as on the Mac, and that kernel starts.
+7. **Build the compiler on BloodOS**, which hasn't been tried. The proof is a compiler that builds itself and gets
+   the same file twice.
 
-A first look at the compiler, built for BloodOS's kind of program: Blood writes 275 of its 279 batches itself. Of the other
-four, two hold functions with very large stack frames, one holds code for processor features that Blood can't write
-yet, and one is part of the runtime. It hasn't been linked or run that way.
-
-Steps 3 to 5 change Blood's compiler, so they need our own copy of it.
+Steps 3 to 6 change Blood's compiler, so they need our own copy of it.
 
 ### Where steps 3 to 5 stand
 
@@ -197,7 +196,6 @@ addresses. There, each address was checked against lld's. Linking the kernel tak
 
 What they don't do yet:
 - Debug information, so `./run.sh debug` still needs clang and lld.
-- Run on BloodOS. Only the file `main.blood` there deals with files and the command line, so that's what has to change.
 
 The code uses ARM's newer atomic instructions, so it needs ARMv8.1 or later. Every Apple silicon Mac has them.
 
@@ -220,6 +218,27 @@ What makes the code faster is in `compiler/emit/direct/tidy*.blood`. It works on
 know which parts of a function's stack memory belong together. The generator lists them. If a function uses a place that
 isn't on the list, or an instruction that isn't known, it keeps its plain code. A few dozen do, such as the
 ones that report crashes.
+
+### How to build BloodOS on BloodOS
+
+`tools/on-bloodos/build.sh` makes the two programs on the Mac: `build/on-bloodos/blood.elf` and `builder.elf`. On a
+BloodOS disk they go in `bin`, as `blood` and `builder`. The disk also needs our compiler's source and BloodOS's own, for
+example in `/src` and `/os`, and 6 GB of memory is plenty.
+
+Once for each new compiler, BloodOS makes the standard library: `cd /src`, then `blood build --std-store /here/store`,
+then `mv store /bin/std-store`. After that, `tools/on-bloodos/commands.sh` prints the commands that build BloodOS. There are
+about twenty, because BloodOS can't run a list of commands from a file yet.
+
+The compiler expects Unix: files with numbers, paths, and about a hundred C functions. `tools/on-bloodos/files.blood` gives
+it those, inside the program, on top of handles. So it can't reach more than the folder it was started in, which it
+sees as `/here`, and `/bin`. What's simpler than on Unix:
+
+- A file is saved when it's closed, not before, even if the program asks.
+- There are no links, and a locked file isn't locked for other programs.
+- Random numbers come from the clock, so this mustn't be used for anything secret.
+- 54 functions, such as the ones for the network, only print their name and fail.
+- Only release builds work, because that's all the library is made for.
+- It prints two warnings about its cache, and keeps nothing for next time. Everything is built from scratch.
 
 #### Speed work
 

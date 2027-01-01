@@ -1,0 +1,15 @@
+/// The assembler and linker as a BloodOS program.
+namespace programs
+
+extern service Keep { @c_symbol("program_builder") fn builder() -> std.ffi.CFn<u64> }
+
+@export("program_keep")
+pub fn keep() -> bool { provide { Keep } { Keep.builder().is_null() } }
+
+@export("program_builder")
+pub fn builder_program(_terminal: u64, _folder: u64, words: u64, size: u64) {
+    provide { System, Arguments, Variables, FileTable } { pass_words(words, size, "builder") }
+    if provide { std.sys.SystemFs, std.os.Libc, std.os.Argv, std.sys.SystemEnv } { builder.start(std.os.args()) } != 0 { provide { System } { exit(1) } }
+}
+
+pub fn main() {}

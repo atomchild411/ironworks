@@ -107,3 +107,12 @@ fn stamp_now() -> u64 needs { Cpu, Place } {
     if m.year > LATEST_YEAR { return NO_STAMP }
     ((m.year - 1980) << 9 | m.month << 5 | m.day) << 16 | m.hour << 11 | m.minute << 5 | m.second / 2
 }
+
+/// A FAT32 date and time in microseconds since 1970, in UTC. They're only exact to two seconds.
+fn time_of_stamp(stamp: u64) -> u64 needs { Cpu, Place } {
+    let date = stamp >> 16
+    let month = date >> 5 & 15
+    let days = days_before(1980 + (date >> 9), if month < 1 || month > 12 { 1 } else { month }) + smaller(larger(date & 31, 1) - 1, 30)
+    let seconds = days * 86400 + (stamp >> 11 & 31) * 3600 + (stamp >> 5 & 63) * 60 + (stamp & 31) * 2
+    (seconds + MINUTES_PER_DAY * 60 - machine(ZONE) * 60) * MICROSECONDS
+}

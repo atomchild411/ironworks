@@ -1,0 +1,77 @@
+/// Keeps files.blood in, like keep.blood does for the rest.
+namespace programs
+
+extern service KeepFiles {
+    @c_symbol("program_open") fn open() -> std.ffi.CFn<u64>
+    @c_symbol("program_openat") fn openat() -> std.ffi.CFn<u64>
+    @c_symbol("program_close") fn close() -> std.ffi.CFn<u64>
+    @c_symbol("program_fcntl") fn fcntl() -> std.ffi.CFn<u64>
+    @c_symbol("program_read_file") fn read_file() -> std.ffi.CFn<u64>
+    @c_symbol("program_write_file") fn write_file() -> std.ffi.CFn<u64>
+    @c_symbol("program_pread") fn pread() -> std.ffi.CFn<u64>
+    @c_symbol("program_pwrite") fn pwrite() -> std.ffi.CFn<u64>
+    @c_symbol("program_lseek") fn lseek() -> std.ffi.CFn<u64>
+    @c_symbol("program_ftruncate") fn ftruncate() -> std.ffi.CFn<u64>
+    @c_symbol("program_map") fn map() -> std.ffi.CFn<u64>
+    @c_symbol("program_stat") fn stat() -> std.ffi.CFn<u64>
+    @c_symbol("program_fstatat") fn fstatat() -> std.ffi.CFn<u64>
+    @c_symbol("program_fstat") fn fstat() -> std.ffi.CFn<u64>
+    @c_symbol("program_faccessat") fn faccessat() -> std.ffi.CFn<u64>
+    @c_symbol("program_mkdir") fn mkdir() -> std.ffi.CFn<u64>
+    @c_symbol("program_mkdirat") fn mkdirat() -> std.ffi.CFn<u64>
+    @c_symbol("program_unlink") fn unlink() -> std.ffi.CFn<u64>
+    @c_symbol("program_rmdir") fn rmdir() -> std.ffi.CFn<u64>
+    @c_symbol("program_unlinkat") fn unlinkat() -> std.ffi.CFn<u64>
+    @c_symbol("program_rename") fn rename() -> std.ffi.CFn<u64>
+    @c_symbol("program_renameat") fn renameat() -> std.ffi.CFn<u64>
+    @c_symbol("program_no_links") fn no_links() -> std.ffi.CFn<u64>
+    @c_symbol("program_readlink") fn readlink() -> std.ffi.CFn<u64>
+    @c_symbol("program_readlinkat") fn readlinkat() -> std.ffi.CFn<u64>
+    @c_symbol("program_getcwd") fn getcwd() -> std.ffi.CFn<u64>
+    @c_symbol("program_flock") fn flock() -> std.ffi.CFn<u64>
+    @c_symbol("program_not_a_terminal") fn not_a_terminal() -> std.ffi.CFn<u64>
+    @c_symbol("program_getenv") fn getenv() -> std.ffi.CFn<u64>
+    @c_symbol("program_getentropy") fn getentropy() -> std.ffi.CFn<u64>
+    @c_symbol("program_getrusage") fn getrusage() -> std.ffi.CFn<u64>
+    @c_symbol("program_get_key") fn get_key() -> std.ffi.CFn<u64>
+    @c_symbol("program_linux_call_too") fn linux_call_too() -> std.ffi.CFn<u64>
+}
+
+@export("program_keep_files")
+pub fn keep_files() -> bool {
+    provide { KeepFiles } {
+        KeepFiles.open().is_null() ||
+        KeepFiles.openat().is_null() ||
+        KeepFiles.close().is_null() ||
+        KeepFiles.fcntl().is_null() ||
+        KeepFiles.read_file().is_null() ||
+        KeepFiles.write_file().is_null() ||
+        KeepFiles.pread().is_null() ||
+        KeepFiles.pwrite().is_null() ||
+        KeepFiles.lseek().is_null() ||
+        KeepFiles.ftruncate().is_null() ||
+        KeepFiles.map().is_null() ||
+        KeepFiles.stat().is_null() ||
+        KeepFiles.fstatat().is_null() ||
+        KeepFiles.fstat().is_null() ||
+        KeepFiles.faccessat().is_null() ||
+        KeepFiles.mkdir().is_null() ||
+        KeepFiles.mkdirat().is_null() ||
+        KeepFiles.unlink().is_null() ||
+        KeepFiles.rmdir().is_null() ||
+        KeepFiles.unlinkat().is_null() ||
+        KeepFiles.rename().is_null() ||
+        KeepFiles.renameat().is_null() ||
+        KeepFiles.no_links().is_null() ||
+        KeepFiles.readlink().is_null() ||
+        KeepFiles.readlinkat().is_null() ||
+        KeepFiles.getcwd().is_null() ||
+        KeepFiles.flock().is_null() ||
+        KeepFiles.not_a_terminal().is_null() ||
+        KeepFiles.getenv().is_null() ||
+        KeepFiles.getentropy().is_null() ||
+        KeepFiles.getrusage().is_null() ||
+        KeepFiles.get_key().is_null() ||
+        KeepFiles.linux_call_too().is_null()
+    }
+}

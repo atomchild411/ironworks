@@ -11,7 +11,7 @@ const KEY_CTRL_U: u64 = 21
 const KEY_ESCAPE: u64 = 27
 const KEY_SPACE: u64 = 32
 const KEY_DELETE: u64 = 127 // what most keyboards send for backspace
-const LONGEST_LINE: u64 = 100
+const LONGEST_LINE: u64 = 1000
 
 /// Commands that run as threads.
 extern service Command {

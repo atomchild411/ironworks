@@ -44,9 +44,9 @@ priv fn run(args: Vec<str>) needs { std.sys.Fs } fails { Problem } {
     else { stop(HOW)? }
 }
 
-pub fn main() -> u8 {
-    provide { std.sys.SystemFs, std.os.Libc, std.os.Argv, std.sys.SystemEnv } {
-        let args = std.os.args()
-        try { run(args)?; 0 } catch { Problem { text } => { std.os.write_stderr("$text\n"); 1 } }
-    }
+pub fn main() -> u8 { provide { std.sys.SystemFs, std.os.Libc, std.os.Argv, std.sys.SystemEnv } { start(std.os.args()) } }
+
+/// What `main` does, for a program that has something else to do first.
+pub fn start(args: Vec<str>) -> u8 needs { std.sys.Fs, std.os.Libc } {
+    try { run(args)?; 0 } catch { Problem { text } => { std.os.write_stderr("$text\n"); 1 } }
 }

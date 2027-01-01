@@ -38,6 +38,11 @@ const CALL_START_PROGRAM: u64 = 19 // handle of its file, address and size of wh
 const CALL_WAIT_FOR_PROGRAM: u64 = 20 // handle, for how many nanoseconds at most. The result is why it ended: see program_threads.blood
 const CALL_STOP_PROGRAM: u64 = 21 // handle
 
+const CALL_MOVE: u64 = 22 // folder's handle, address of two names, one right after the other, and their sizes. A file with the second name is replaced
+const CALL_SET_SIZE: u64 = 23 // file's handle, size. What's new is zeros
+const CALL_LOOK: u64 = 24 // folder's handle, address and size of a name, where to put what it is, its size, and when it changed, in microseconds since 1970
+const CALL_LIST_MANY: u64 = 25 // folder's handle, address and size of some room, which one to start with. The result is how many fitted: see list_many
+
 const ASK_CLOCK: u64 = 0 // nanoseconds, from any moment. Only differences mean something
 const ASK_TIME: u64 = 1 // microseconds since 1970, or 0 if we don't know
 const ASK_CORES: u64 = 2
@@ -64,6 +69,9 @@ const ANSWER_TOO_MANY: u64 = 10
 const ANSWER_CHANGED: u64 = 11 // CALL_WAIT: the number already changed
 const ANSWER_TIME_UP: u64 = 12
 const ANSWER_NOT_A_PROGRAM: u64 = 13 // or a damaged one
+const ANSWER_EXISTS: u64 = 14 // there's something with that name already
+const ANSWER_NOT_EMPTY: u64 = 15 // a folder that it can't delete
+const ANSWER_DISK_FULL: u64 = 16
 
 struct Answer { problem: u64, result: u64 }
 
@@ -82,7 +90,7 @@ fn answer_call(program: u64, number: u64, a: u64, b: u64, c: u64, d: u64) -> Ans
     if number == CALL_WAKE { return fine(wake_in_program(program, a, b)) }
     if number == CALL_ASK_MACHINE { return if a == ASK_OWN_MEMORY { fine(Cpu.load64(program + P_REAL_MEMORY)) } else { answer_about_machine(a) } }
     if number == CALL_WAIT_FOR_PROGRAM { return wait_for_child(program, a, b) }
-    if number == 0 || number > CALL_DELETE && number != CALL_START_PROGRAM && number != CALL_STOP_PROGRAM { return refuse(ANSWER_NO_SUCH_CALL) }
+    if number == 0 || number > CALL_LIST_MANY || number > CALL_DELETE && number < CALL_START_PROGRAM { return refuse(ANSWER_NO_SUCH_CALL) }
 
     // The rest is about handles.
     take_program_turn(program, P_FILES_TURN)
@@ -130,6 +138,11 @@ fn answer_about_handle(program: u64, number: u64, at: u64, allows: u64, place: u
         return if copy_to_program(program, b, part_of(data, d, count)) { fine(count) } else { refuse(ANSWER_BAD_MEMORY) }
     }
 
+    if number == CALL_SET_SIZE {
+        if allows & MAY_WRITE == 0 { return refuse(ANSWER_NOT_ALLOWED) }
+        return if kind == A_FILE { set_file_size(thing, b) } else { refuse(ANSWER_WRONG_KIND) }
+    }
+
     if number == CALL_START_PROGRAM {
         if allows & MAY_READ == 0 { return refuse(ANSWER_NOT_ALLOWED) }
         if kind != A_FILE { return refuse(ANSWER_WRONG_KIND) }
@@ -148,6 +161,14 @@ fn answer_about_handle(program: u64, number: u64, at: u64, allows: u64, place: u
         if allows & MAY_READ == 0 { return refuse(ANSWER_NOT_ALLOWED) }
         return list_for_program(program, path_of_thing(thing), b, c, d)
     }
+    if number == CALL_LIST_MANY {
+        if allows & MAY_READ == 0 { return refuse(ANSWER_NOT_ALLOWED) }
+        return list_many(program, path_of_thing(thing), b, c, d)
+    }
+    if number == CALL_MOVE {
+        if allows & MAY_WRITE == 0 { return refuse(ANSWER_NOT_ALLOWED) }
+        return move_for_program(program, path_of_thing(thing), b, c, d)
+    }
     if c == 0 || c > LONGEST_PATH { return refuse(ANSWER_BAD_NAME) }
     let name = take_memory(c)
     if name.size == 0 { return refuse(ANSWER_FAILED) }
@@ -157,6 +178,7 @@ fn answer_about_handle(program: u64, number: u64, at: u64, allows: u64, place: u
     if !good { return refuse(ANSWER_BAD_MEMORY) }
     if path.len() == 0 { return refuse(ANSWER_BAD_NAME) }
     if number == CALL_OPEN { return open_for_program(program, path, allows, d) }
+    if number == CALL_LOOK { return if allows & MAY_READ == 0 { refuse(ANSWER_NOT_ALLOWED) } else { look_for_program(program, path, d) } }
     if allows & MAY_WRITE == 0 { return refuse(ANSWER_NOT_ALLOWED) }
     if number == CALL_MAKE_FOLDER { return fine_unless(make_folder(path)) }
     let found = look_at_file(path)
@@ -174,7 +196,9 @@ fn answer_about_machine(which: u64) -> Answer needs { Cpu, Place } {
 
 /// What the file functions say went wrong, as an answer.
 fn fine_unless(problem: str) -> Answer {
-    if problem.len() == 0 { fine(0) } else if problem == FILE_NOT_FOUND { refuse(ANSWER_NOT_FOUND) } else { refuse(ANSWER_FAILED) }
+    if problem.len() == 0 { return fine(0) }
+    if problem == FILE_NOT_FOUND || problem == FOLDER_NOT_FOUND { return refuse(ANSWER_NOT_FOUND) }
+    refuse(if problem == NAME_IS_TAKEN { ANSWER_EXISTS } else if problem == FOLDER_NOT_EMPTY { ANSWER_NOT_EMPTY } else if problem == DISK_FULL { ANSWER_DISK_FULL } else { ANSWER_FAILED })
 }
 
 fn print_from_program(program: u64, address: u64, size: u64) -> Answer needs { Cpu, Place } {
@@ -215,7 +239,7 @@ fn write_to_file(program: u64, thing: Memory, address: u64, size: u64, at: u64) 
     }
     let to = part_of(data_of(thing), at, size)
     if !copy_from_program(program, address, to) { clear(to); return refuse(ANSWER_BAD_MEMORY) } // another thread took it away
-    set64(thing, THING_IS_CHANGED, 1)
+    note_change(thing)
     fine(size)
 }
 
@@ -228,7 +252,7 @@ fn open_for_program(program: u64, path: Vec<u8>, allows: u64, wants: u64) -> Ans
     // Opening the same file twice gives two handles for one thing, like CALL_SHARE. Otherwise the last to close would
     // undo what the other wrote. A new file isn't on the disk yet, so look here first.
     let open = find_open_file(program, path)
-    let found = Looked { problem: "", is_folder: false, size: 0, path: path.clone() }
+    let found = Looked { problem: "", is_folder: false, size: 0, stamp: NO_STAMP, path: path.clone() }
     if open == NO_HANDLE {
         found = look_at_file(path)
         if found.problem.len() > 0 && !(is_new && found.problem == FILE_NOT_FOUND) { return fine_unless(found.problem) }
@@ -246,7 +270,7 @@ fn open_for_program(program: u64, path: Vec<u8>, allows: u64, wants: u64) -> Ans
         let thing = thing_at(program, open)
         if is_new {
             set64(thing, THING_DATA_SIZE, 0)
-            set64(thing, THING_IS_CHANGED, 1)
+            note_change(thing)
         }
         return fine(add_handle(program, open, may))
     }

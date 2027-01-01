@@ -1,0 +1,15 @@
+/// Blood's compiler as a BloodOS program.
+namespace programs
+
+extern service Keep { @c_symbol("program_blood") fn blood() -> std.ffi.CFn<u64> }
+
+@export("program_keep")
+pub fn keep() -> bool { provide { Keep } { Keep.blood().is_null() } }
+
+@export("program_blood")
+pub fn blood_program(_terminal: u64, _folder: u64, words: u64, size: u64) {
+    provide { System, Arguments, Variables, FileTable } { pass_words(words, size, "blood") }
+    if blood.drive.start() != 0 { provide { System } { exit(1) } }
+}
+
+pub fn main() {}

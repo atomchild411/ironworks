@@ -1,0 +1,103 @@
+/// The calls about files that don't open them: looking, moving, and listing many at once. Everything here needs the
+/// program's files turn.
+namespace bloodos
+
+const FACTS_SIZE: u64 = 24 // what it is, its size, and when it changed
+const LIST_ENTRY_SIZE: u64 = 32 // the same, and the size of its name, which comes next. Each entry starts at a multiple of 8
+
+fn push_facts(mut data: Vec<u8>, is_folder: bool, size: u64, time: u64) {
+    push_eight(mut data, if is_folder { A_FOLDER } else { A_FILE })
+    push_eight(mut data, size)
+    push_eight(mut data, time)
+}
+
+/// A file that's open may have changed, or not be on the disk yet, so what the program sees comes first.
+fn look_for_program(program: u64, path: Vec<u8>, address: u64) -> Answer needs { Cpu, Place } {
+    if !can_use(program, address, FACTS_SIZE, true) { return refuse(ANSWER_BAD_MEMORY) }
+    let found = look_at_file(path)
+    let open = find_open_file(program, if found.problem.len() == 0 { found.path } else { path })
+    if open == NO_HANDLE && found.problem.len() > 0 { return fine_unless(found.problem) }
+    let time = time_of_stamp(found.stamp)
+    if open != NO_HANDLE {
+        found.size = get64(thing_at(program, open), THING_DATA_SIZE)
+        if get64(thing_at(program, open), THING_IS_CHANGED) == 1 { time = time_of_stamp(get64(thing_at(program, open), THING_STAMP)) }
+    }
+    let data: Vec<u8> = []
+    push_facts(mut data, found.is_folder, found.size, time)
+    if copy_list_to_program(program, address, data) { fine(0) } else { refuse(ANSWER_BAD_MEMORY) }
+}
+
+/// Moves or renames something in a folder. A file that's open keeps its handles, under its new name.
+fn move_for_program(program: u64, folder: Vec<u8>, address: u64, from_size: u64, to_size: u64) -> Answer needs { Cpu, Place } {
+    if from_size == 0 || to_size == 0 || from_size > LONGEST_PATH || to_size > LONGEST_PATH { return refuse(ANSWER_BAD_NAME) }
+    let names = take_memory(from_size + to_size)
+    if names.size == 0 { return refuse(ANSWER_FAILED) }
+    let good = copy_from_program(program, address, names)
+    let from = if good { path_inside(folder, list_from(part_of(names, 0, from_size))) } else { [] }
+    let to = if good { path_inside(folder, list_from(part_of(names, from_size, to_size))) } else { [] }
+    return_memory(names)
+    if !good { return refuse(ANSWER_BAD_MEMORY) }
+    if from.len() == 0 || to.len() == 0 { return refuse(ANSWER_BAD_NAME) }
+
+    let target = look_at_file(to)
+    if target.problem.len() == 0 && target.is_folder { return refuse(ANSWER_EXISTS) }
+    if find_open_file(program, to) != NO_HANDLE || target.problem.len() == 0 && find_open_file(program, target.path) != NO_HANDLE { return refuse(ANSWER_FAILED) } // close it first
+    let source = look_at_file(from)
+    let open = find_open_file(program, if source.problem.len() == 0 { source.path } else { from })
+    let path = no_memory()
+    if open != NO_HANDLE {
+        let thing = thing_at(program, open)
+        if get64(thing, THING_IS_CHANGED) == 1 {
+            let problem = store_changed(thing)
+            if problem.len() > 0 { return fine_unless(problem) }
+            set64(thing, THING_IS_CHANGED, 0)
+        }
+        path = memory_from(to)
+        if path.size == 0 { return refuse(ANSWER_FAILED) }
+    }
+    let problem = move_file(from, to)
+    if open == NO_HANDLE { return fine_unless(problem) }
+    if problem.len() > 0 { return_memory(path); return fine_unless(problem) }
+    let thing = thing_at(program, open)
+    release(get64(thing, THING_PATH))
+    set64(thing, THING_PATH, path.start)
+    set64(thing, THING_PATH_SIZE, path.size)
+    fine(0)
+}
+
+fn set_file_size(thing: Memory, size: u64) -> Answer needs { Cpu, Place } {
+    let old = data_of(thing).size
+    if size == old { return fine(0) }
+    if size > LARGEST_FILE { return refuse(ANSWER_TOO_BIG) }
+    if size < old { set64(thing, THING_DATA_SIZE, size) }
+    else if make_longer(thing, size) { clear(part_of(data_of(thing), old, size - old)) }
+    else { return refuse(ANSWER_TOO_BIG) }
+    note_change(thing)
+    fine(0)
+}
+
+/// Puts as many of a folder's entries as fit in the program's memory, from one on. After the last, none fit.
+fn list_many(program: u64, path: Vec<u8>, address: u64, room: u64, from: u64) -> Answer needs { Cpu, Place } {
+    if room > LONGEST_COPY { return refuse(ANSWER_TOO_BIG) }
+    if !can_use(program, address, room, true) { return refuse(ANSWER_BAD_MEMORY) }
+    let folder = path.clone()
+    folder.push(47)
+    let listing = list_files(folder)
+    if listing.problem.len() > 0 { return fine_unless(listing.problem) }
+    let data: Vec<u8> = []
+    let count: u64 = 0
+    for i: u64 in from..larger(from, listing.entries.len()) {
+        let entry = listing.entries[i].clone()
+        let size = LIST_ENTRY_SIZE + (entry.name.len() + 7) / 8 * 8
+        if data.len() + size > room {
+            if count == 0 { return refuse(ANSWER_TOO_BIG) }
+            break
+        }
+        push_facts(mut data, entry.kind & IS_FOLDER != 0, entry.size, time_of_stamp(entry.stamp))
+        push_eight(mut data, entry.name.len())
+        for b in entry.name { data.push(b) }
+        while data.len() % 8 != 0 { data.push(0) }
+        count += 1
+    }
+    if copy_list_to_program(program, address, data) { fine(count) } else { refuse(ANSWER_BAD_MEMORY) }
+}

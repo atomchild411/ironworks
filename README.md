@@ -67,6 +67,7 @@ the commands, `demo` for a tour, and `off` or Ctrl-C to quit. Backspace works, C
 | `children.blood` | Programs that programs start: what they're given, waiting for them, and stopping them |
 | `run.blood` | Loads a program from the disk, and says why it stopped. Also `run` and `install` |
 | `calls.blood` | Our system calls |
+| `folder_calls.blood` | The ones about files that don't open them |
 | `handles.blood` | What each program may use |
 | `events.blood` | Where a program comes back into the kernel, and how it gets stopped |
 | `program_memory.blood` | Gives each program memory of its own, and more when it asks |
@@ -98,6 +99,7 @@ the commands, `demo` for a tour, and `off` or Ctrl-C to quit. Backspace works, C
 | `compiler.sh` | Makes the compiler that builds BloodOS. `run.sh` calls it when it has to |
 | `toolchain/` | Blood 0.0.28 for Apple Silicon Macs (official release), and our own compiler in `toolchain/own` |
 | `tools/builder/` | The assembler and linker that make the kernel, the programs and the UEFI file, in Blood |
+| `tools/on-bloodos/` | Makes Blood's compiler, and that assembler and linker, run on BloodOS, so it can build itself. `docs/userland.md` says how |
 
 Needs Homebrew's `qemu`, or Parallels, and our compiler's source in `blood-bloodos`, next to this folder. Our
 compiler writes all of BloodOS's code itself, without LLVM. The first build makes that compiler, which takes about a

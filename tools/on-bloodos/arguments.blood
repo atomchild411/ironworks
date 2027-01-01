@@ -1,0 +1,28 @@
+/// Starts code that expects to be a Unix program.
+namespace programs
+
+extern service Arguments {
+    fn count() -> u64 = "system_argument_count" // where Blood's runtime looks for a program's arguments
+    fn list() -> u64 = "system_arguments"
+    fn variables() -> u64 = "system_own_variables"
+}
+
+/// Hands the words typed after the program's name to code that expects a Unix program's arguments.
+fn pass_words(words: u64, size: u64, name: str) needs { System, Arguments, Variables, FileTable } {
+    set_up_places()
+    System.store64(Variables.list(), Arguments.variables())
+    let list = allocate(8 * (size + 3), HEADER, true)
+    let own: Vec<u8> = []
+    for i: u64 in 0..name.len() { own.push(name.byte(i)) }
+    own.push(0)
+    System.store64(list, memory_with(own))
+    let count: u64 = 1
+    let is_start = true
+    for i: u64 in 0..size {
+        if is_start { System.store64(list + count * 8, words + i); count += 1 }
+        is_start = System.load8(words + i) == 0
+    }
+    System.store64(list + count * 8, 0)
+    System.store32(Arguments.count(), count)
+    System.store64(Arguments.list(), list)
+}
