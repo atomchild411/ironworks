@@ -50,7 +50,18 @@ fn between(a: base.Color, b: base.Color) -> base.Color { base.Color { r: mean(a.
 fn mean(a: u8, b: u8) -> u8 { ((a.to_u64() + b.to_u64() * 2) / 3).to_u8() }
 
 fn look_from(e: WindowEvent) -> Look {
-    Look { paper: color_from(e.a), ink: color_from(e.b), dim: color_from(e.c), line: color_from(e.d), accent: color_from(e.e), on_accent: color_from(e.f), is_dark: e.g & 1 == 1 }
+    let one = e.g & 2 != 0
+    Look { paper: shade(e.a, one), ink: shade(e.b, one), dim: shade(e.c, one), line: shade(e.d, one), accent: shade(e.e, one), on_accent: shade(e.f, one), is_dark: e.g & 1 == 1 }
+}
+
+/// In modes with one colour, such as Night, Ironworks colours the whole picture by how bright it is. These colours have been through that
+/// already, so they'd come out too dark. A grey that's as bright as the strongest part comes out right.
+fn shade(color: u64, one: bool) -> base.Color {
+    let c = color_from(color)
+    if !one { return c }
+    let top = if c.r > c.g { c.r } else { c.g }
+    let top = if c.b > top { c.b } else { top }
+    base.Color { r: top, g: top, b: top, a: 255 }
 }
 
 // ---- The bar ----
