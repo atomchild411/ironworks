@@ -55,6 +55,10 @@ const T_KEPT: u64 = T_TITLE + LONGEST_TITLE // how many rows have gone off the t
 const T_BACK: u64 = T_KEPT + 8 // how many rows back the window shows
 const T_WHEEL: u64 = T_BACK + 8 // how far the wheel turned towards the next row, as in WHEEL_STEP
 const T_WHEEL_WAS_UP: u64 = T_WHEEL + 8 // for an editor: which way that was
+// For a program that uses the whole terminal: see full_screen.blood.
+const T_TAKER: u64 = T_WHEEL_WAS_UP + 8 // that program, or 0
+const T_CTRL_C_WAITS: u64 = T_TAKER + 8 // 1 if it hasn't read the last Ctrl-C yet
+const T_CLOSE_BY: u64 = T_TAKER + 16 // when it has to have ended, once the window is closed
 const TERMINAL_SIZE: u64 = 45056
 
 // States.
@@ -250,7 +254,8 @@ fn put_key(t: u64, key: u64) needs { Cpu } {
     let added = Cpu.load64(t + T_KEYS_ADDED)
     Cpu.store8(t + T_KEYS + added % KEYS_SIZE, key)
     Cpu.store64(t + T_KEYS_ADDED, added + 1)
-    if key == KEY_CTRL_C { Cpu.store64(t + T_STOP, 1) }
+    if key != KEY_CTRL_C { return }
+    if Cpu.load64(t + T_TAKER) == 0 || Cpu.load64(t + T_CTRL_C_WAITS) == 1 { Cpu.store64(t + T_STOP, 1) } else { Cpu.store64(t + T_CTRL_C_WAITS, 1) }
 }
 
 /// Adds a key from a keyboard, for the window in front. If nobody has read the last thousand, it's lost.
@@ -305,7 +310,7 @@ fn read_key() -> u64 needs { Cpu, Place } {
         if Cpu.load64(t + T_SIZE_WATCH) == SIZE_CHANGED { watch_size(true); return KEY_RESIZED }
         let key = take_waiting_key(number)
         if key != NO_KEY { return key }
-        Cpu.request(REQUEST_WAIT_FOR_KEY, 0)
+        Cpu.request(REQUEST_WAIT_FOR_KEY, FOREVER)
     }
     0
 }

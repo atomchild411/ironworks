@@ -95,7 +95,7 @@ something to open for every user.
   someone with that right turns it on.
 
 Most of the prompt's commands, such as `ls` and `edit`, then become programs that the shell starts. *The shell is there, as `sh`, and so are
-the everyday commands. The editor isn't.*
+the everyday commands. So is the editor.*
 
 ## Seeing and changing it
 
@@ -210,7 +210,7 @@ Each step is useful by itself.
 1. **Grants for programs, with one user.** *Done.*
 2. **The `rights` command**, to see and change that list. *Done.*
 3. **The browser with no folder but its own**, then a worker for each page.
-4. **A shell that is a program**, with `ls`, `edit` and the others as programs too. *Done, apart from the editor.*
+4. **A shell that is a program**, with `ls`, `edit` and the others as programs too. *Done.*
 5. **Users, and logging in**, starting with `supervisor` and `atom`. They get that shell, and not the kernel's prompt. Each program belongs to whoever started it, and so do the programs it starts.
 6. **The tree**, with rights that flow down, and filters. For files it needs a file system that can store owners and rights.
 7. **The window** that shows the tree.

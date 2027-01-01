@@ -27,9 +27,10 @@ fn stop_if_asked(frame: u64) needs { Cpu, Place } {
 }
 
 /// Whether someone typed Ctrl-C in this thread's terminal, or closed the window. A shell only has to stop for the second.
+/// See full_screen.blood for programs such as vi.
 fn is_asked_to_stop(thread: u64) -> bool needs { Cpu, Place } {
     let t = terminal_at(Cpu.load64(thread + THREAD_TERMINAL))
-    if Cpu.load64(t + T_CLOSING) == 1 { return true }
+    if has_to_close(t) { return true }
     let program = Cpu.load64(thread + THREAD_PROGRAM)
     Cpu.load64(t + T_STOP) == 1 && !(program != 0 && Cpu.load64(program + P_KEEPS_GOING) == 1)
 }

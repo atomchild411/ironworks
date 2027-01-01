@@ -1,0 +1,309 @@
+/// The editor's keys that change the text.
+namespace programs
+
+/// Returns whether . can repeat it.
+fn change_text(mut e: Editor, key: u64) -> bool needs { System } {
+    let n = larger(e.count, 1)
+    let length = e.lines[e.row].len()
+
+    if key == DELETES || key == CHANGES || key == COPIES { return do_action(mut e, key) && key != COPIES }
+    // Short for d or c with a motion.
+    if key == 120 || key == TYPED_DELETE_NEXT { return length > 0 && act_on(mut e, DELETES, find_motion(mut e, 108, DELETES)) } // x: dl
+    if key == 88 { return act_on(mut e, DELETES, find_motion(mut e, 104, DELETES)) } // X: dh
+    if key == 115 { return act_on(mut e, CHANGES, find_motion(mut e, 108, CHANGES)) } // s: cl
+    if key == 68 { return act_on(mut e, DELETES, find_motion(mut e, 36, DELETES)) } // D: d$
+    if key == 67 { return act_on(mut e, CHANGES, find_motion(mut e, 36, CHANGES)) } // C: c$
+    if key == 83 { return act_on_lines(mut e, CHANGES) } // S: cc
+    if key == 89 { let _ = act_on_lines(mut e, COPIES); return false } // Y: yy
+
+    if key == 105 { insert(mut e, false); return true } // i
+    if key == 97 { e.column = smaller(e.column + 1, length); insert(mut e, false); return true } // a
+    if key == 65 { e.column = length; insert(mut e, false); return true } // A
+    if key == 73 { // I
+        e.column = 0
+        while e.column < length && is_blank_byte(e.lines[e.row][e.column]) { e.column += 1 }
+        insert(mut e, false)
+        return true
+    }
+    if key == 111 || key == 79 { // o, O
+        let at = if key == 111 { e.row + 1 } else { e.row }
+        change_lines(mut e, at, 0, [[]])
+        e.row = at
+        e.column = 0
+        insert(mut e, true)
+        return true
+    }
+
+    if key == 112 || key == 80 { return paste(mut e, n, key == 112) } // p, P
+    if key == 74 { return join(mut e, n) } // J
+    if key == 114 { return replace_letters(mut e, n) } // r
+    if key == 126 { // ~
+        if length == 0 { return false }
+        let end = smaller(e.column + n, length)
+        let new: Vec<u8> = []
+        for i: u64 in e.column..end { new.push(other_case(e.lines[e.row][i])) }
+        change_lines(mut e, e.row, 1, [with_part(e.lines[e.row], e.column, end, new)])
+        e.column = end
+        return true
+    }
+    false
+}
+
+fn other_case(b: u8) -> u8 {
+    if b >= 97 && b <= 122 { b - 32 } else if b >= 65 && b <= 90 { b + 32 } else { b }
+}
+
+
+// ---- d, c and y ----
+
+/// The motion comes next, maybe with a number of its own. The same key again means whole lines.
+fn do_action(mut e: Editor, action: u64) -> bool needs { System } {
+    let key = next_key(mut e)
+    let inner: u64 = 0
+    while key >= 49 && key <= 57 || key == 48 && inner > 0 {
+        inner = smaller(inner * 10 + key - 48, MOST_REPEATS)
+        if e.replay.len() == 0 { let _ = e.record.pop() ?? 0 } // it becomes part of the number in front
+        key = next_key(mut e)
+    }
+    if inner > 0 { e.count = smaller(larger(e.count, 1) * inner, MOST_REPEATS) }
+    if key == action { return act_on_lines(mut e, action) }
+    let motion = find_motion(mut e, key, action)
+    e.keep_want = false
+    motion.is_motion && act_on(mut e, action, motion)
+}
+
+fn act_on_lines(mut e: Editor, action: u64) -> bool needs { System } {
+    let n = larger(e.count, 1)
+    let last = e.lines.len() - 1
+    if n > 1 && e.row == last { return false }
+    let m = here(e, WHOLE_LINES)
+    m.row = smaller(e.row + n - 1, last)
+    act_on(mut e, action, m)
+}
+
+/// Acts on the text between the cursor and where a motion ends.
+fn act_on(mut e: Editor, action: u64, motion: Motion) -> bool needs { System } {
+    if !motion.is_good { return false }
+    let is_back = motion.row < e.row || motion.row == e.row && motion.column < e.column
+    let row = if is_back { motion.row } else { e.row }
+    let column = if is_back { motion.column } else { e.column }
+    let end_row = if is_back { e.row } else { motion.row }
+    let end = if is_back { e.column } else { motion.column }
+    let kind = motion.kind
+
+    // Something that stops at the start of a line doesn't mean its line end too.
+    if kind == UP_TO && end == 0 && end_row > row {
+        end_row -= 1
+        end = e.lines[end_row].len()
+        if is_in_indent(e.lines[row], column) { kind = WHOLE_LINES }
+    } else if kind == INCLUDING { end = smaller(end + 1, e.lines[end_row].len()) }
+    // If all that's left of the lines is space, d takes them whole.
+    if action == DELETES && kind != WHOLE_LINES && end_row > row && is_in_indent(e.lines[row], column) {
+        let is_rest_blank = true
+        for i: u64 in end..e.lines[end_row].len() { if !is_blank_byte(e.lines[end_row][i]) { is_rest_blank = false } }
+        if is_rest_blank { kind = WHOLE_LINES }
+    }
+
+    if kind == WHOLE_LINES {
+        e.clip = []
+        for r: u64 in row..end_row + 1 { e.clip.push(e.lines[r].clone()) }
+        e.clip_is_lines = true
+        let count = end_row + 1 - row
+        if action == COPIES { e.row = row; if is_back { e.column = column }; return true }
+        if action == CHANGES {
+            change_lines(mut e, row, count, [[]])
+            e.row = row
+            e.column = 0
+            insert_once(mut e)
+            return true
+        }
+        if count == e.lines.len() { change_lines(mut e, row, count, [[]]) } else { change_lines(mut e, row, count, []) }
+        e.row = smaller(row, e.lines.len() - 1)
+        e.column = first_letter(e.lines[e.row])
+        return true
+    }
+
+    let is_nothing = row == end_row && column >= end
+    if is_nothing && action == COPIES { e.clip = [[]]; e.clip_is_lines = false }
+    if !is_nothing {
+        e.clip = []
+        for r: u64 in row..end_row + 1 {
+            e.clip.push(part(e.lines[r], if r == row { column } else { 0 }, if r == end_row { end } else { e.lines[r].len() }))
+        }
+        e.clip_is_lines = false
+        if action != COPIES {
+            let new = part(e.lines[row], 0, column)
+            for i: u64 in end..e.lines[end_row].len() { new.push(e.lines[end_row][i]) }
+            change_lines(mut e, row, end_row + 1 - row, [new])
+        }
+    }
+    e.row = row
+    e.column = column
+    if action == CHANGES { insert_once(mut e) }
+    true
+}
+
+
+// ---- Inserting ----
+
+/// After c, the number was for the motion, not for the text.
+fn insert_once(mut e: Editor) needs { System } {
+    let count = e.count
+    e.count = 1
+    insert(mut e, false)
+    e.count = count
+}
+
+/// Types into the text until Escape. If there was a number, puts in what was typed that many times.
+fn insert(mut e: Editor, on_own_line: bool) needs { System } {
+    e.is_inserting = true
+    let typed: Vec<u8> = []
+    let has_moved = false
+    while true {
+        let key = next_key(mut e)
+        let length = e.lines[e.row].len()
+        if key == TYPED_ESCAPE { break }
+        if key == TYPED_ENTER || key == TYPED_NEW_LINE { key = 10 }
+        if key == 10 || key == 9 || key >= TYPED_SPACE && key < TYPED_DELETE {
+            type_byte(mut e, key.to_u8())
+            typed.push(key.to_u8())
+        } else if key == TYPED_BACKSPACE || key == TYPED_DELETE {
+            if typed.len() > 0 { let _ = typed.pop() ?? 0 }
+            if e.column > 0 {
+                change_lines(mut e, e.row, 1, [with_part(e.lines[e.row], e.column - 1, e.column, [])])
+                e.column -= 1
+            } else if e.row > 0 {
+                e.column = e.lines[e.row - 1].len()
+                join_two(mut e, e.row - 1)
+                e.row -= 1
+            }
+        } else if key == TYPED_DELETE_NEXT {
+            if e.column < length { change_lines(mut e, e.row, 1, [with_part(e.lines[e.row], e.column, e.column + 1, [])]) }
+            else if e.row + 1 < e.lines.len() { join_two(mut e, e.row) }
+        } else if key >= TYPED_UP {
+            // u takes back only what comes after this.
+            if key == TYPED_LEFT { if e.column > 0 { e.column -= 1 } }
+            else if key == TYPED_RIGHT { e.column = smaller(e.column + 1, length) }
+            else if key == TYPED_HOME { e.column = 0 }
+            else if key == TYPED_END { e.column = length }
+            else {
+                let far = if key == TYPED_PAGE_UP || key == TYPED_PAGE_DOWN { e.rows - 2 } else { 1 }
+                let is_up = key == TYPED_UP || key == TYPED_PAGE_UP
+                e.row = if is_up { e.row - smaller(far, e.row) } else { smaller(e.row + far, e.lines.len() - 1) }
+                e.column = smaller(e.column, e.lines[e.row].len())
+            }
+            typed = []
+            has_moved = true
+            e.is_step_open = false
+        }
+    }
+    let times = larger(e.count, 1) - 1
+    if times > 0 && !has_moved && has_room_for(mut e, (typed.len() + 1) * times) {
+        for i: u64 in 0..times {
+            if on_own_line { type_byte(mut e, 10) }
+            for b in typed { type_byte(mut e, b) }
+        }
+    }
+    e.is_inserting = false
+    if e.column > 0 { e.column -= 1 }
+}
+
+fn type_byte(mut e: Editor, byte: u8) {
+    let line = e.lines[e.row].clone()
+    if byte == 10 {
+        change_lines(mut e, e.row, 1, [part(line, 0, e.column), part(line, e.column, line.len())])
+        e.row += 1
+        e.column = 0
+    } else {
+        change_lines(mut e, e.row, 1, [with_part(line, e.column, e.column, [byte])])
+        e.column += 1
+    }
+}
+
+/// Puts the line after `row` onto the end of it.
+fn join_two(mut e: Editor, row: u64) {
+    let new = e.lines[row].clone()
+    for b in e.lines[row + 1] { new.push(b) }
+    change_lines(mut e, row, 2, [new])
+}
+
+/// Whether the text can grow by this many bytes. Says so if not.
+fn has_room_for(mut e: Editor, bytes: u64) -> bool {
+    if size_of_lines(e.lines) + bytes <= LARGEST_EDIT { return true }
+    e.message = line_of("That would make it too big")
+    false
+}
+
+
+// ---- The rest ----
+
+fn paste(mut e: Editor, n: u64, is_after: bool) -> bool {
+    if e.clip.len() == 0 { e.message = line_of("Nothing to paste yet"); return false }
+    if !has_room_for(mut e, size_of_lines(e.clip) * n) { return false }
+    if e.clip_is_lines {
+        let new: Vec<Vec<u8>> = []
+        for i: u64 in 0..n { for line in e.clip { new.push(line.clone()) } }
+        let at = if is_after { e.row + 1 } else { e.row }
+        change_lines(mut e, at, 0, move new)
+        e.row = at
+        e.column = first_letter(e.lines[at])
+        return true
+    }
+    let line = e.lines[e.row].clone()
+    let at = if is_after { smaller(e.column + 1, line.len()) } else { e.column }
+    let new: Vec<Vec<u8>> = []
+    let current = part(line, 0, at)
+    for i: u64 in 0..n {
+        for k: u64 in 0..e.clip.len() {
+            if k > 0 { new.push(move current); current = [] }
+            for b in e.clip[k] { current.push(b) }
+        }
+    }
+    let end = current.len()
+    for i: u64 in at..line.len() { current.push(line[i]) }
+    new.push(move current)
+    let is_one_line = new.len() == 1
+    change_lines(mut e, e.row, 1, move new)
+    e.column = if is_one_line && end > 0 { end - 1 } else { at }
+    true
+}
+
+/// Joins lines, with a space between them.
+fn join(mut e: Editor, n: u64) -> bool {
+    let count = larger(n, 2)
+    let left = e.lines.len() - e.row
+    if left < count { if count == 2 { return false }; count = left }
+    if count < 2 { return false }
+    let new = e.lines[e.row].clone()
+    let at: u64 = new.len()
+    for r: u64 in e.row + 1..e.row + count {
+        at = new.len()
+        let line = e.lines[r].clone()
+        let start: u64 = 0
+        while start < line.len() && is_blank_byte(line[start]) { start += 1 }
+        if start == line.len() { continue }
+        if new.len() > 0 && !is_blank_byte(new[new.len() - 1]) && line[start] != 41 { new.push(32) } // no space before )
+        for i: u64 in start..line.len() { new.push(line[i]) }
+    }
+    change_lines(mut e, e.row, count, [new])
+    e.column = at
+    true
+}
+
+/// r: replaces letters with the next key. Enter splits the line there.
+fn replace_letters(mut e: Editor, n: u64) -> bool needs { System } {
+    let key = next_key(mut e)
+    let line = e.lines[e.row].clone()
+    if key == TYPED_ESCAPE || key >= 127 || e.column + n > line.len() { return false }
+    if key == TYPED_ENTER || key == TYPED_NEW_LINE {
+        change_lines(mut e, e.row, 1, [part(line, 0, e.column), part(line, e.column + n, line.len())])
+        e.row += 1
+        e.column = 0
+        return true
+    }
+    let new: Vec<u8> = []
+    for i: u64 in 0..n { new.push(key.to_u8()) }
+    change_lines(mut e, e.row, 1, [with_part(line, e.column, e.column + n, new)])
+    e.column += n - 1
+    true
+}

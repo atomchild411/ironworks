@@ -1,0 +1,401 @@
+/// vi: a text editor with the keys of the real one. It's written from scratch, because Ironworks has no C library.
+///
+///   editor.blood    starting, reading keys, the main loop, and : commands
+///   text.blood      changing the lines, and undo
+///   motions.blood   where keys like w and } go
+///   changes.blood   what keys like d, p and i do
+///   view.blood      drawing it
+///
+/// It can only change the file that was named when it started, and a copy of that with .save after its name, for when
+/// the window is closed with changes in it. kernel/editor/ has an older version that's part of the kernel.
+namespace programs
+
+const LARGEST_EDIT: u64 = 0x400000 // 4 MB
+const MOST_REPEATS: u64 = 99999
+const NEVER: u64 = 0xffffffffffffffff
+
+// Keys that send several bytes, as one number each.
+const TYPED_UP: u64 = 300
+const TYPED_DOWN: u64 = 301
+const TYPED_RIGHT: u64 = 302
+const TYPED_LEFT: u64 = 303
+const TYPED_HOME: u64 = 304
+const TYPED_END: u64 = 305
+const TYPED_PAGE_UP: u64 = 306
+const TYPED_PAGE_DOWN: u64 = 307
+const TYPED_DELETE_NEXT: u64 = 308
+const TYPED_REDRAW: u64 = 12 // Ctrl-L
+const TYPED_CTRL_C: u64 = 3
+const TYPED_BACKSPACE: u64 = 8
+const TYPED_NEW_LINE: u64 = 10
+const TYPED_ENTER: u64 = 13
+const TYPED_ESCAPE: u64 = 27
+const TYPED_SPACE: u64 = 32
+const TYPED_DELETE: u64 = 127 // what most keyboards send for backspace
+const TYPED_CLOSED: u64 = 256 // the window was closed. We have a few seconds to save
+const TYPED_RESIZED: u64 = 257
+
+struct Editor {
+    path: Vec<u8>,
+    lines: Vec<Vec<u8>>, // always at least one, without their line ends
+    row: u64, // where the cursor is
+    column: u64,
+    want: u64, // which column on the screen j and k try to stay in
+    keep_want: bool,
+    is_inserting: bool,
+    is_done: bool,
+    is_closed: bool, // the window was closed
+    has_numbers: bool, // in front of the lines: see :set
+
+    // Undo. See text.blood.
+    undo: Vec<EditStep>,
+    redo: Vec<EditStep>,
+    is_step_open: bool,
+    saved_at: u64, // how many steps there were when it was last saved
+
+    // What was last deleted or copied, for p.
+    clip: Vec<Vec<u8>>,
+    clip_is_lines: bool,
+
+    // Keys. To repeat a change, . types it again.
+    waiting: u64, // a key we read too early, or 0
+    record: Vec<u64>, // the keys of this command
+    replay: Vec<u64>,
+    replay_at: u64,
+    last_change: Vec<u64>,
+    last_count: u64,
+    count: u64, // the number typed before this command, or 0
+
+    find_key: u64, // f, F, t or T, for ; and ,
+    find_byte: u64,
+    pattern: Vec<u8>,
+    is_pattern_forward: bool,
+
+    // The screen. See view.blood.
+    top: u64, // the first line on it
+    left: u64, // the first column
+    columns: u64,
+    rows: u64,
+    serial_columns: u64, // the size of the terminal at the other end of the serial port, or 0
+    serial_rows: u64,
+    shown: Vec<Vec<u8>>, // what each row has on it now
+    message: Vec<u8>, // for the bottom row
+}
+
+@export("program_vi")
+pub fn vi_program(terminal: u64, folder: u64, words: u64, words_size: u64) needs { System } {
+    let names = words_from(words, words_size)
+    let errors = errors_to()
+    if names.len() == 0 { print(errors, "Say which file, such as: vi notes.txt\nIt can be a new one.\n"); end_badly() }
+    if names.len() > 1 { print(errors, "One file at a time, please.\n"); end_badly() }
+    if handle_kind(terminal) != A_TERMINAL { print(errors, "vi needs the whole terminal, so it can't be used with > or |\n"); end_badly() }
+
+    let e = new_editor()
+    e.path = names[0].clone()
+    let found = look_at(folder, e.path)
+    if found.is_folder { complain(errors, e.path, WRONG_KIND); end_badly() }
+    if found.problem == NOT_FOUND {
+        e.message = line_of("New file")
+    } else if found.problem != 0 {
+        complain(errors, e.path, found.problem)
+        end_badly()
+    } else if found.size > LARGEST_EDIT {
+        complain(errors, e.path, TOO_BIG)
+        end_badly()
+    } else {
+        match named_file(folder, e.path, errors) {
+            .Some(data) => { e.lines = split_lines(data) }
+            .None => { end_badly() }
+        }
+        e.column = first_letter(e.lines[0])
+        describe_file(mut e)
+    }
+    measure_screen(mut e)
+    ask_serial_size()
+    while !e.is_done { do_command(mut e) }
+    if e.is_closed && is_changed(e) { rescue(e); return }
+    print(terminal, "\x1b[2J\x1b[H")
+}
+
+fn new_editor() -> Editor {
+    Editor {
+        path: [], lines: [[]], row: 0, column: 0, want: 0, keep_want: false, is_inserting: false, is_done: false, is_closed: false, has_numbers: false,
+        undo: [], redo: [], is_step_open: false, saved_at: 0, clip: [], clip_is_lines: false,
+        waiting: 0, record: [], replay: [], replay_at: 0, last_change: [], last_count: 0, count: 0,
+        find_key: 0, find_byte: 0, pattern: [], is_pattern_forward: true,
+        top: 0, left: 0, columns: 80, rows: 24, serial_columns: 0, serial_rows: 0, shown: [], message: [],
+    }
+}
+
+
+// ---- Keys ----
+
+/// The next key: one that . is typing again, or a real one.
+fn next_key(mut e: Editor) -> u64 needs { System } {
+    if e.replay_at < e.replay.len() {
+        e.replay_at += 1
+        return e.replay[e.replay_at - 1]
+    }
+    let key = typed_key(mut e)
+    e.record.push(key)
+    key
+}
+
+/// A key from the keyboard, if one comes in so many nanoseconds.
+fn next_typed(nanoseconds: u64) -> Option<u64> needs { System } {
+    if System.call(CALL_NEXT_KEY, THE_TERMINAL, nanoseconds, 0, 0) == 0 { .Some(System.result()) } else { .None }
+}
+
+/// Once the window is closed this says Escape for ever, which ends whatever is going on.
+fn typed_key(mut e: Editor) -> u64 needs { System } {
+    while !e.is_closed {
+        let key = e.waiting
+        e.waiting = 0
+        if key == 0 {
+            let ready = next_typed(0)
+            if ready.is_none() { draw_editor(mut e) } // not while more is coming, such as when you paste
+            key = ready ?? next_typed(FOREVER) ?? TYPED_CLOSED
+        }
+        if key == TYPED_CLOSED { e.is_closed = true; e.is_done = true; break }
+        if key == TYPED_RESIZED { measure_screen(mut e); continue }
+        if key == TYPED_REDRAW { e.shown = []; ask_serial_size(); continue }
+        if key == TYPED_ESCAPE { key = finish_escape(mut e) }
+        if key == TYPED_CTRL_C { key = TYPED_ESCAPE }
+        if key == 0 { continue } // it was the terminal answering, not somebody typing
+        if key < 128 || key >= TYPED_UP { return key }
+    }
+    TYPED_ESCAPE
+}
+
+/// Escape might be the key, or the start of an arrow or another special one. Those send the rest right
+/// away. Returns 0 for one that means nothing here.
+fn finish_escape(mut e: Editor) -> u64 needs { System } {
+    let key = next_typed(30000000) ?? TYPED_ESCAPE
+    if key == TYPED_ESCAPE { return TYPED_ESCAPE }
+    if key != 91 { e.waiting = key; return TYPED_ESCAPE } // [
+    let first: u64 = 0
+    let second: u64 = 0
+    while true {
+        key = next_typed(FOREVER) ?? TYPED_CLOSED
+        if key >= TYPED_CLOSED { e.waiting = key; return 0 }
+        if key >= 48 && key <= 57 { second = smaller(second * 10 + key - 48, 9999) }
+        if key == 59 { first = second; second = 0 } // ;
+        if key >= 64 { break }
+    }
+    if key == 65 { return TYPED_UP }
+    if key == 66 { return TYPED_DOWN }
+    if key == 67 { return TYPED_RIGHT }
+    if key == 68 { return TYPED_LEFT }
+    if key == 72 { return TYPED_HOME }
+    if key == 70 { return TYPED_END }
+    if key == 126 { // ~
+        if second == 1 || second == 7 { return TYPED_HOME }
+        if second == 4 || second == 8 { return TYPED_END }
+        if second == 3 { return TYPED_DELETE_NEXT }
+        if second == 5 { return TYPED_PAGE_UP }
+        if second == 6 { return TYPED_PAGE_DOWN }
+    }
+    if key == 82 && first > 0 && second > 0 { // R: the answer to ask_serial_size
+        e.serial_rows = first
+        e.serial_columns = second
+        measure_screen(mut e)
+    }
+    0
+}
+
+
+// ---- Commands ----
+
+/// Does one command: a number if there is one, then a key, then whatever that key needs.
+fn do_command(mut e: Editor) needs { System } {
+    e.record = []
+    e.count = 0
+    e.is_step_open = false
+    e.keep_want = false
+    let key = next_key(mut e)
+    e.message = []
+    while key >= 49 && key <= 57 || key == 48 && e.count > 0 {
+        e.count = smaller(e.count * 10 + key - 48, MOST_REPEATS)
+        e.record = [] // the number isn't part of what . types again
+        key = next_key(mut e)
+    }
+    if key == 46 { // .
+        if e.last_change.len() == 0 { return }
+        if e.count == 0 { e.count = e.last_count }
+        e.replay = e.last_change.clone()
+        e.replay_at = 0
+        key = next_key(mut e)
+        if do_key(mut e, key) { e.last_count = e.count }
+        e.replay = []
+        e.replay_at = 0
+    } else if do_key(mut e, key) {
+        e.last_change = e.record.clone()
+        e.last_count = e.count
+    }
+    keep_cursor_in_text(mut e)
+    if !e.keep_want { e.want = cursor_on_screen(e) }
+}
+
+/// Does what a key says. Returns whether it's something that . can repeat.
+fn do_key(mut e: Editor, key: u64) -> bool needs { System } {
+    if key == 58 { colon_command(mut e); return false } // :
+    if key == 90 { // Z
+        let next = next_key(mut e)
+        if next == 90 { save_and_quit(mut e) }
+        if next == 81 { e.is_done = true } // Q
+        return false
+    }
+    if key == 117 || key == 18 { // u and Ctrl-R
+        let is_undo = key == 117
+        for i: u64 in 0..larger(e.count, 1) { if !step_back(mut e, is_undo) { break } }
+        return false
+    }
+    if scroll_editor(mut e, key) { return false }
+    let motion = find_motion(mut e, key, 0)
+    if motion.is_motion {
+        if motion.is_good { e.row = motion.row; e.column = motion.column }
+        return false
+    }
+    change_text(mut e, key)
+}
+
+/// Reads a line at the bottom of the screen, after `start`. Returns None if they changed their mind.
+fn read_bottom_line(mut e: Editor, start: u64) -> std.Option<Vec<u8>> needs { System } {
+    let text: Vec<u8> = []
+    while true {
+        e.message = [start.to_u8()]
+        for b in text { e.message.push(b) }
+        let key = next_key(mut e)
+        if key == TYPED_ENTER || key == TYPED_NEW_LINE { e.message = []; return .Some(text) }
+        if key == TYPED_BACKSPACE || key == TYPED_DELETE {
+            if text.len() == 0 { key = TYPED_ESCAPE } else { let _ = text.pop() ?? 0 }
+        }
+        if key == TYPED_ESCAPE { e.message = []; return .None }
+        if key >= TYPED_SPACE && key < TYPED_DELETE && text.len() < 200 { text.push(key.to_u8()) }
+    }
+    .None
+}
+
+/// :w, :q, :wq and :x, with ! to insist, :12 or :$ to go to a line, and :set.
+fn colon_command(mut e: Editor) needs { System } {
+    match read_bottom_line(mut e, 58) {
+        .None => {}
+        .Some(text) => { do_colon_command(mut e, text) }
+    }
+}
+
+fn do_colon_command(mut e: Editor, text: Vec<u8>) needs { System } {
+    let word: Vec<u8> = []
+    let at: u64 = 0
+    while at < text.len() && text[at] == 32 { at += 1 }
+    while at < text.len() && text[at] != 32 && text[at] != 33 { word.push(text[at]); at += 1 }
+    let insists = at < text.len() && text[at] == 33
+    if insists { at += 1 }
+    while at < text.len() && text[at] == 32 { at += 1 }
+    let name = part(text, at, text.len())
+    if word.len() == 0 { return }
+
+    let number: u64 = 0
+    let is_number = true
+    for b in word { if b < 48 || b > 57 { is_number = false } else { number = smaller(number * 10 + b.to_u64() - 48, LARGEST_EDIT) } }
+    if is_number || same_bytes(word, [36]) { // $
+        e.row = if !is_number || number > e.lines.len() { e.lines.len() - 1 } else { larger(number, 1) - 1 }
+        e.column = first_letter(e.lines[e.row])
+        return
+    }
+
+    if same_bytes(word, line_of("set")) { set_option(mut e, name); return }
+    let quits = same_bytes(word, [113]) // q
+    let saves = same_bytes(word, [119]) // w
+    let does_both = same_bytes(word, [119, 113]) // wq
+    let is_x = same_bytes(word, [120]) // like wq, but only saves if something changed
+    if !quits && !saves && !does_both && !is_x || quits && name.len() > 0 {
+        e.message = line_of("There's no command called :")
+        for b in text { e.message.push(b) }
+        return
+    }
+    if quits {
+        if is_changed(e) && !insists { e.message = line_of("You have changes. :wq saves them, :q! throws them away"); return }
+        e.is_done = true
+        return
+    }
+    if is_x && !is_changed(e) && name.len() == 0 { e.is_done = true; return }
+    if save_editor(mut e, name, insists) && !saves { e.is_done = true }
+}
+
+/// :set number and :set nonumber, or nu and nonu. With ! after it, it switches to the other.
+fn set_option(mut e: Editor, option: Vec<u8>) {
+    if same_bytes(option, line_of("number")) || same_bytes(option, line_of("nu")) { e.has_numbers = true }
+    else if same_bytes(option, line_of("nonumber")) || same_bytes(option, line_of("nonu")) { e.has_numbers = false }
+    else if same_bytes(option, line_of("number!")) || same_bytes(option, line_of("nu!")) { e.has_numbers = !e.has_numbers }
+    else { e.message = line_of("You can use :set number and :set nonumber") }
+}
+
+fn save_and_quit(mut e: Editor) needs { System } {
+    if !is_changed(e) || save_editor(mut e, [], false) { e.is_done = true }
+}
+
+/// Saves it as `name`, or where it came from if that's nothing.
+fn save_editor(mut e: Editor, name: Vec<u8>, insists: bool) -> bool needs { System } {
+    let is_other = name.len() > 0 && !same_bytes(name, e.path)
+    let path = if is_other { name.clone() } else { e.path.clone() }
+    if is_other && !insists && look_at(THE_FOLDER, path).problem == 0 {
+        e.message = line_of("There's something with that name already. :w! and its name replaces it")
+        return false
+    }
+    let problem = store_as(path, join_lines(e.lines))
+    if problem == NOT_ALLOWED && is_other {
+        e.message = line_of("vi may only save the file you started it with")
+        return false
+    }
+    if problem != 0 {
+        e.message = path.clone()
+        push_str(mut e.message, ": not saved, ")
+        push_str(mut e.message, problem_text(problem))
+        return false
+    }
+    if !is_other { e.saved_at = e.undo.len() }
+    describe_file(mut e)
+    true
+}
+
+/// Returns what went wrong, or 0. The old file stays until all of the new one is on the disk.
+fn store_as(path: Vec<u8>, data: Vec<u8>) -> u64 needs { System } {
+    let file = open_in(THE_FOLDER, path, MAY_READ | MAY_WRITE | OPEN_NEW)
+    if file.problem != 0 { return file.problem }
+    let problem = System.call(CALL_SET_SIZE, file.result, 0, 0, 0)
+    if problem == 0 { problem = write_bytes(file.result, data, 0) }
+    let closed = close_handle(file.result)
+    if problem != 0 { problem } else { closed }
+}
+
+/// The window was closed with changes in it. Keep them next to the file, rather than lose them or
+/// replace the file without asking.
+fn rescue(e: Editor) needs { System } {
+    let path = e.path.clone()
+    push_str(mut path, ".save")
+    let _ = store_as(path, join_lines(e.lines))
+}
+
+/// Without a line end, if it has one.
+fn line_of(text: str) -> Vec<u8> {
+    let bytes: Vec<u8> = []
+    for i: u64 in 0..text.len() { if text.byte(i) != 10 { bytes.push(text.byte(i)) } }
+    bytes
+}
+
+fn push_str(mut data: Vec<u8>, text: str) { for i: u64 in 0..text.len() { data.push(text.byte(i)) } }
+
+fn push_digits(mut data: Vec<u8>, n: u64) {
+    if n >= 10 { push_digits(mut data, n / 10) }
+    data.push((48 + n % 10).to_u8())
+}
+
+fn same_bytes(a: Vec<u8>, b: Vec<u8>) -> bool {
+    if a.len() != b.len() { return false }
+    for i: u64 in 0..a.len() { if a[i] != b[i] { return false } }
+    true
+}
+
+fn smaller(a: u64, b: u64) -> u64 { if a < b { a } else { b } }
+fn larger(a: u64, b: u64) -> u64 { if a > b { a } else { b } }

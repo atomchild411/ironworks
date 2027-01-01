@@ -24,6 +24,7 @@ extern service Keep {
     @c_symbol("program_grep") fn grep_program() -> std.ffi.CFn<u64>
     @c_symbol("program_sort") fn sort_program() -> std.ffi.CFn<u64>
     @c_symbol("program_sleep") fn sleep_program() -> std.ffi.CFn<u64>
+    @c_symbol("program_vi") fn vi_program() -> std.ffi.CFn<u64>
     @c_symbol("program_date") fn date_program() -> std.ffi.CFn<u64>
 }
 
@@ -51,6 +52,7 @@ pub fn keep() -> bool {
         Keep.grep_program().is_null() ||
         Keep.sort_program().is_null() ||
         Keep.sleep_program().is_null() ||
+        Keep.vi_program().is_null() ||
         Keep.date_program().is_null()
     }
 }

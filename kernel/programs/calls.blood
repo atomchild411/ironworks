@@ -59,6 +59,8 @@ const CALL_KEEP_GOING: u64 = 34 // from now on, Ctrl-C only stops what it starte
 const CALL_WHERE: u64 = 35 // folder's handle, address and size of some room. The result is the size of the path that names start from
 
 const CALL_MAKE_PIPE: u64 = 36 // the result is the handle for reading. The one for writing is the next number
+const CALL_NEXT_KEY: u64 = 37 // the terminal's handle, for how many nanoseconds to wait at most. Takes the whole terminal: see full_screen.blood
+const CALL_TERMINAL_SIZE: u64 = 38 // the terminal's handle. The result is the columns, and the rows from bit 16 on
 
 const ASK_CLOCK: u64 = 0 // nanoseconds, from any moment. Only differences mean something
 const ASK_TIME: u64 = 1 // microseconds since 1970, or 0 if we don't know
@@ -120,7 +122,7 @@ fn answer_call(program: u64, number: u64, a: u64, b: u64, c: u64, d: u64) -> Ans
         return fine(0)
     }
     if number == CALL_RANDOM { return random_for_program(program, a, b) }
-    if number == 0 || number > CALL_MAKE_PIPE || number == CALL_KEEP_GOING || number > CALL_DELETE && number < CALL_START_PROGRAM { return refuse(ANSWER_NO_SUCH_CALL) }
+    if number == 0 || number > CALL_TERMINAL_SIZE || number == CALL_KEEP_GOING || number > CALL_DELETE && number < CALL_START_PROGRAM { return refuse(ANSWER_NO_SUCH_CALL) }
 
     if number == CALL_MAKE_PIPE {
         take_program_turn(program, P_FILES_TURN)
@@ -134,7 +136,7 @@ fn answer_call(program: u64, number: u64, a: u64, b: u64, c: u64, d: u64) -> Ans
     let at = find_handle(program, a)
     let allows = if at == NO_HANDLE { 0 } else { get64(handle_at(program, at), HANDLE_ALLOWS) }
     let place = if at == NO_HANDLE { 0 } else { get64(handle_at(program, at), HANDLE_THING) }
-    if at != NO_HANDLE && get64(thing_at(program, place), THING_KIND) == A_TERMINAL && (number == CALL_WRITE || number == CALL_READ || is_about_window(number)) {
+    if at != NO_HANDLE && get64(thing_at(program, place), THING_KIND) == A_TERMINAL && (number == CALL_WRITE || number == CALL_READ || number == CALL_NEXT_KEY || number == CALL_TERMINAL_SIZE || is_about_window(number)) {
         let may_draw = number != CALL_SHOW_PICTURE || has_grant(program, thing_at(program, place), GRANT_WINDOW)
         // Terminals can take as long as they like, so don't keep other threads from their files.
         end_program_turn(program, P_FILES_TURN)
@@ -144,6 +146,8 @@ fn answer_call(program: u64, number: u64, a: u64, b: u64, c: u64, d: u64) -> Ans
             return if number == CALL_SHOW_PICTURE { show_picture(program, b, c, d) } else if number == CALL_NEXT_EVENTS { next_events(program, b, c, d) } else { describe_window(program, b, c, d) }
         }
         if allows & (if number == CALL_WRITE { MAY_WRITE } else { MAY_READ }) == 0 { return refuse(ANSWER_NOT_ALLOWED) }
+        if number == CALL_TERMINAL_SIZE { return fine(size_of_terminal()) }
+        if number == CALL_NEXT_KEY { return next_key_for_program(program, b) }
         return if number == CALL_WRITE { print_from_program(program, b, c) } else { read_a_key(program, b, c) }
     }
     if at != NO_HANDLE && (number == CALL_WRITE || number == CALL_READ || number == CALL_WAIT_FOR_CONNECTION || number == CALL_LOOK_UP) {
@@ -235,7 +239,7 @@ fn answer_about_handle(program: u64, number: u64, at: u64, allows: u64, place: u
         return_memory(host)
         return answer
     }
-    if number == CALL_WAIT_FOR_CONNECTION || number == CALL_LOOK_UP || is_about_window(number) { return refuse(ANSWER_WRONG_KIND) }
+    if number == CALL_WAIT_FOR_CONNECTION || number == CALL_LOOK_UP || number == CALL_NEXT_KEY || number == CALL_TERMINAL_SIZE || is_about_window(number) { return refuse(ANSWER_WRONG_KIND) }
 
     // The rest is about what's in a folder.
     if kind != A_FOLDER { return refuse(ANSWER_WRONG_KIND) }
@@ -270,7 +274,10 @@ fn answer_about_handle(program: u64, number: u64, at: u64, allows: u64, place: u
     let changes = number == CALL_MAKE_FOLDER || number == CALL_DELETE
     if !inside.is_good || path.len() == 0 && changes { return refuse(ANSWER_BAD_NAME) }
     let is_on_the_way = (number == CALL_MAKE_FOLDER || number == CALL_LOOK) && leads_to_named(thing, path) && kept_from(thing, path, changes) == 0
-    if !is_on_the_way && !may_use_path(program, thing, path, changes) { return refuse(ANSWER_NOT_ALLOWED) }
+    if !is_on_the_way && !may_use_path(program, thing, path, changes) {
+        if number == CALL_OPEN && d & MAY_WRITE != 0 { note_wanted(program, GRANT_FOLDER) } // reading it wouldn't be enough
+        return refuse(ANSWER_NOT_ALLOWED)
+    }
     if number == CALL_OPEN { return open_for_program(program, thing, path, allows, d) }
     if number == CALL_GO { return go_for_program(program, thing, path, allows) }
     if number == CALL_LOOK { return if allows & MAY_READ == 0 { refuse(ANSWER_NOT_ALLOWED) } else { look_for_program(program, path, d) } }

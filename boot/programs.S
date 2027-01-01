@@ -38,4 +38,5 @@ program grep
 program sort
 program sleep
 program date
+program vi
     .skip   48                      // no more

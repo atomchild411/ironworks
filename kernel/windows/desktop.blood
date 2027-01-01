@@ -167,7 +167,7 @@ fn start_terminal(t: u64) needs { Cpu, Place } {
 fn close_window(number: u64) needs { Cpu, Place } {
     take_out(number)
     Cpu.store64(terminal_at(number) + T_SHOWN, 0)
-    if number != 0 { Cpu.store64(terminal_at(number) + T_CLOSING, 1) } else if Cpu.load64(terminal_at(0) + T_PICTURE) != 0 { Cpu.store64(terminal_at(0) + T_STOP, 1) } // the prompt stays, but not what was drawn here
+    if number != 0 { start_closing(terminal_at(number)) } else if Cpu.load64(terminal_at(0) + T_PICTURE) != 0 { Cpu.store64(terminal_at(0) + T_STOP, 1) } // the prompt stays, but not what was drawn here
     changed()
 }
 
@@ -467,7 +467,7 @@ fn pick_serial(is_on: bool) needs { Cpu, Place } {
     let saved = begin_print()
     let was_on = serial_is_on()
     Cpu.store64(Place.screen().raw() + SERIAL_PICKED, if is_on { SERIAL_ON } else { SERIAL_OFF })
-    if was_on && !is_on { put_serial_away(); Cpu.store64(t + T_CLOSING, 1) }
+    if was_on && !is_on { put_serial_away(); start_closing(t) }
     if !was_on && is_on {
         if Cpu.load64(t + T_STATE) == T_FREE { start_terminal(t) } else { Cpu.store64(t + T_CLOSING, 0) } // it may not have ended yet
     }

@@ -237,10 +237,17 @@ fn allows_path(folder: Memory, path: Vec<u8>, changes: bool) -> bool needs { Cpu
     let name: Vec<u8> = []
     for b in named_in(folder) {
         if b != 0 { name.push(b); continue }
-        if is_at_or_below(path, name) { return true }
+        if is_at_or_below(path, name) || is_same_name(path, rescue_name(name)) { return true }
         name = []
     }
     false
+}
+
+/// Where an editor keeps your changes if its window is closed before you saved. Naming a file allows that one too.
+fn rescue_name(name: Vec<u8>) -> Vec<u8> {
+    let rescued = name.clone()
+    push_text(mut rescued, ".save")
+    rescued
 }
 
 /// Whether something you named is in this folder, or would be. So `mkdir -p a/b` may make a, but not change what's in it.

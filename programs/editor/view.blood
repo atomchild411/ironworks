@@ -1,0 +1,180 @@
+/// Drawing the editor. It works out what every row should show, and sends only the ones that changed.
+///
+/// Each line of the text gets one row. Long ones carry on past the right edge, and the view moves
+/// sideways to follow the cursor.
+namespace programs
+
+const TAB_WIDTH: u64 = 8
+const MOST_COLUMNS: u64 = 384
+const MOST_ROWS: u64 = 112
+
+/// What's at the other end of the serial port says its own size. For windows, we know it.
+fn measure_screen(mut e: Editor) needs { System } {
+    let problem = System.call(CALL_TERMINAL_SIZE, THE_TERMINAL, 0, 0, 0)
+    let size = if problem == 0 { System.result() } else { 80 | 24 << 16 }
+    e.columns = size & 0xffff
+    e.rows = size >> 16 & 0xffff
+    if e.serial_rows > 0 {
+        e.columns = smaller(e.serial_columns, MOST_COLUMNS)
+        e.rows = smaller(e.serial_rows, MOST_ROWS)
+    }
+    e.columns = larger(e.columns, 4)
+    e.rows = larger(e.rows, 2)
+    e.shown = [] // draw everything
+}
+
+/// Real terminals answer with where the cursor ends up, which is their bottom right corner.
+fn ask_serial_size() needs { System } {
+    if System.call(CALL_TERMINAL_SIZE, THE_TERMINAL, 0, 0, 0) == 0 && System.result() >> 32 == 1 { print(THE_TERMINAL, "\x1b[999;999H\x1b[6n") }
+}
+
+fn width_on_screen(b: u8, at: u64) -> u64 {
+    if b == 9 { TAB_WIDTH - at % TAB_WIDTH } else if b < 32 || b == 127 { 2 } else { 1 }
+}
+
+/// Which column of the screen the cursor is in, before moving sideways. On a tab it's at the end of it.
+fn cursor_on_screen(e: Editor) -> u64 {
+    let line = e.lines[e.row]
+    let at: u64 = 0
+    for i: u64 in 0..smaller(e.column, line.len()) { at += width_on_screen(line[i], at) }
+    if !e.is_inserting && e.column < line.len() && line[e.column] == 9 { at += width_on_screen(9, at) - 1 }
+    at
+}
+
+/// How many columns the line numbers take, with the space after them. None if that leaves too little for the text.
+fn numbers_width(e: Editor) -> u64 {
+    if !e.has_numbers { return 0 }
+    let width: u64 = 4
+    let most: u64 = 999
+    while e.lines.len() > most { most = most * 10 + 9; width += 1 }
+    if width * 2 > e.columns { 0 } else { width }
+}
+
+/// A line with its number in front, if there's room for numbers.
+fn text_row(e: Editor, number: u64, numbers: u64, width: u64) -> Vec<u8> {
+    let text = visible_part(e.lines[number], e.left, width)
+    if numbers == 0 { return text }
+    let digits: Vec<u8> = []
+    push_digits(mut digits, number + 1)
+    let row: Vec<u8> = []
+    while row.len() + digits.len() + 1 < numbers { row.push(32) }
+    for b in digits { row.push(b) }
+    if text.len() > 0 { row.push(32) }
+    for b in text { row.push(b) }
+    row
+}
+
+fn draw_editor(mut e: Editor) needs { System } {
+    let text_rows = e.rows - 1
+    let whole = e.columns - 1 // the last column would start a new row
+    let numbers = numbers_width(e)
+    let width = whole - numbers // for the text
+    if e.row < e.top { e.top = e.row }
+    if e.row >= e.top + text_rows { e.top = e.row + 1 - text_rows }
+    let cursor = cursor_on_screen(e)
+    if cursor < e.left { e.left = cursor - smaller(cursor, width / 2) }
+    if cursor >= e.left + width { e.left = cursor + 1 - width / 2 }
+    if cursor < width { e.left = 0 }
+
+    let output: Vec<u8> = [] // all of it goes out together, so it doesn't flicker
+    if e.shown.len() != e.rows {
+        e.shown = []
+        for i: u64 in 0..e.rows { e.shown.push([]) }
+        push_str(mut output, "\x1b[2J\x1b[H")
+    }
+    for i: u64 in 0..e.rows {
+        let row = if i == text_rows { bottom_row(e, whole, cursor) }
+            else if e.top + i < e.lines.len() { text_row(e, e.top + i, numbers, width) }
+            else { line_of("~") }
+        if same_bytes(row, e.shown[i]) { continue }
+        push_place(mut output, i, 0)
+        for b in row { output.push(b) }
+        push_str(mut output, "\x1b[K") // blank the rest
+        e.shown[i] = move row
+    }
+    let is_typing_below = e.message.len() > 0 && !e.is_inserting && (e.message[0] == 58 || e.message[0] == 47 || e.message[0] == 63)
+    if is_typing_below { push_place(mut output, text_rows, smaller(e.message.len(), whole)) } else { push_place(mut output, e.row - e.top, numbers + cursor - e.left) }
+    print_bytes(THE_TERMINAL, output)
+}
+
+/// Moves the terminal's cursor.
+fn push_place(mut output: Vec<u8>, row: u64, column: u64) {
+    push_str(mut output, "\x1b[")
+    push_digits(mut output, row + 1)
+    output.push(59) // ;
+    push_digits(mut output, column + 1)
+    output.push(72) // H
+}
+
+/// Only letters the terminal can show, so nothing in a file can control it.
+fn visible_part(line: Vec<u8>, left: u64, width: u64) -> Vec<u8> {
+    let row: Vec<u8> = []
+    let at: u64 = 0
+    for b in line {
+        if at >= left + width { break }
+        let size = width_on_screen(b, at)
+        for i: u64 in 0..size {
+            if at + i < left || at + i >= left + width { continue }
+            row.push(if b == 9 { 32 } else if b < 32 || b == 127 { if i == 0 { 94 } else { b ^ 64 } } else if b > 127 { 63 } else { b })
+        }
+        at += size
+    }
+    while row.len() > 0 && row[row.len() - 1] == 32 { let _ = row.pop() ?? 0 } // the rest is blank anyway
+    row
+}
+
+/// A message or the mode, then the line and column.
+fn bottom_row(e: Editor, width: u64, cursor: u64) -> Vec<u8> {
+    let row = if e.message.len() > 0 { visible_part(e.message, 0, width) } else if e.is_inserting { line_of("-- INSERT --") } else { [] }
+    let place: Vec<u8> = []
+    push_digits(mut place, e.row + 1)
+    place.push(44)
+    push_digits(mut place, cursor + 1)
+    if row.len() + place.len() + 2 <= width {
+        while row.len() + place.len() < width { row.push(32) }
+        for b in place { row.push(b) }
+    }
+    row
+}
+
+/// Such as: notes.txt: 12 lines, 340 bytes
+fn describe_file(mut e: Editor) {
+    e.message = e.path.clone()
+    let size = join_lines(e.lines).len()
+    let lines = if size == 0 { 0 } else { e.lines.len() }
+    push_str(mut e.message, ": ")
+    push_digits(mut e.message, lines)
+    push_str(mut e.message, if lines == 1 { " line, " } else { " lines, " })
+    push_digits(mut e.message, size)
+    push_str(mut e.message, if size == 1 { " byte" } else { " bytes" })
+}
+
+
+/// The keys that move the view. Returns false if this isn't one.
+fn scroll_editor(mut e: Editor, key: u64) -> bool needs { System } {
+    let last = e.lines.len() - 1
+    let text_rows = e.rows - 1
+    let n = larger(e.count, 1)
+    let page = if text_rows > 2 { text_rows - 2 } else { 1 }
+    let half = larger(text_rows / 2, 1)
+
+    if key == 122 { // z, then where to put the cursor's line: t for the top, b for the bottom, z for the middle
+        let next = next_key(mut e)
+        if next == 116 || next == TYPED_ENTER { e.top = e.row }
+        if next == 122 { e.top = e.row - smaller(half, e.row) }
+        if next == 98 { e.top = e.row - smaller(text_rows - 1, e.row) }
+        return true
+    }
+    let is_down = key == 6 || key == TYPED_PAGE_DOWN || key == 4 || key == 5 // Ctrl-F, D and E
+    if !is_down && key != 2 && key != TYPED_PAGE_UP && key != 21 && key != 25 { return false } // Ctrl-B, U and Y
+    let far = n * (if key == 4 || key == 21 { half } else if key == 5 || key == 25 { 1 } else { page })
+    e.top = if is_down { smaller(e.top + far, last) } else { e.top - smaller(far, e.top) }
+    if key == 5 || key == 25 { // these only move the cursor if it would go out of view
+        e.row = larger(smaller(e.row, e.top + text_rows - 1), e.top)
+    } else {
+        e.row = if is_down { smaller(e.row + far, last) } else { e.row - smaller(far, e.row) }
+    }
+    e.column = column_at(e.lines[e.row], e.want)
+    e.keep_want = true
+    true
+}

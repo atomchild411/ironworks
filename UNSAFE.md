@@ -72,6 +72,7 @@ as before.
 | `kernel/programs/events.blood` | Keeps a program's registers when it comes back into the kernel |
 | `kernel/programs/program_threads.blood` | Threads' and programs' records, which every core uses |
 | `kernel/programs/children.blood` | Records of programs that programs start, which both of their threads use |
+| `kernel/programs/full_screen.blood` | The terminal's record, which every core and the scheduler use |
 | `kernel/programs/connections.blood` | The program's and the network's records. Its own are checked |
 | `kernel/programs/grants.blood` | The program's record, to note what it wanted |
 | `kernel/programs/handles.blood` | The program's record. The handles themselves are checked |

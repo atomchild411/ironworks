@@ -373,7 +373,7 @@ fn print_at_end(output: u64, text: Vec<u8>) needs { System } {
 fn show_shell_help(output: u64) needs { System } {
     let text: Vec<u8> = []
     put_words_in(mut text, "Files:      ls  cat  cp  mv  rm  mkdir  touch  tree\n")
-    put_words_in(mut text, "Text:       echo  head  tail  grep  sort  wc\n")
+    put_words_in(mut text, "Text:       vi  echo  head  tail  grep  sort  wc\n")
     put_words_in(mut text, "Internet:   get  browse  browser  git\n")
     put_words_in(mut text, "Other:      blood  time  date  sleep\n")
     put_words_in(mut text, "The shell:  cd  pwd  help  exit\n")

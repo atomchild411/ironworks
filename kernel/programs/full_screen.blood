@@ -1,0 +1,71 @@
+/// Programs that use the whole terminal, such as vi.
+///
+/// A program that asks for single keys takes the terminal, until it ends. That changes three things. Ctrl-C is a key like any
+/// other, because it would lose what you typed. Only if the program hasn't read the last one, a second Ctrl-C stops it. The wheel sends arrow keys. And when the window
+/// is closed, the program hears of it and has a few seconds to save. So has whatever started it.
+///
+/// The keys' lock protects who has taken a terminal.
+namespace ironworks
+
+const SECONDS_TO_SAVE: u64 = 5
+const TERMINAL_IS_SERIAL: u64 = 1 << 32 // added to the size
+
+/// Waits for a key, for so long at most. The result is the key's byte, KEY_CLOSED or KEY_RESIZED.
+fn next_key_for_program(program: u64, nanoseconds: u64) -> Answer needs { Cpu, Place } {
+    let number = this_terminal()
+    let t = terminal_at(number)
+    if !take_terminal(program, t) { return refuse(ANSWER_TOO_MANY) }
+    let thread = Cpu.this_thread()
+    let until = clock_after(nanoseconds)
+    while true {
+        if Cpu.load64(t + T_CLOSING) == 1 { return fine(KEY_CLOSED) }
+        if is_program_ending(thread) { break }
+        if Cpu.load64(t + T_SIZE_WATCH) == SIZE_CHANGED { watch_size(true); return fine(KEY_RESIZED) }
+        let key = take_waiting_key(number)
+        if key == KEY_CTRL_C { Cpu.store64(t + T_CTRL_C_WAITS, 0) }
+        if key != NO_KEY { return fine(key) }
+        if Cpu.clock() >= until { break }
+        Cpu.request(REQUEST_WAIT_FOR_KEY, until)
+    }
+    refuse(ANSWER_TIME_UP)
+}
+
+/// False if another program has it.
+fn take_terminal(program: u64, t: u64) -> bool needs { Cpu, Place } {
+    let saved = Cpu.lock(Place.keys_lock().raw())
+    let taker = Cpu.load64(t + T_TAKER)
+    if taker == 0 {
+        Cpu.store64(t + T_CTRL_C_WAITS, 0)
+        Cpu.store64(t + T_TAKER, program)
+    }
+    Cpu.unlock(Place.keys_lock().raw(), saved)
+    if taker == 0 { watch_size(true) }
+    taker == 0 || taker == program
+}
+
+/// Every program's end comes here.
+fn give_back_terminal(program: u64) needs { Cpu, Place } {
+    let t = terminal_at(this_terminal())
+    if Cpu.load64(t + T_TAKER) != program { return }
+    watch_size(false)
+    let saved = Cpu.lock(Place.keys_lock().raw())
+    Cpu.store64(t + T_TAKER, 0)
+    Cpu.unlock(Place.keys_lock().raw(), saved)
+}
+
+/// How many letters fit: the columns, and the rows from bit 16 on. What's at the other end of the serial port may be
+/// another size, and only that can say.
+fn size_of_terminal() -> u64 needs { Cpu, Place } {
+    terminal_columns() | terminal_rows() << 16 | (if this_terminal() == 0 { TERMINAL_IS_SERIAL } else { 0 })
+}
+
+/// Tells what runs in a terminal that it has to end.
+fn start_closing(t: u64) needs { Cpu } {
+    Cpu.store64(t + T_CLOSE_BY, Cpu.clock() + SECONDS_TO_SAVE * Cpu.clock_speed())
+    Cpu.store64(t + T_CLOSING, 1)
+}
+
+/// Whether programs in a closed window have to stop now. The scheduler uses this too, so it takes no lock.
+fn has_to_close(t: u64) -> bool needs { Cpu } {
+    Cpu.load64(t + T_CLOSING) == 1 && (Cpu.load64(t + T_TAKER) == 0 || Cpu.clock() >= Cpu.load64(t + T_CLOSE_BY))
+}

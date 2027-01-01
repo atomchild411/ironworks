@@ -77,6 +77,7 @@ the commands, `demo` for a tour, and `off` or Ctrl-C to quit. Backspace works, C
 | `folder_calls.blood` | The ones about files that don't open them |
 | `grants.blood` | What each program is granted, by the list in it and by `/rights.txt` |
 | `handles.blood` | What each program may use |
+| `full_screen.blood` | For programs that use the whole terminal, such as `vi`: single keys, its size, and time to save |
 | `pipes.blood` | What one program prints and another reads, for <code>&#124;</code> in the shell |
 | `events.blood` | Where a program comes back into the kernel, and how it gets stopped |
 | `program_memory.blood` | Gives each program memory of its own, and more when it asks |
@@ -99,7 +100,7 @@ the commands, `demo` for a tour, and `off` or Ctrl-C to quit. Backspace works, C
 | `system.blood` | Stand-ins for operating system calls |
 | `format.blood` | A small `printf` for Blood's error messages |
 | `keep.blood` | Stops Blood leaving out functions that only its runtime calls |
-| **`programs/`** | **The programs themselves.** `hello.blood` is the one to copy, and `system.blood` has what they can ask for. `shell.blood` is the shell, and `file_programs.blood` and `text_programs.blood` have its commands. `runtime/` is what Blood itself needs there |
+| **`programs/`** | **The programs themselves.** `hello.blood` is the one to copy, and `system.blood` has what they can ask for. `shell.blood` is the shell, `editor/` is `vi`, and `file_programs.blood` and `text_programs.blood` have its commands. `runtime/` is what Blood itself needs there |
 | **`boot/`** | **Assembly** |
 | `boot/start.S` | First instructions, and switching between threads |
 | `boot/uefi.S` | Starts from UEFI firmware, as in Parallels |
@@ -462,6 +463,7 @@ the files you name, and nothing else. `exit` or Ctrl-D goes back.
 | `cp`, `mv`, `rm` | Copies, moves and deletes. `cp -r` and `rm -r` do whole folders |
 | `mkdir`, `mkdir -p a/b`, `touch` | Makes folders, and empty files |
 | `echo`, `date`, `sleep 5` | Prints words, prints the time, waits |
+| `vi notes.txt` | The editor, with the same keys as at the kernel's prompt |
 | `cd`, `pwd`, `help` | Part of the shell itself |
 
 - `ls > list.txt` puts what a program prints in a file, and `>>` adds to one. The program isn't told which file, and can only add to it.
@@ -471,7 +473,9 @@ the files you name, and nothing else. `exit` or Ctrl-D goes back.
 - `*` and `?` stand for any letters, and for one letter. Quotes keep words together: `cat "my notes.txt"`.
 - The up and down arrows bring back what you typed.
 - Programs can't change `/bin`, so putting one there takes the kernel's `cp`.
-- It can't do `&`, `||`, variables or scripts yet, and `vi` is only in the kernel so far.
+- It can't do `&`, `||`, variables or scripts yet.
+- This `vi` is a program, so it can only save the file you named. If you close its window before saving, your changes are in
+  `notes.txt.save`. To let it save under other names too, type `rights give /bin/vi folder` at the kernel's prompt.
 
 ### Write your own
 

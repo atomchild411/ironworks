@@ -14,7 +14,7 @@ const REQUEST_TURN_OVER: u64 = 0
 const REQUEST_SLEEP_UNTIL: u64 = 1
 const REQUEST_WAIT_FOR_THREAD: u64 = 2
 const REQUEST_FINISH: u64 = 3
-const REQUEST_WAIT_FOR_KEY: u64 = 4
+const REQUEST_WAIT_FOR_KEY: u64 = 4 // until this time at the latest
 const REQUEST_WAIT_FOR_WAKE: u64 = 5 // until this time at the latest: see wait_for_program in kernel/programs/program_threads.blood
 
 /// Turns the code that is already running into the first thread, and gives this core an idle
@@ -112,7 +112,7 @@ fn can_run(thread: u64, now: u64) -> bool needs { Cpu, Place } {
     if state == READY { return true }
     if state == WAITING_FOR_CLOCK { return now >= waiting_for }
     if state == WAITING_FOR_THREAD { return Cpu.load64(waiting_for + THREAD_STATE) == FINISHED }
-    if state == WAITING_FOR_KEY { return key_waits_for(thread) || is_program_ending(thread) }
+    if state == WAITING_FOR_KEY { return key_waits_for(thread) || now >= waiting_for || is_program_ending(thread) }
     if state == WAITING_FOR_WAKE { return Cpu.load64(thread + THREAD_WOKEN) == 1 || now >= waiting_for || is_program_ending(thread) || waits_for_typing(thread) }
     false
 }
@@ -137,7 +137,7 @@ fn set_alarm_for_next_thread() needs { Cpu, Place } {
     let thread = first
     loop {
         let state = Cpu.load64(thread + THREAD_STATE)
-        if state == WAITING_FOR_CLOCK || state == WAITING_FOR_WAKE { when = smaller(when, Cpu.load64(thread + THREAD_WAITING_FOR)) }
+        if state == WAITING_FOR_CLOCK || state == WAITING_FOR_WAKE || state == WAITING_FOR_KEY { when = smaller(when, Cpu.load64(thread + THREAD_WAITING_FOR)) }
         thread = Cpu.load64(thread + THREAD_NEXT)
         if thread == first { break }
     }

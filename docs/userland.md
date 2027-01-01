@@ -66,9 +66,9 @@ They follow [users-and-rights.md](users-and-rights.md): a program can only use w
 The number goes in `x8` and the rest from `x0` on. The answer comes back in two parts: `x0` says what went wrong,
 or 0, and `x1` has the result. So a result can never be mistaken for a problem.
 
-There are 36 so far: end, write, read, open, close, share, ask, list, make a folder, delete, get memory,
+There are 38 so far: end, write, read, open, close, share, ask, list, make a folder, delete, get memory,
 return memory, clear memory but keep the addresses, start a thread, end a thread, wait for a number to change, wake whoever waits, ask about the machine, start a program, wait for a program, stop a program,
-move a file or folder, set a file's size, look at a file without opening it, list many files at once, get random numbers, connect to another computer, wait for a connection or for any of them, look up an address, show a picture, hear what happened in the window, describe the window, and three for a shell: go to another folder, keep going after Ctrl-C, and ask which folder it's in. The newest makes a pipe:
+move a file or folder, set a file's size, look at a file without opening it, list many files at once, get random numbers, connect to another computer, wait for a connection or for any of them, look up an address, show a picture, hear what happened in the window, describe the window, and three for a shell: go to another folder, keep going after Ctrl-C, and ask which folder it's in. The newest three make a pipe, get a single key, and ask for the terminal's size:
 `kernel/programs/calls.blood` has their numbers. Numbers are never reused, and a call never changes what it means. If one turns out wrong, it
 gets a replacement with a new number.
 
@@ -92,6 +92,16 @@ prints to a pipe nobody reads is ended, without a message: that's how `cat big.t
 only carries what a program could have printed anyway.
 
 What comes in is handle 6, after the terminal for errors, which is 5. Messages between programs, as in the list above, are still to do.
+
+## Programs that use the whole terminal
+
+`vi` is one: `programs/editor/`. Asking for a single key takes the terminal until the program ends, and `kernel/programs/full_screen.blood`
+has the rules. Ctrl-C is then a key like any other. If the program hasn't read the last one, a second stops it. The wheel sends arrow
+keys. When the window is closed, the program hears of it and gets 5 seconds to save, and so does the shell that started it. After that
+they're ended.
+
+Naming a file also allows that name with `.save` after it, which is where `vi` keeps your changes then. `kernel/editor/` has the same editor
+as part of the kernel. It can go once the program has proved itself.
 
 ## What personalities need from us
 
