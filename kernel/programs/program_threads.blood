@@ -87,7 +87,9 @@ fn run_visit(program: u64, visit: u64) needs { Cpu, Place, VisitThread } {
 
         let kind = reason >> 26 & 0x3f
         if kind == 0x24 && reason & 0x3c == 4 { // it used an address with nothing there
+            let since = probe_start()
             let result = supply_in_turn(program, get64(record, V_ADDRESS))
+            probe_end(PROBE_MEMORY_SUPPLY, since)
             if result == SUPPLIED { continue }
             if result == IS_BLOCKED { end_program(program, STACK_OVERFLOWED, 0); return }
             if result == NOTHING_LEFT { end_program(program, USED_ALL_MEMORY, 0); return }
@@ -108,7 +110,9 @@ fn run_visit(program: u64, visit: u64) needs { Cpu, Place, VisitThread } {
             let _ = return_memory_of_program(program, b, c) // its stack, if it wants
             return
         }
+        let since = probe_start()
         let answer = answer_call(program, number, a, b, c, get64(registers, 24))
+        if number < PROBE_DISK_READ { probe_end(number, since) }
         set64(registers, 0, answer.problem)
         set64(registers, 8, answer.result)
     }
@@ -260,6 +264,7 @@ fn note_wait(thread: u64, address: u64) -> bool needs { Cpu, Place } {
     let saved = Cpu.lock(Place.scheduler_lock().raw())
     let woken = Cpu.load64(thread + THREAD_WOKEN) == 1
     Cpu.store64(thread + THREAD_WOKEN, 0)
+    Cpu.store64(thread + THREAD_WOKEN_AT, 0)
     Cpu.store64(thread + THREAD_WAIT_ADDRESS, address)
     Cpu.unlock(Place.scheduler_lock().raw(), saved)
     woken
@@ -275,6 +280,7 @@ fn wake_in_program(program: u64, address: u64, most: u64) -> u64 needs { Cpu, Pl
     while thread != first && count < most {
         if Cpu.load64(thread + THREAD_WAIT_ADDRESS) == address && Cpu.load64(thread + THREAD_PROGRAM) == program && Cpu.load64(thread + THREAD_WOKEN) == 0 {
             Cpu.store64(thread + THREAD_WOKEN, 1)
+            Cpu.store64(thread + THREAD_WOKEN_AT, probe_start())
             count += 1
         }
         thread = Cpu.load64(thread + THREAD_NEXT)

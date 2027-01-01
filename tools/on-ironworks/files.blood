@@ -681,10 +681,23 @@ pub fn getenv(name: u64) -> u64 needs { System, Variables } {
         let text = System.load64(list)
         let i: u64 = 0
         while i < size && System.load8(text + i) == System.load8(name + i) { i += 1 }
-        if i == size && System.load8(text + size) == 61 { return text + size + 1 }
+        if i == size && System.load8(text + size) == 61 {
+            if size == 10 && System.load8(name + 6) == 74 { fill_in_jobs(text + size + 1) } // BLOOD_JOBS
+            return text + size + 1
+        }
         list += 8
     }
     0
+}
+/// How many things the compiler does at once. By itself it would allow 2 GB for each, but 1 is enough here.
+fn fill_in_jobs(text: u64) needs { System } {
+    let gigabytes = (ask_machine(ASK_MEMORY) + 0x20000000) >> 30
+    let cores = ask_machine(ASK_CORES)
+    let jobs = if gigabytes < cores { gigabytes } else { cores }
+    if jobs == 0 { jobs = 1 }
+    if jobs > 99 { jobs = 99 }
+    System.store8(text, if jobs < 10 { 32 } else { 48 + jobs / 10 })
+    System.store8(text + 1, 48 + jobs % 10)
 }
 extern service Variables { fn list() -> u64 = "system_variables" }
 

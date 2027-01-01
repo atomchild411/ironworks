@@ -99,14 +99,16 @@ fn wake_other_cores() needs { Cpu, Place } {
 }
 
 /// Handles one interrupt from a device. No other can arrive on this core until it's done.
-fn handle_device() needs { Cpu, Place } {
+/// Returns whether it was the timer.
+fn handle_device() -> bool needs { Cpu, Place } {
     let old = machine(COLLECTOR_VERSION) == 2
     let taken = if old { Cpu.load32(machine(CPU_SIDE) + CPU_SIDE_TAKE) } else { Cpu.take_interrupt() }
     let number = if old { taken & 0x3ff } else { taken & 0xffffff }
-    if number >= NOTHING_WAITING { return }
+    if number >= NOTHING_WAITING { return false }
 
     if number == TIMER_INTERRUPT { handle_timer() }
     if number == machine(UART_INTERRUPT) { handle_keyboard() }
 
     if old { Cpu.store32(machine(CPU_SIDE) + CPU_SIDE_DONE, taken) } else { Cpu.finish_interrupt(taken) }
+    number == TIMER_INTERRUPT
 }

@@ -29,8 +29,11 @@ v4: .asciz "PATH=/bin"
 v5: .asciz "BLOOD_NATIVE_ARM64=1"
 v6: .asciz "NO_COLOR=1"
 .data
+v7: .asciz "BLOOD_JOBS=  "                  // getenv fills in how many
+.section .rodata
+.data
 .balign 8
-own_variables: .quad v1, v2, v3, v4, v5, v6, 0
+own_variables: .quad v1, v2, v3, v4, v5, v6, v7, 0
 .bss
 .balign 64
 files: .skip 64 + 240 * 48

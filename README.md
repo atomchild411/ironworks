@@ -30,6 +30,8 @@ the commands, `demo` for a tour, and `off` or Ctrl-C to quit. Backspace works, C
 | `files.blood` | Reading, saving and deleting, for the rest of Ironworks |
 | `folders.blood` | Folders and names |
 | `fat32.blood` | How files are laid out on a disk |
+| `known_folders.blood` | Remembers folders, so they aren't read from the disk each time |
+| `held_changes.blood` | Holds back small changes while a program runs, to write many at once, in an order that a power cut can't spoil |
 | **`kernel/windows/`** | **Windows** |
 | `desktop.blood` | Opens, closes, moves and resizes windows |
 | `terminal.blood` | Each terminal's text and keys, and which threads belong to it |
@@ -84,6 +86,9 @@ the commands, `demo` for a tour, and `off` or Ctrl-C to quit. Backspace works, C
 | `checked.blood` | Memory that knows its size, so mistakes can't reach outside it |
 | `map.blood` | Finds out how much memory there is, and which parts are free |
 | `mmu.blood` | Turns on virtual memory and caches, and blocks off single pages |
+| **`kernel/trace/`** | **Finding out where time goes** |
+| `probes.blood` | Counts and times what the kernel does, while tracing is on |
+| `report.blood` | The `trace` command and its report |
 | **`kernel/runtime/`** | **What Blood itself needs to run** |
 | `runtime.blood` | Functions the runtime provides |
 | `system.blood` | Stand-ins for operating system calls |
@@ -97,28 +102,29 @@ the commands, `demo` for a tour, and `off` or Ctrl-C to quit. Backspace works, C
 | `boot/programs.S` | The list of programs that come with Ironworks |
 | `boot/memory.S` | Copying, filling and comparing memory, for the kernel and the programs |
 | `boot/link.ld` | Memory layout, and which Blood function answers each C library name |
-| `c-version.tar.gz` | The earlier version, with these parts in C |
 | `compiler.sh` | Makes the compiler that builds Ironworks. `run.sh` calls it when it has to |
 | `toolchain/` | Blood 0.0.28 for Apple Silicon Macs (official release), and our own compiler in `toolchain/own` |
 | `tools/builder/` | The assembler and linker that make the kernel, the programs and the UEFI file, in Blood |
 | `tools/on-ironworks/` | Makes Blood's compiler, and that assembler and linker, run on Ironworks, so it can build itself. `docs/userland.md` says how |
 
-Needs Homebrew's `qemu`, or Parallels, and our compiler's source in `blood-ironworks`, next to this folder:
+Needs Homebrew's `qemu`, or Parallels, and two things that aren't in this repository:
 
-    git clone -b ironworks https://github.com/atomchild411/blood ../blood-ironworks
+1. **Our compiler.** It's a fork of Blood with a repository of its own. Put its source next to this folder:
 
-Our
-compiler writes all of Ironworks's code itself, without LLVM. The first build makes that compiler, which takes about a
-minute and needs about 10 GB of memory. So does the next build after its source changes. That step uses the
-official Blood, LLVM and the Mac's own linker.
+       git clone -b ironworks https://github.com/atomchild411/blood ../blood-ironworks
+
+2. **The official Blood, ready to run.** A compiler written in Blood needs a Blood compiler to build it the first time.
+   Download `blood-0.0.28-macos-arm64.tar.gz` from
+   <https://github.com/anomalyco/blood/releases/tag/v0.0.28> and unpack it into `toolchain/`. Git leaves that folder
+   out: these are large programs that anyone can download or build again.
+
+Our compiler writes all of Ironworks's code itself, without LLVM. The first `./run.sh` makes that compiler, which takes
+about a minute and needs about 10 GB of memory. So does the next build after its source changes. On the Mac, that step
+uses the official Blood, LLVM and the Mac's own linker. Ironworks can also build the compiler itself, with none of them:
+see `docs/userland.md`.
 
 `BLOOD=$PWD/toolchain/blood ./run.sh` builds with the official Blood and LLVM instead, to compare. `./run.sh debug`
 always does, and also needs Homebrew's `llvm@23` and Rust: our compiler and linker leave out what a debugger uses.
-
-The Blood compiler isn't in Git because of its size. In a fresh copy, download
-`blood-0.0.28-macos-arm64.tar.gz` from
-<https://github.com/anomalyco/blood/releases/tag/v0.0.28> and unpack it into `toolchain/`, or set
-`BLOOD=/path/to/blood` when you run `run.sh`.
 
 ## Windows
 
@@ -217,7 +223,8 @@ Files are on the first disk with FAT32, which Macs and Windows understand. To mo
 Ironworks again. Macs leave hidden files whose names start with a dot, which `files` leaves out.
 
 If the power goes while a file is being saved, you get the old one or the new one. At worst some space
-is lost, which Disk Utility can get back. To use files in your own code, see the functions in
+is lost, which Disk Utility can get back. What you do at the prompt is on the disk when the prompt is back. While a
+program runs, what it saved can take about 3 seconds to get there, or longer if it's saving something big. To use files in your own code, see the functions in
 `kernel/files/files.blood`: `read_file`, `save_file`, `add_to_file`, `copy_file`, `move_file`, `delete_file`, `make_folder`, `change_folder` and `list_files`.
 
 ## Editor
@@ -292,6 +299,15 @@ Every core runs the scheduler for itself and takes the next thread that no other
 a thread can move between cores. Each core has its own block of data, and anything cores share (the
 heap, the scheduler and the console) has a lock. The rules are in `kernel/hardware/cpu.blood`.
 
+## Tracing
+
+`trace` in front of a command says where its time went: `trace sort 1000000`, or `trace blood build ...`. It shows how many
+cores were busy, how often each system call, disk request and wait happened and how long they took, and which
+functions the cores were in. `trace on` and `trace off` do the same for everything in between.
+
+The probes are always in the kernel, and do almost nothing while tracing is off. `docs/tracing.md` says how they work and how to
+add one. When something is slow, use them, rather than adding code to time it and taking it out again.
+
 ## Unsafe code
 
 [UNSAFE.md](UNSAFE.md) lists every file that uses memory directly, and why, with the rules for it. The
@@ -336,6 +352,7 @@ programs, which use handles instead. `docs/userland.md` has the plan for what co
 
 ## Limits
 
+- There's no sound yet. It's planned.
 - Wait for every thread you start, once. Until then its memory can't be used again.
 - The functions marked `signal_safe` have no crash recovery: a failed check in one stops the machine with a CPU fault.
 - A thread that crashes loses about 2 MB of memory until Ironworks restarts, because Blood's runtime doesn't give it back.

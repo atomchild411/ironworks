@@ -166,8 +166,9 @@ What is missing, in order:
    links the kernel and the programs, and makes the UEFI file. `run.sh` uses it for every build but `debug`.
 6. **Build the kernel on Ironworks. Done.** Blood's compiler, and our assembler and linker, run there as programs. They
    build Ironworks's programs, its kernel and the UEFI file, byte for byte the same as on the Mac, and that kernel starts.
-7. **Build the compiler on Ironworks**, which hasn't been tried. The proof is a compiler that builds itself and gets
-   the same file twice.
+7. **Build the compiler on Ironworks. Done.** Ironworks compiles the whole compiler and links it. The result is the same,
+   byte for byte, as the compiler that built it, and as the one the Mac makes. It takes about 9 minutes in QEMU with 8 cores.
+   See "How to build the compiler on Ironworks".
 
 Steps 3 to 6 change Blood's compiler, so they need our own copy of it.
 
@@ -186,8 +187,9 @@ clang, lld and Rust's library are no longer used, but for the `debug` build. `me
 The compiler no longer looks LLVM up either, and it bundles object files itself, which `llvm-ar` used to do. With LLVM,
 clang, Xcode's tools and Rust all blocked, it makes the same kernel, byte for byte.
 
-Two things are still made with tools from outside, both only when their source changes: the compiler itself, which the
-official Blood builds through LLVM, and `tools/builder`, a Mac program that needs the Mac's linker.
+On the Mac, two things are still made with tools from outside, both only when their source changes: the compiler itself, which
+the official Blood builds through LLVM, and `tools/builder`, a Mac program that needs the Mac's linker. Ironworks needs
+neither: it builds its own compiler, which starts from one that was made on a Mac.
 
 The assembler and linker know only what Ironworks uses, and stop with a message at anything else. They were compared with
 LLVM's: every assembly file gives the same bytes as clang, and the kernel and programs made by Blood's generator are
@@ -229,12 +231,35 @@ Once for each new compiler, Ironworks makes the standard library: `cd /src`, the
 then `mv store /bin/std-store`. After that, `tools/on-ironworks/commands.sh` prints the commands that build Ironworks. There are
 about twenty, because Ironworks can't run a list of commands from a file yet.
 
+### How to build the compiler on Ironworks
+
+`build.sh` also leaves the source this needs in `build/on-ironworks/blood`. Copy that folder onto the disk as `/blood`. Make a
+folder `out` in it, and put `start.o`, `memory.o`, `unix.o` and `unix.ld` from `build/on-ironworks` there. The library has to be made first, as above. Then, with 16 GB of memory:
+
+    cd /blood
+    blood build programs.main --emit staticlib --target aarch64-unknown-linux-musl -o out/blood.a
+    builder program out/unix.ld out/blood.elf out/start.o out/memory.o out/unix.o out/blood.a program_main=program_blood
+
+`out/blood.elf` is the new compiler. If its source hasn't changed, it's the same file as `/bin/blood`.
+
+| In QEMU on an Apple silicon Mac, 8 cores | Before | Now |
+|---|---|---|
+| Ironworks's kernel | over 55 s | 22 s |
+| The standard library, once for each compiler | not noted | 50 s |
+| The compiler | not tried | about 9 minutes |
+
+On average 5 of the 8 cores are busy while it builds the compiler, and 3 while it builds the kernel.
+What it waits for now is mostly its own threads taking turns, not the disk. `trace` shows it.
+
+### What the compiler gets from Ironworks
+
 The compiler expects Unix: files with numbers, paths, and about a hundred C functions. `tools/on-ironworks/files.blood` gives
 it those, inside the program, on top of handles. So it can't reach more than the folder it was started in, which it
 sees as `/here`, and `/bin`. What's simpler than on Unix:
 
 - A file is saved when it's closed, not before, even if the program asks.
 - There are no links, and a locked file isn't locked for other programs.
+- It does one thing at once for each GB of memory, up to the number of cores. By itself the compiler would want 2 GB for each.
 - Random numbers come from the clock, so this mustn't be used for anything secret.
 - 54 functions, such as the ones for the network, only print their name and fail.
 - Only release builds work, because that's all the library is made for.
@@ -268,7 +293,9 @@ What could still be gained:
 - The kernel file is 7.3 MB, against 6.3 MB with LLVM.
 - A clean build takes about 4 seconds, much like the official compiler.
 - About 50 functions aren't fully optimised. Nearly all of them only run when something has crashed.
-- Not measured: the network and the disks.
+- Vectors: each step goes through memory, and shifts go one number at a time. Hashing suffered most, so for Ironworks the
+  library hashes big files with plain numbers instead. That went from 80 to 213 MB a second.
+- Not measured: the network. For the disks, and for anything else that's slow, there's `trace`: see `tracing.md`.
 
 `parallels.sh` builds again before it starts, so to run LLVM's version there, set `BLOOD` for it too.
 

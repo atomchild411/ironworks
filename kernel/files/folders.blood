@@ -32,7 +32,15 @@ struct Folder { chain: Vec<u64>, data: Vec<u8>, entries: Vec<Entry>, good: bool 
 
 fn read_folder(cluster: u64) -> Folder needs { Cpu, Place } {
     let folder = Folder { chain: chain_from(cluster, LARGEST_FOLDER / cluster_size()), data: [], entries: [], good: false }
-    if folder.chain.len() == 0 || !read_chain(folder.chain, mut folder.data) { return folder }
+    if folder.chain.len() == 0 { return folder }
+    let known = known_folder(cluster)
+    if known.size == folder.chain.len() * cluster_size() { folder.data = list_from(known) } else {
+        let data = take_memory(folder.chain.len() * cluster_size())
+        let good = data.size > 0 && load_chain(folder.chain, 0, data)
+        if good { add_held(folder.chain, data); folder.data = list_from(data) }
+        return_memory(data)
+        if !good { let _ = note(false); return folder }
+    }
     folder.entries = read_entries(folder.data)
     folder.good = true
     folder
@@ -178,7 +186,7 @@ fn short_name(folder: Folder, name: Vec<u8>) -> Vec<u8> {
     []
 }
 
-/// Writes the sectors of a folder that hold bytes `from` to `to` of its data, one after another. A new
+/// Holds the sectors of a folder that have bytes `from` to `to` of its data, one after another. A new
 /// entry's name may be in the sector before it, so that goes first. When deleting, go `backwards`, so
 /// that the entry goes before its name does.
 fn save_folder(folder: Folder, from: u64, to: u64, backwards: bool) -> bool needs { Cpu, Place } {
@@ -189,8 +197,10 @@ fn save_folder(folder: Folder, from: u64, to: u64, backwards: bool) -> bool need
         let sector = if backwards { first + count - 1 - i } else { first + i }
         let cluster = folder.chain[sector / fact(FILES_CLUSTER_SECTORS)]
         let place = sector_of(cluster) + sector % fact(FILES_CLUSTER_SECTORS)
-        if !write_sectors(fact(FILES_DISK), place, 1, folder.data, sector * size) || !settle(fact(FILES_DISK)) { return false }
+        let before = if sector == 0 { 0 } else { sector_of(folder.chain[(sector - 1) / fact(FILES_CLUSTER_SECTORS)]) + (sector - 1) % fact(FILES_CLUSTER_SECTORS) }
+        if !hold_sector(place, before, folder.data, sector * size) { return false }
     }
+    update_known_folder(folder, first * size, smaller((first + count) * size, folder.data.len()))
     true
 }
 
@@ -258,6 +268,7 @@ fn add_file_entry(mut folder: Folder, name: Vec<u8>, kind: u64, cluster: u64, si
         for i: u64 in to..to + ENTRY_SIZE { folder.data[i] = 0 }
         to += ENTRY_SIZE
     }
+    note_gain()
     save_folder(folder, from, to, false)
 }
 
@@ -266,5 +277,5 @@ fn remove_entry(mut folder: Folder, number: u64) -> bool needs { Cpu, Place } {
     let last = folder.entries[number].at
     let at = from
     while at <= last { folder.data[at] = DELETED.to_u8(); at += ENTRY_SIZE }
-    save_folder(folder, from, last + ENTRY_SIZE, true)
+    note_gone(folder.chain[0], folder.entries[number]) && save_folder(folder, from, last + ENTRY_SIZE, true)
 }

@@ -124,7 +124,7 @@ fn answer_about_handle(program: u64, number: u64, at: u64, allows: u64, place: u
         if allows & MAY_WRITE == 0 { return refuse(ANSWER_NOT_ALLOWED) }
         if c > LONGEST_COPY { return refuse(ANSWER_TOO_BIG) }
         if !can_use(program, b, c, false) { return refuse(ANSWER_BAD_MEMORY) }
-        if kind == A_FILE { return write_to_file(program, thing, b, c, d) }
+        if kind == A_FILE { probe_amount(CALL_WRITE, c); return write_to_file(program, thing, b, c, d) }
         return refuse(ANSWER_WRONG_KIND)
     }
     if number == CALL_READ {
@@ -135,6 +135,7 @@ fn answer_about_handle(program: u64, number: u64, at: u64, allows: u64, place: u
         let data = data_of(thing)
         if d >= data.size { return fine(0) }
         let count = smaller(c, data.size - d)
+        probe_amount(CALL_READ, count)
         return if copy_to_program(program, b, part_of(data, d, count)) { fine(count) } else { refuse(ANSWER_BAD_MEMORY) }
     }
 

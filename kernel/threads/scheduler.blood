@@ -147,7 +147,7 @@ pub fn on_interrupt(frame: u64, is_request: u64) -> u64 needs { Cpu, Place } {
         if request == REQUEST_WAIT_FOR_WAKE { state = WAITING_FOR_WAKE }
         if request == REQUEST_FINISH { state = FINISHED }
     } else {
-        handle_device()
+        if handle_device() { trace_sample(Cpu.load64(frame + FRAME_START_AT)) }
         stop_if_asked(frame)
         Cpu.store64(current + THREAD_INTERRUPTS, Cpu.load64(current + THREAD_INTERRUPTS) + 1)
     }
@@ -158,6 +158,7 @@ pub fn on_interrupt(frame: u64, is_request: u64) -> u64 needs { Cpu, Place } {
     Cpu.store64(current + THREAD_STATE, state)
     let next = choose_next(current)
     Cpu.store64(next + THREAD_STATE, RUNNING)
+    trace_switch(current, next)
     Cpu.set_this_thread(next)
     Cpu.use_tables(tables_of(next))
     Cpu.load64(next + THREAD_STACK_POINTER)

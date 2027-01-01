@@ -1,0 +1,167 @@
+/// Folders we read before, as they are on the disk. Following a path looks through every folder on the
+/// way, and a compiler opens thousands of files, so reading them again each time takes minutes.
+///
+/// What's here includes changes that the disk doesn't have yet, because save_folder makes them here too, and a folder that's deleted
+/// is forgotten before its place can be used for something else. Everything here expects the caller to
+/// have the turn: see files.blood.
+namespace ironworks
+
+const MOST_KNOWN: u64 = 512
+const KNOWN_SIZE: u64 = 32 // for each: the folder's first cluster or 0, where its data is, the size, and when it was last used
+const KNOWN_CLUSTER: u64 = 0
+const KNOWN_DATA: u64 = 8
+const KNOWN_DATA_SIZE: u64 = 16
+const KNOWN_USED: u64 = 24
+const PART_OF_MEMORY: u64 = 64 // all of them together take at most this part of the machine's memory
+
+fn known_list() -> Memory needs { Cpu, Place } {
+    let start = fact(FILES_KNOWN)
+    if start == 0 { no_memory() } else { Memory { start: start, size: MOST_KNOWN * KNOWN_SIZE } }
+}
+fn known_at(list: Memory, i: u64) -> Memory { part_of(list, i * KNOWN_SIZE, KNOWN_SIZE) }
+
+/// For a disk that we start using.
+fn start_known_folders() needs { Cpu, Place } {
+    let list = take_memory(MOST_KNOWN * KNOWN_SIZE)
+    if list.size > 0 { clear(list) }
+    set_fact(FILES_KNOWN, list.start)
+    set_fact(FILES_KNOWN_TOTAL, 0)
+    set_fact(FILES_KNOWN_CLOCK, 0)
+}
+
+fn forget_known_folders() needs { Cpu, Place } {
+    let list = known_list()
+    if list.size == 0 { return }
+    for i: u64 in 0..MOST_KNOWN { drop_known(known_at(list, i)) }
+    return_memory(list)
+    set_fact(FILES_KNOWN, 0)
+}
+
+fn drop_known(known: Memory) needs { Cpu, Place } {
+    if get64(known, KNOWN_CLUSTER) == 0 { return }
+    release(get64(known, KNOWN_DATA))
+    set_fact(FILES_KNOWN_TOTAL, fact(FILES_KNOWN_TOTAL) - get64(known, KNOWN_DATA_SIZE))
+    set64(known, KNOWN_CLUSTER, 0)
+}
+
+/// The record of a folder, or nothing if we don't have it.
+fn find_known(cluster: u64) -> Memory needs { Cpu, Place } {
+    let list = known_list()
+    if list.size == 0 || cluster == 0 { return no_memory() }
+    for i: u64 in 0..MOST_KNOWN {
+        if get64(list, i * KNOWN_SIZE) == cluster { return known_at(list, i) }
+    }
+    no_memory()
+}
+
+fn forget_folder(cluster: u64) needs { Cpu, Place } {
+    let known = find_known(cluster)
+    if known.size > 0 { drop_known(known) }
+}
+
+/// A folder's data, which stays where it is until the next call. Nothing if it's damaged, or too big to keep.
+fn known_folder(cluster: u64) -> Memory needs { Cpu, Place } {
+    set_fact(FILES_KNOWN_CLOCK, fact(FILES_KNOWN_CLOCK) + 1)
+    let known = find_known(cluster)
+    if known.size == 0 { known = learn_folder(cluster) }
+    if known.size == 0 { return no_memory() }
+    set64(known, KNOWN_USED, fact(FILES_KNOWN_CLOCK))
+    Memory { start: get64(known, KNOWN_DATA), size: get64(known, KNOWN_DATA_SIZE) }
+}
+
+fn learn_folder(cluster: u64) -> Memory needs { Cpu, Place } {
+    let list = known_list()
+    if list.size == 0 { return no_memory() }
+    let chain = chain_from(cluster, LARGEST_FOLDER / cluster_size())
+    let size = chain.len() * cluster_size()
+    let most = memory_size() / PART_OF_MEMORY
+    if size == 0 || size > most / 4 { return no_memory() }
+
+    // Make room, starting with the one that wasn't used for longest.
+    let place = no_memory()
+    while true {
+        let oldest = no_memory()
+        for i: u64 in 0..MOST_KNOWN {
+            let known = known_at(list, i)
+            if get64(known, KNOWN_CLUSTER) == 0 { place = known; continue }
+            if oldest.size == 0 || get64(known, KNOWN_USED) < get64(oldest, KNOWN_USED) { oldest = known }
+        }
+        if place.size > 0 && fact(FILES_KNOWN_TOTAL) + size <= most || oldest.size == 0 { break }
+        drop_known(oldest)
+    }
+    if place.size == 0 { return no_memory() }
+
+    let data = take_memory(size)
+    if data.size == 0 { return no_memory() }
+    if !load_chain(chain, 0, data) { return_memory(data); return no_memory() }
+    add_held(chain, data)
+    set64(place, KNOWN_CLUSTER, cluster)
+    set64(place, KNOWN_DATA, data.start)
+    set64(place, KNOWN_DATA_SIZE, size)
+    set_fact(FILES_KNOWN_TOTAL, fact(FILES_KNOWN_TOTAL) + size)
+    place
+}
+
+/// After bytes `from` to `to` of a folder changed.
+fn update_known_folder(folder: Folder, from: u64, to: u64) needs { Cpu, Place } {
+    let known = find_known(folder.chain[0])
+    if known.size == 0 { return }
+    if get64(known, KNOWN_DATA_SIZE) != folder.data.len() { drop_known(known); return } // it got longer
+    let data = Memory { start: get64(known, KNOWN_DATA), size: folder.data.len() }
+    for i: u64 in from..to { set8(data, i, folder.data[i].to_u64()) }
+}
+
+// ---- Finding a name ----
+
+/// `good` is false if the folder is damaged, or the disk failed. `entries` has the one with the name, if there is one.
+struct Match { good: bool, entries: Vec<Entry> }
+
+/// The same as read_folder and find_entry, but without making a list of everything in the folder.
+fn look_in_folder(cluster: u64, name: Vec<u8>) -> Match needs { Cpu, Place } {
+    let result = Match { good: true, entries: [] }
+    let data = known_folder(cluster)
+    if data.size == 0 {
+        let folder = read_folder(cluster)
+        result.good = folder.good
+        let number = if folder.good { find_entry(folder, name) } else { NOT_FOUND }
+        if number != NOT_FOUND { result.entries.push(folder.entries[number].clone()) }
+        return result
+    }
+    if name.len() == 0 { return result }
+    let at: u64 = 0
+    while at + ENTRY_SIZE <= data.size {
+        let start = get8(data, at)
+        if start == 0 { break }
+        if start != DELETED && get8(data, at + 11) & 63 != IS_NAME_PART && may_be_called(data, at, name) {
+            // Read this one entry properly, with the extra ones in front that have its name.
+            let first = at
+            while first > 0 && at - first < 31 * ENTRY_SIZE && is_name_part(data, first - ENTRY_SIZE) { first -= ENTRY_SIZE }
+            let one = Folder { chain: [], data: list_from(part_of(data, first, at + ENTRY_SIZE - first)), entries: [], good: true }
+            one.entries = read_entries(one.data)
+            if find_entry(one, name) != NOT_FOUND {
+                let entry = one.entries[0].clone()
+                entry.first += first
+                entry.at += first
+                result.entries.push(entry)
+                return result
+            }
+        }
+        at += ENTRY_SIZE
+    }
+    result
+}
+
+fn is_name_part(data: Memory, at: u64) -> bool needs { Cpu } { get8(data, at) != DELETED && get8(data, at + 11) & 63 == IS_NAME_PART }
+
+/// A quick look at the first letters, to skip nearly all the others. Says yes if in doubt.
+fn may_be_called(data: Memory, at: u64, name: Vec<u8>) -> bool needs { Cpu } {
+    if name.len() <= 12 && may_be_letter(get8(data, at), name[0].to_u64()) { return true }
+    if at == 0 || !is_name_part(data, at - ENTRY_SIZE) { return false }
+    for i: u64 in 0..smaller(LETTERS_PER_PART, name.len()) {
+        if !may_be_letter(get_little(data, at - ENTRY_SIZE + letter_place(i), 2), name[i].to_u64()) { return false }
+    }
+    true
+}
+
+/// Letters that we can't show count as a question mark, so they could be anything here.
+fn may_be_letter(letter: u64, wanted: u64) -> bool { letter < 32 && letter != 0 || letter >= 127 && letter != 0xffff || lower_case(letter) == lower_case(wanted) }

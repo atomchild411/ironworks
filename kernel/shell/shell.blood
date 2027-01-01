@@ -170,6 +170,8 @@ fn run_command(line: Vec<u64>) needs { Cpu, Place, Command, DiskCommand, EditorT
         show_memory()
     } else if is_word(line, start, end, "date") {
         date_command(line, end)
+    } else if is_word(line, start, end, "trace") {
+        trace_command(line, end)
     } else if is_word(line, start, end, "uptime") {
         show_uptime()
     } else if is_word(line, start, end, "crash") {
@@ -178,10 +180,27 @@ fn run_command(line: Vec<u64>) needs { Cpu, Place, Command, DiskCommand, EditorT
         print("\x1b[2J\x1b[H")
     } else if is_word(line, start, end, "off") {
         if desktop_is_ready() && settings_have_changed() { save_settings() } // you picked something just now
+        write_held_files() // a program in another window may have saved something
         exit()
     } else {
         run_program_command(RUN_UNKNOWN, line, start) // it may be a program
     }
+}
+
+/// See kernel/trace. The rest of the line is `on`, `off` or a command.
+fn trace_command(line: Vec<u64>, from: u64) needs { Cpu, Place, Command, DiskCommand, EditorThread, ProgramThread } {
+    let at = from
+    let word = next_word(line, mut at)
+    let rest: Vec<u64> = []
+    for i: u64 in from..line.len() { rest.push(line[i]) }
+    if word.len() == 0 { print("Type trace and a command, or trace on and later trace off.\n"); return }
+    if is_tracing() && word != [111, 102, 102] { print("Tracing is on already. Type trace off to see what it found.\n"); return } // off
+    if word == [111, 102, 102] { stop_tracing(); report_trace([]); return }
+    if !start_tracing() { print("Not enough memory to trace.\n"); return }
+    if word == [111, 110] { return } // on
+    run_command(rest)
+    stop_tracing()
+    report_trace(word)
 }
 
 fn help() needs { Cpu, Place } {
@@ -216,6 +235,7 @@ fn help() needs { Cpu, Place } {
     print("  fetch W   get the page at web address W. Add > F to save it in a file\n")
     print("  memory    show how much memory is used\n")
     print("  date      show the date and time. date sync asks a time server first\n")
+    print("  trace C   show what command C spends its time on. Or trace on, and later trace off\n")
     print("  uptime    show how long Ironworks has been running\n")
     print("  crash     crash a thread on purpose\n")
     print("  clear     clear the screen\n")

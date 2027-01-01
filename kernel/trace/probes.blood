@@ -1,0 +1,146 @@
+/// Tracing: finding out what the kernel and its programs spend their time on, while they run. The idea comes from DTrace.
+///
+/// The kernel has probes at the places worth watching. They're always there. While tracing is off, a probe only looks
+/// at one number. While it's on, it counts how often something happened and how long it took. Besides that, each timer
+/// tick notes what its core was doing.
+///
+/// Use this rather than timing code of your own. To add a probe: give it a number below and a name in report.blood,
+/// then put `let since = probe_start()` before the work and `probe_end(MY_PROBE, since)` after it.
+///
+/// Each core writes only in its own area, so cores that trace never wait for each other. If a thread moves to another
+/// core at just the wrong moment, a count can be off by one. Nothing else can go wrong: it only adds up numbers.
+namespace ironworks
+
+// The record that says whether it's on. boot/cpu.S has space for it.
+const TRACE_IS_ON: u64 = 0
+const TRACE_AREAS: u64 = 8 // where the cores' areas start, or 0. They're kept once they exist, because a probe may be using them
+const TRACE_SINCE: u64 = 16
+const TRACE_UNTIL: u64 = 24
+
+// Probes 1 to 31 are the system calls, with the same numbers as in kernel/programs/calls.blood.
+const PROBE_DISK_READ: u64 = 32
+const PROBE_DISK_WRITE: u64 = 33
+const PROBE_DISK_FLUSH: u64 = 34
+const PROBE_FILES_TURN: u64 = 35 // waiting for a turn with the files
+const PROBE_PROGRAM_FILES_TURN: u64 = 36 // the same, among the threads of one program
+const PROBE_PROGRAM_MEMORY_TURN: u64 = 37
+const PROBE_MEMORY_SUPPLY: u64 = 38 // giving a program memory that it's using for the first time
+const PROBE_WAKE: u64 = 39 // from when a thread is woken until it runs
+const PROBE_RUN: u64 = 40 // how long a thread runs before the core does something else
+const PROBE_COUNT: u64 = 48
+
+// What an area has for each probe.
+const PROBE_TIMES: u64 = 0
+const PROBE_TOTAL: u64 = 8
+const PROBE_LONGEST: u64 = 16
+const PROBE_SPREAD: u64 = 24 // how many took less than 2 ticks of the clock, less than 4, less than 8 and so on
+const SPREAD_SIZE: u64 = 40
+const PROBE_AMOUNT: u64 = 344 // how many bytes, for the ones that say so with probe_amount
+const PROBE_SIZE: u64 = 352
+
+// After the probes:
+const TRACE_IS_BUSY: u64 = 16896 // 1 while the core runs a thread
+const TRACE_RUNS_SINCE: u64 = 16904
+const TRACE_LOST: u64 = 16912 // samples that there was no room for
+const TRACE_TOGETHER: u64 = 16920 // how often this many cores were busy at once: 0, 1 and so on, the last for more
+const MOST_TOGETHER: u64 = 32
+const TRACE_SAMPLES: u64 = 17280
+const SAMPLE_COUNT: u64 = 8192 // places in the code that were seen, for each core
+const SAMPLE_SIZE: u64 = 24 // where, how often, and how often while no other core was busy
+const TRACE_AREA_SIZE: u64 = 213888 // all of it, in whole cache lines
+
+fn trace_fact(what: u64) -> u64 needs { Cpu, Place } { Cpu.load64(Place.trace().raw() + what) }
+
+fn is_tracing() -> bool needs { Cpu, Place } { trace_fact(TRACE_IS_ON) == 1 }
+
+/// A core's area. Only while tracing.
+fn trace_area(core: u64) -> Memory needs { Cpu, Place } { Memory { start: trace_fact(TRACE_AREAS) + core * TRACE_AREA_SIZE, size: TRACE_AREA_SIZE } }
+fn own_area() -> Memory needs { Cpu, Place } { trace_area(Cpu.load64(Cpu.this_core() + CORE_NUMBER)) }
+
+/// Starts from nothing. Returns false if there isn't enough memory.
+fn start_tracing() -> bool needs { Cpu, Place } {
+    let record = Place.trace().raw()
+    Cpu.store64(record + TRACE_IS_ON, 0)
+    let size = machine(CORE_COUNT) * TRACE_AREA_SIZE
+    if trace_fact(TRACE_AREAS) == 0 {
+        let areas = take_memory(size)
+        if areas.size == 0 { return false }
+        Cpu.store64(record + TRACE_AREAS, areas.start)
+    }
+    clear(Memory { start: trace_fact(TRACE_AREAS), size: size })
+    Cpu.store64(record + TRACE_SINCE, Cpu.clock())
+    Cpu.finish_writes()
+    Cpu.store64(record + TRACE_IS_ON, 1)
+    true
+}
+
+fn stop_tracing() needs { Cpu, Place } {
+    if !is_tracing() { return }
+    Cpu.store64(Place.trace().raw() + TRACE_UNTIL, Cpu.clock())
+    Cpu.store64(Place.trace().raw() + TRACE_IS_ON, 0)
+}
+
+/// 0 while tracing is off. Then probe_end does nothing.
+fn probe_start() -> u64 needs { Cpu, Place } { if is_tracing() { Cpu.clock() } else { 0 } }
+
+fn probe_end(probe: u64, since: u64) needs { Cpu, Place } {
+    if since == 0 || !is_tracing() || probe >= PROBE_COUNT { return }
+    let now = Cpu.clock()
+    let time = if now > since { now - since } else { 0 }
+    let at = part_of(own_area(), probe * PROBE_SIZE, PROBE_SIZE)
+    set64(at, PROBE_TIMES, get64(at, PROBE_TIMES) + 1)
+    set64(at, PROBE_TOTAL, get64(at, PROBE_TOTAL) + time)
+    if time > get64(at, PROBE_LONGEST) { set64(at, PROBE_LONGEST, time) }
+    let step: u64 = 0
+    while step + 1 < SPREAD_SIZE && time >> step > 1 { step += 1 }
+    set64(at, PROBE_SPREAD + step * 8, get64(at, PROBE_SPREAD + step * 8) + 1)
+}
+
+/// Adds to how many bytes something was about.
+fn probe_amount(probe: u64, bytes: u64) needs { Cpu, Place } {
+    if !is_tracing() || probe >= PROBE_COUNT { return }
+    let at = probe * PROBE_SIZE + PROBE_AMOUNT
+    set64(own_area(), at, get64(own_area(), at) + bytes)
+}
+
+/// The scheduler calls this when a core goes from one thread to another. Either may be its idle one.
+fn trace_switch(from: u64, to: u64) needs { Cpu, Place } {
+    if !is_tracing() || from == to { return }
+    let area = own_area()
+    let idle = Cpu.load64(Cpu.this_core() + CORE_IDLE_THREAD)
+    if from != idle { probe_end(PROBE_RUN, larger(get64(area, TRACE_RUNS_SINCE), trace_fact(TRACE_SINCE))) }
+    set64(area, TRACE_RUNS_SINCE, Cpu.clock())
+    set64(area, TRACE_IS_BUSY, if to == idle { 0 } else { 1 })
+    if Cpu.load64(to + THREAD_WOKEN_AT) != 0 {
+        probe_end(PROBE_WAKE, Cpu.load64(to + THREAD_WOKEN_AT))
+        Cpu.store64(to + THREAD_WOKEN_AT, 0)
+    }
+}
+
+/// Each timer tick calls this with the place in the code that it interrupted.
+fn trace_sample(place: u64) needs { Cpu, Place } {
+    if !is_tracing() { return }
+    let area = own_area()
+    let is_busy = Cpu.this_thread() != Cpu.load64(Cpu.this_core() + CORE_IDLE_THREAD)
+    set64(area, TRACE_IS_BUSY, if is_busy { 1 } else { 0 })
+    let together: u64 = 0
+    for core: u64 in 0..machine(CORE_COUNT) { together += get64(trace_area(core), TRACE_IS_BUSY) }
+    let count = TRACE_TOGETHER + smaller(together, MOST_TOGETHER) * 8
+    set64(area, count, get64(area, count) + 1)
+    if !is_busy { return }
+
+    let samples = part_of(area, TRACE_SAMPLES, SAMPLE_COUNT * SAMPLE_SIZE)
+    let at = (place >> 2) % SAMPLE_COUNT
+    for _try: u64 in 0..32 {
+        let sample = part_of(samples, at * SAMPLE_SIZE, SAMPLE_SIZE)
+        let known = get64(sample, 0)
+        if known == place || known == 0 {
+            set64(sample, 0, place)
+            set64(sample, 8, get64(sample, 8) + 1)
+            if together == 1 { set64(sample, 16, get64(sample, 16) + 1) }
+            return
+        }
+        at = (at + 1) % SAMPLE_COUNT
+    }
+    set64(area, TRACE_LOST, get64(area, TRACE_LOST) + 1)
+}

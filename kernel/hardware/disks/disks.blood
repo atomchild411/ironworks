@@ -142,6 +142,14 @@ fn write_disk(disk: u64, first: u64, count: u64, memory: Memory) -> bool needs {
 fn flush_disk(disk: u64) -> bool needs { Cpu, Place } { use_disk(disk, FLUSH, 0, 0, no_memory()) }
 
 fn use_disk(disk: u64, what: u64, first: u64, count: u64, memory: Memory) -> bool needs { Cpu, Place } {
+    let since = probe_start()
+    let good = use_disk_now(disk, what, first, count, memory)
+    if what != FLUSH { probe_amount(if what == READ { PROBE_DISK_READ } else { PROBE_DISK_WRITE }, count * disk_info(disk, DISK_SECTOR_SIZE)) }
+    probe_end(if what == READ { PROBE_DISK_READ } else if what == WRITE { PROBE_DISK_WRITE } else { PROBE_DISK_FLUSH }, since)
+    good
+}
+
+fn use_disk_now(disk: u64, what: u64, first: u64, count: u64, memory: Memory) -> bool needs { Cpu, Place } {
     if disk >= disk_count() { return false }
     let sectors = disk_info(disk, DISK_SECTORS)
     if count > sectors || first > sectors - count { return false }

@@ -27,6 +27,7 @@ fn run_program_command(command: u64, line: Vec<u64>, from: u64) needs { Cpu, Pla
     Cpu.store64(terminal_at(this_terminal()) + T_STOP, 0) // Ctrl-C from before doesn't count
     run_with_line(ProgramThread.run(), command, line, from)
     clean_up_files()
+    write_held_files()
 }
 
 @export("blood_run_program")

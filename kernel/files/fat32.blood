@@ -32,6 +32,11 @@ const FILES_INFO: u64 = 120 // a sector that says how much is free, or 0
 const LAST_CLUSTER: u64 = 0x0fffffff // the end of a chain. So is anything from here:
 const FIRST_LAST: u64 = 0x0ffffff8
 const FILES_FREE: u64 = 128 // how many clusters are free
+const FILES_KNOWN: u64 = 144 // the folders we read before, in memory: see known_folders.blood
+const FILES_KNOWN_TOTAL: u64 = 152 // how much memory they take
+const FILES_KNOWN_CLOCK: u64 = 160 // goes up each time one is used
+const FILES_HELD: u64 = 168 // changes that the disk doesn't have yet, in memory: see held_changes.blood
+const FILES_BEGAN: u64 = 176 // when this turn did
 const FILES_NO_MEMORY: u64 = 136 // 1 if there's a disk with files, but too little memory to use it
 
 const LARGEST_FAT: u64 = 0x10000000 // 256 MB, which is enough for the largest FAT32 disks
@@ -91,10 +96,11 @@ fn read_data(disk: u64, first: u64, memory: Memory) -> bool needs { Cpu, Place }
 fn write_data(disk: u64, first: u64, count: u64, memory: Memory) -> bool needs { Cpu, Place } {
     let size = disk_info(disk, DISK_SECTOR_SIZE)
     let whole = smaller(memory.size / size, count)
+    if whole < count && count * size <= DISK_BUFFER_SIZE { whole = 0 } // small enough to do in one go
     if whole > 0 && !use_disk(disk, WRITE, first, whole, memory) { return note(false) }
     if whole == count { return true }
 
-    let most = smaller(count - whole, 0x10000 / size)
+    let most = smaller(count - whole, DISK_BUFFER_SIZE / size)
     let rest = take_memory(most * size)
     let good = rest.size > 0
     if good {
@@ -172,6 +178,7 @@ fn chain_from(first: u64, most: u64) -> Vec<u64> needs { Cpu, Place } {
 /// Finds free clusters and links them into a chain, in memory. Returns an empty list if there aren't enough.
 fn new_chain(count: u64) -> Vec<u64> needs { Cpu, Place } {
     let chain: Vec<u64> = []
+    if count > fact(FILES_FREE) && held_count(HELD_UNUSED) > 0 { let _ = write_held() } // that frees some
     if count > fact(FILES_FREE) { return chain }
     let end = fact(FILES_END)
     let at = fact(FILES_NEXT)
@@ -187,23 +194,16 @@ fn new_chain(count: u64) -> Vec<u64> needs { Cpu, Place } {
     chain
 }
 
-fn free_chain(chain: Vec<u64>) needs { Cpu, Place } { for cluster in chain { set_next_cluster(cluster, 0) } }
+fn free_chain(chain: Vec<u64>) needs { Cpu, Place } {
+    if chain.len() > 0 { forget_folder(chain[0]) } // if that's what it was
+    for cluster in chain { set_next_cluster(cluster, 0) }
+}
 
 /// How many clusters from `at` on are next to each other on the disk.
 fn run_length(chain: Vec<u64>, at: u64) -> u64 {
     let count: u64 = 1
     while at + count < chain.len() && chain[at + count] == chain[at] + count { count += 1 }
     count
-}
-
-fn read_chain(chain: Vec<u64>, mut data: Vec<u8>) -> bool needs { Cpu, Place } {
-    let at: u64 = 0
-    while at < chain.len() {
-        let count = run_length(chain, at)
-        if !read_sectors(fact(FILES_DISK), sector_of(chain[at]), count * fact(FILES_CLUSTER_SECTORS), mut data) { return false }
-        at += count
-    }
-    true
 }
 
 /// Fills `memory` with what's in a chain from its cluster number `from` on. The chain has to be long enough.
@@ -344,6 +344,7 @@ fn use_files_on(disk: u64) -> bool needs { Cpu, Place } {
     set_fact(FILES_NEXT, 2)
     set_fact(FILES_INFO, if info < reserved { info } else { 0 })
     set_fact(FILES_FREE, count_free_clusters())
+    start_known_folders()
     set_fact(FILES_READY, 1)
     true
 }
@@ -354,6 +355,8 @@ fn forget_files() needs { Cpu, Place } {
         set_fact(FILES_READY, 0)
         release(fact(FILES_FAT))
         release(fact(FILES_CHANGED))
+        forget_known_folders()
+        forget_held()
     }
     set_fact(FILES_FAILED, 0)
 }

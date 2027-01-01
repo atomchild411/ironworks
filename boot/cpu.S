@@ -364,6 +364,10 @@ cpu_program_numbers: .skip 256
 .global cpu_files
 cpu_files:          .skip 192
 
+// Whether tracing is on: see kernel/trace/probes.blood.
+.global cpu_trace
+cpu_trace:          .skip 64
+
 // The desktop, then the terminals. See desktop.blood and terminal.blood in kernel/windows.
 .global cpu_screen
 cpu_screen:         .skip 256 + 6 * 44800
@@ -380,7 +384,7 @@ cpu_emergency_stack:
 cpu_first_core:     .skip 64
 
 // The first thread's record. kernel/threads/thread.blood says what's in it.
-cpu_first_thread:   .skip 112
+cpu_first_thread:   .skip 128
 
 // What hardware there is: see kernel/hardware/machine.blood. These are for QEMU's `virt` machine.
 .data

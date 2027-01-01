@@ -2,15 +2,34 @@
 /// too long for a lock. A turn is a number in memory: 0, or whoever has it, plus 1: see this_owner.
 namespace ironworks
 
+/// How long to keep trying before sleeping, in parts of a second. Sleeping lasts until the next tick, which is
+/// usually much longer than others need their turn for.
+const KEEP_TRYING: u64 = 500
+
+/// Most turns are over in less time than it takes to switch threads, so at first don't even do that. Also in parts of a second.
+const STAY_HERE: u64 = 50000
+
 fn take_turn(turn: u64) needs { Cpu, Place } {
+    let start = Cpu.clock()
+    let since = probe_start()
     while true {
         let saved = Cpu.lock(Place.disks_lock().raw())
         let free = Cpu.load64(turn) == 0
         if free { Cpu.store64(turn, this_owner() + 1) }
         Cpu.unlock(Place.disks_lock().raw(), saved)
-        if free { return }
-        sleep_ms(1)
+        if free { if turn == Place.files().raw() + FILES_TURN { probe_end(PROBE_FILES_TURN, since) }; return }
+        wait_for_turn(turn, start)
     }
+}
+
+/// Returns when it's worth trying again: when nobody has the turn any more, or after a while. This only looks,
+/// so cores that wait don't slow down the one that's working.
+fn wait_for_turn(turn: u64, start: u64) needs { Cpu } {
+    while Cpu.clock() - start < Cpu.clock_speed() / KEEP_TRYING {
+        if Cpu.load64(turn) == 0 { return }
+        if Cpu.clock() - start > Cpu.clock_speed() / STAY_HERE { Cpu.request(REQUEST_TURN_OVER, 0) }
+    }
+    sleep_ms(1)
 }
 
 /// Does nothing if someone else has it, so it's safe after a command that may have crashed.

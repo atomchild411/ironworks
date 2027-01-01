@@ -172,14 +172,16 @@ fn tables_of(thread: u64) -> u64 needs { Cpu, Place } {
 //
 // These are like the ones in kernel/threads/turns.blood, but between the threads of one program.
 
-fn take_program_turn(program: u64, turn: u64) needs { Cpu } {
+fn take_program_turn(program: u64, turn: u64) needs { Cpu, Place } {
+    let start = Cpu.clock()
+    let since = probe_start()
     while true {
         let saved = Cpu.lock(program + P_LOCK)
         let free = Cpu.load64(program + turn) == 0
         if free { Cpu.store64(program + turn, Cpu.this_thread()) }
         Cpu.unlock(program + P_LOCK, saved)
-        if free { return }
-        if turn == P_MEMORY_TURN { Cpu.request(REQUEST_TURN_OVER, 0) } else { sleep_ms(1) }
+        if free { probe_end(if turn == P_MEMORY_TURN { PROBE_PROGRAM_MEMORY_TURN } else { PROBE_PROGRAM_FILES_TURN }, since); return }
+        wait_for_turn(program + turn, start)
     }
 }
 
@@ -348,7 +350,7 @@ fn remove_program_area(program: u64, i: u64) needs { Cpu } {
 
 /// Sets addresses aside for a program. `blocked` bytes at the start may never be used. Returns where they start, or 0
 /// if there's no room. They start at a multiple of `alignment`, a power of two, if that isn't 0.
-fn get_memory_for_program(program: u64, wanted: u64, blocked: u64, alignment: u64) -> u64 needs { Cpu } {
+fn get_memory_for_program(program: u64, wanted: u64, blocked: u64, alignment: u64) -> u64 needs { Cpu, Place } {
     if wanted == 0 || wanted > PROGRAM_AREAS_END - PROGRAM_AREAS_START || blocked >= wanted { return 0 }
     let gap = (blocked + PIECE - 1) / PIECE * PIECE
     let size = (wanted + PIECE - 1) / PIECE * PIECE

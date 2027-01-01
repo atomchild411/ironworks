@@ -1,0 +1,269 @@
+/// Changes to the disk that we hold back, to write many at once.
+///
+/// Saving one small file changes the FAT, its copy and a folder, a sector each. A compiler saves thousands, so
+/// writing those each time takes longer than compiling. Instead, a file's data goes to the disk at once, where nothing
+/// points to it yet, and the rest waits here. write_held then does it all in an order that a power cut can't spoil:
+///
+/// 1. The data, and the chains of everything new. Nothing points to them yet.
+/// 2. The folders. Each sector changes all at once, so each file is the old one or the new one. If a
+///    folder got longer, that goes from front to back, so there's never anything after its end.
+/// 3. Only then, what nothing points to any more becomes free.
+///
+/// Apart from that, the order within step 2 isn't certain, so there are two more rules:
+///
+/// - Before something that's on the disk is deleted or replaced, everything new has to be there. Otherwise a program
+///   that copies a file and then deletes it could lose both.
+/// - Before a name is used again in a folder, the disk has to know that the old one is gone. Otherwise it could have both.
+///
+/// Changes are held only while a program runs, for a few seconds at most. What you do at the prompt is on the disk
+/// when the prompt is back, and so is everything that a program saved. Everything here expects the caller to have
+/// the turn: see files.blood.
+namespace ironworks
+
+const MOST_HELD_CHANGES: u64 = 1024 // of each kind
+const ENOUGH_HELD: u64 = 768 // write them at the end of a turn with this many. One turn adds only a few
+const HELD_SECONDS: u64 = 3
+
+// The record, which is 0 until it's needed. First how many there are of each:
+const HELD_SECTORS: u64 = 0 // sectors of folders
+const HELD_NEW: u64 = 8 // chains that nothing on the disk points to
+const HELD_UNUSED: u64 = 16 // chains that only the disk still points to
+const HELD_GAINS: u64 = 24 // how often something new was held: see before_losing
+const HELD_SINCE: u64 = 32
+const HELD_GONE: u64 = 40 // names that only the disk still has
+// Then the lists.
+const HELD_SECTOR_LIST: u64 = 64 // for each, the sector, where its new data is, and the folder's sector before it, or 0
+const HELD_SECTOR_SIZE: u64 = 24
+const HELD_NEW_LIST: u64 = 24640 // the first cluster of each, and maybe REPLACES
+const REPLACES: u64 = 0x100000000 // the disk has something else under this name
+const HELD_UNUSED_LIST: u64 = 32832
+const HELD_GONE_LIST: u64 = 41024 // a number made from each: see name_mark
+const HELD_SIZE: u64 = 57408 // room for two names for each file
+
+fn held() -> Memory needs { Cpu, Place } {
+    if fact(FILES_HELD) == 0 {
+        let record = take_memory(HELD_SIZE)
+        if record.size == 0 { return no_memory() }
+        clear(record)
+        set_fact(FILES_HELD, record.start)
+    }
+    Memory { start: fact(FILES_HELD), size: HELD_SIZE }
+}
+
+fn held_count(what: u64) -> u64 needs { Cpu, Place } { if fact(FILES_HELD) == 0 { 0 } else { get64(held(), what) } }
+fn is_holding() -> bool needs { Cpu, Place } { held_count(HELD_SECTORS) + held_count(HELD_NEW) + held_count(HELD_UNUSED) > 0 }
+
+/// Adds 1 to a count, and returns what it was.
+fn count_held(what: u64) -> u64 needs { Cpu, Place } {
+    if !is_holding() { set64(held(), HELD_SINCE, Cpu.clock()) }
+    let count = get64(held(), what)
+    set64(held(), what, count + 1)
+    count
+}
+
+/// Saving a big file took this long, which doesn't count towards how long things are held.
+fn hold_longer(time: u64) needs { Cpu, Place } {
+    if is_holding() { set64(held(), HELD_SINCE, get64(held(), HELD_SINCE) + time) }
+}
+
+/// Holds sector `number` of the disk, with a sector of `data` from `from` on. The folder's sector before it is `before`.
+fn hold_sector(number: u64, before: u64, data: Vec<u8>, from: u64) -> bool needs { Cpu, Place } {
+    let size = fact(FILES_SECTOR_SIZE)
+    let memory = find_held(number)
+    if memory.size == 0 {
+        if held().size == 0 || held_count(HELD_SECTORS) >= MOST_HELD_CHANGES { return note(false) }
+        memory = take_memory(size)
+        if memory.size == 0 { return note(false) }
+        let i = count_held(HELD_SECTORS)
+        set64(held(), HELD_SECTOR_LIST + i * HELD_SECTOR_SIZE, number)
+        set64(held(), HELD_SECTOR_LIST + i * HELD_SECTOR_SIZE + 8, memory.start)
+        set64(held(), HELD_SECTOR_LIST + i * HELD_SECTOR_SIZE + 16, before)
+    }
+    for i: u64 in 0..size { set8(memory, i, data[from + i].to_u64()) }
+    true
+}
+
+fn held_sector(i: u64) -> Memory needs { Cpu, Place } { Memory { start: get64(held(), HELD_SECTOR_LIST + i * HELD_SECTOR_SIZE + 8), size: fact(FILES_SECTOR_SIZE) } }
+
+fn find_held(number: u64) -> Memory needs { Cpu, Place } {
+    for i: u64 in 0..held_count(HELD_SECTORS) { if get64(held(), HELD_SECTOR_LIST + i * HELD_SECTOR_SIZE) == number { return held_sector(i) } }
+    no_memory()
+}
+
+/// After reading a folder from the disk: puts in what the disk doesn't have yet.
+fn add_held(chain: Vec<u64>, data: Memory) needs { Cpu, Place } {
+    for i: u64 in 0..held_count(HELD_SECTORS) {
+        let number = get64(held(), HELD_SECTOR_LIST + i * HELD_SECTOR_SIZE)
+        for k: u64 in 0..chain.len() {
+            let first = sector_of(chain[k])
+            if number >= first && number < first + fact(FILES_CLUSTER_SECTORS) {
+                copy_into(data, k * cluster_size() + (number - first) * fact(FILES_SECTOR_SIZE), held_sector(i))
+            }
+        }
+    }
+}
+
+/// Notes a chain that nothing on the disk points to yet.
+fn hold_new(chain: Vec<u64>) needs { Cpu, Place } {
+    if chain.len() == 0 || held().size == 0 || held_count(HELD_NEW) >= MOST_HELD_CHANGES { return } // then it just counts as old
+    set64(held(), HELD_NEW_LIST + count_held(HELD_NEW) * 8, chain[0])
+}
+
+fn is_held_new(cluster: u64) -> bool needs { Cpu, Place } { find_new(cluster) != NOT_FOUND }
+
+fn find_new(cluster: u64) -> u64 needs { Cpu, Place } {
+    if cluster == 0 { return NOT_FOUND }
+    for i: u64 in 0..held_count(HELD_NEW) { if get64(held(), HELD_NEW_LIST + i * 8) & 0xffffffff == cluster { return i } }
+    NOT_FOUND
+}
+
+/// Whether the disk has nothing at all under the name of the file that starts here.
+fn is_all_new(cluster: u64) -> bool needs { Cpu, Place } {
+    let i = find_new(cluster)
+    i != NOT_FOUND && get64(held(), HELD_NEW_LIST + i * 8) & REPLACES == 0
+}
+
+/// The file that starts at `cluster` takes the name of the one at `old`.
+fn note_replaced(cluster: u64, old: u64) needs { Cpu, Place } {
+    let i = find_new(cluster)
+    if i != NOT_FOUND && !is_all_new(old) { set64(held(), HELD_NEW_LIST + i * 8, cluster | REPLACES) }
+}
+
+fn name_mark(folder: u64, name: Vec<u8>) -> u64 {
+    let mark = folder ^ 0xcbf29ce484222325
+    for b in name { mark = (mark ^ upper_case(b.to_u64())).wrapping_mul(0x100000001b3) }
+    mark
+}
+
+/// An entry was removed from a folder.
+fn note_gone(folder: u64, entry: Entry) -> bool needs { Cpu, Place } {
+    if is_all_new(entry.cluster) { return true }
+    if held().size == 0 || held_count(HELD_GONE) + 2 > MOST_HELD_CHANGES * 2 { return note(false) }
+    set64(held(), HELD_GONE_LIST + count_held(HELD_GONE) * 8, name_mark(folder, entry.name))
+    set64(held(), HELD_GONE_LIST + count_held(HELD_GONE) * 8, name_mark(folder, entry.short))
+    true
+}
+
+/// Call this before giving a folder a new entry, and before checking what's new.
+fn before_adding(folder: Folder, name: Vec<u8>) -> bool needs { Cpu, Place } {
+    let count = held_count(HELD_GONE)
+    if count == 0 { return true }
+    let long = name_mark(folder.chain[0], name)
+    let short = name_mark(folder.chain[0], short_name(folder, name))
+    for i: u64 in 0..count {
+        let mark = get64(held(), HELD_GONE_LIST + i * 8)
+        if mark == long || mark == short { return write_held() }
+    }
+    true
+}
+
+/// Something in a folder is new, or was replaced.
+fn note_gain() needs { Cpu, Place } { if held().size > 0 { let _ = count_held(HELD_GAINS) } }
+
+/// Call this before deleting or replacing what starts at `cluster`. If the disk has it, everything new has to go there first.
+fn before_losing(cluster: u64) -> bool needs { Cpu, Place } {
+    if is_all_new(cluster) || held_count(HELD_GAINS) == 0 { return true }
+    write_held()
+}
+
+/// Frees a chain that nothing points to any more, as soon as that's true on the disk too.
+fn drop_chain(first: u64) -> bool needs { Cpu, Place } {
+    if first == 0 { return true }
+    let i = find_new(first)
+    if i != NOT_FOUND {
+        set64(held(), HELD_NEW_LIST + i * 8, 0)
+        free_chain(chain_from(first, fact(FILES_END)))
+        return true
+    }
+    forget_folder(first) // if that's what it was
+    if held().size == 0 || held_count(HELD_UNUSED) >= MOST_HELD_CHANGES { return note(false) }
+    set64(held(), HELD_UNUSED_LIST + count_held(HELD_UNUSED) * 8, first)
+    true
+}
+
+/// Writes everything that's held. If the disk fails halfway, what's on it is still good.
+fn write_held() -> bool needs { Cpu, Place } {
+    if !is_holding() { return true }
+    if !save_fat() { return false }
+    let record = held()
+    if !write_held_sectors(get64(record, HELD_SECTORS)) { return false }
+    let unused = get64(record, HELD_UNUSED)
+    for i: u64 in 0..unused { free_chain(chain_from(get64(record, HELD_UNUSED_LIST + i * 8), fact(FILES_END))) }
+    if unused > 0 && !save_fat() { return false }
+    forget_held()
+    true
+}
+
+/// The first round writes everything that isn't after the end of its folder. Then each round writes the next sector, so
+/// there are as many as a folder got new ones, which is usually none.
+fn write_held_sectors(count: u64) -> bool needs { Cpu, Place } {
+    let disk = fact(FILES_DISK)
+    let order: Vec<u64> = [] // how many sectors each is after the one with the end in it, or 0
+    let most: u64 = 0
+    for i: u64 in 0..count {
+        let depth: u64 = 0
+        let before = get64(held(), HELD_SECTOR_LIST + i * HELD_SECTOR_SIZE + 16)
+        while before != 0 {
+            let data: Vec<u8> = []
+            if !read_sectors(disk, before, 1, mut data) { return false }
+            if data[fact(FILES_SECTOR_SIZE) - ENTRY_SIZE] != 0 { break } // that one is full, so the end isn't in it
+            depth += 1
+            let next: u64 = 0
+            for k: u64 in 0..count { if get64(held(), HELD_SECTOR_LIST + k * HELD_SECTOR_SIZE) == before { next = get64(held(), HELD_SECTOR_LIST + k * HELD_SECTOR_SIZE + 16) } }
+            before = next
+        }
+        order.push(depth)
+        most = larger(most, depth)
+    }
+    for depth: u64 in 0..most + 1 {
+        let any = false
+        for i: u64 in 0..count {
+            if order[i] != depth { continue }
+            if !write_data(disk, get64(held(), HELD_SECTOR_LIST + i * HELD_SECTOR_SIZE), 1, held_sector(i)) { return false }
+            any = true
+        }
+        if any && !settle(disk) { return false }
+    }
+    true
+}
+
+fn forget_held() needs { Cpu, Place } {
+    if fact(FILES_HELD) == 0 { return }
+    for i: u64 in 0..held_count(HELD_SECTORS) { return_memory(held_sector(i)) }
+    for i: u64 in 0..6 { set64(held(), i * 8, 0) }
+}
+
+/// At the end of a turn: whether to write now.
+fn is_time_to_write() -> bool needs { Cpu, Place } {
+    if !is_holding() { return false }
+    if Cpu.load64(Cpu.this_thread() + THREAD_PROGRAM) == 0 { return true } // not for a program
+    held_count(HELD_SECTORS) >= ENOUGH_HELD || held_count(HELD_NEW) >= ENOUGH_HELD || held_count(HELD_UNUSED) >= ENOUGH_HELD || held_count(HELD_GONE) >= ENOUGH_HELD * 2 ||
+        // Saving a big file can take longer than that all by itself, and the next thing may well be to rename it.
+        fact(FILES_BEGAN) > get64(held(), HELD_SINCE) + Cpu.clock_speed() * HELD_SECONDS
+}
+
+/// Makes sure that what programs saved is on the disk.
+fn write_held_files() needs { Cpu, Place } {
+    take_turn(Place.files().raw() + FILES_TURN)
+    if fact(FILES_READY) == 1 { let _ = write_held() }
+    end_files()
+}
+
+extern service HeldThread { @c_symbol("blood_write_held") fn run() -> std.ffi.CFn<u64> }
+
+/// A thread for programs that save something and then do other things for a long time.
+@export("blood_write_held")
+pub fn blood_write_held(_unused: u64) needs { Cpu, Place } {
+    set_owner(OWNER_HELD)
+    while true {
+        sleep_ms(1000)
+        if fact(FILES_READY) == 1 && fact(FILES_HELD) != 0 { write_held_if_old() }
+    }
+}
+
+fn write_held_if_old() needs { Cpu, Place } {
+    take_turn(Place.files().raw() + FILES_TURN)
+    if fact(FILES_READY) == 1 && is_holding() && Cpu.clock() - get64(held(), HELD_SINCE) > Cpu.clock_speed() * HELD_SECONDS { let _ = write_held() }
+    if fact(FILES_FAILED) == 1 { forget_files() }
+    end_turn(Place.files().raw() + FILES_TURN)
+}
