@@ -371,7 +371,10 @@ Its makers use Blood 0.0.21. `tools/browser/engine.patch` has the changes for ou
 lines and a 44 MB program. That takes too much memory to do on Ironworks for now.
 
 Everything of a page is in one program, with the rights of that program: what's in the folder you started it in. A mistake in the engine
-could give those to a page. Giving the browser no folder at all would be better, once programs can be started with fewer rights.
+could give those to a page. Giving the browser only a folder of its own would be better: see [users-and-rights.md](users-and-rights.md).
+
+**For later:** make `browse` and `browser` one program, called `browser`, that can also show a page as text. Both have nearly the whole engine
+in them, 42 and 44 MB, so that saves 42 MB on the disk.
 
 ## Git
 
@@ -419,6 +422,7 @@ kept as they were when you commit.
   Outside, a mistake in one couldn't hurt the kernel. I'd start inside, in a folder of its own, using only
   the functions our own calls use, so that it can move later.
 - What a program gets when you start it from a terminal. For now it's the whole folder you're in, to read and change.
-  Only the files you name would be safer, but then the kernel has to know which words are files.
+  We want it to start with nothing but its terminal, the files you name and what it's granted: see
+  [users-and-rights.md](users-and-rights.md).
 - Whether the window system and drivers move out of the kernel too, and when.
 - What our programs are called. "ELF file with an Ironworks mark" isn't a name.

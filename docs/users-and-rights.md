@@ -1,7 +1,7 @@
 # Users and rights: a design for later
 
-This is a design, not something Ironworks does yet. Ironworks has no users, and its commands are part of
-the kernel. This needs separate programs first.
+This is mostly a design, not something Ironworks does yet. It has no users. Programs do run outside the kernel, and can
+only use what they were handed. But the command prompt hands every program nearly everything: see "What exists now".
 
 The goal is one model from the start, for who you are, what you may do, which machines you can use and
 which files you can see. Unix got there in pieces: passwd, NIS, LDAP, PAM, Kerberos, sudo, setuid, ACLs.
@@ -14,6 +14,9 @@ Each fixed a real problem, but nobody could start over. We can.
 | NetWare NDS | One tree of objects. Rights flow down it, and a filter can stop them | Easy to picture and to manage |
 | Kerberos, OAuth | A trusted issuer hands out signed tokens that expire soon | Proven, and works between machines |
 | Capabilities | A program can only use what it was handed | Nothing has power just because of who started it |
+
+Every request has two questions in it: **who is asking, and what is this program for?** Unix mostly asks the first, so a
+program can do all that the person who runs it can. Your browser could read your source code. Here both have to say yes.
 
 They do different jobs. **The tree decides who may do what. A token carries that decision to another
 machine. A capability is what a running program actually holds.**
@@ -41,6 +44,87 @@ home
 - **A role is a bundle of rights** given at one place in the tree, so it covers what's below that place.
 - **You can always ask why.** One command should show what someone may do with an object, and which place
   in the tree each right came from.
+
+## What a program gets
+
+**A program starts with nothing, and is granted things.** Forget a grant, and a program doesn't work until you add it. If
+programs started with everything, a forgotten limit would be a leak that nobody notices.
+
+What it holds is the overlap of two things: what the person may do, which is the most it can ever get, and what the program
+is granted. The browser can't read your notes, though you can. And it can't do for Bob what Bob may not do.
+
+**Programs are objects in the tree too,** and their grants are rights like any other:
+
+| Program | Granted |
+|---|---|
+| `browser` | its window, the network, sound, and a folder of its own |
+| `edit` | its terminal, and the files you name |
+| `git` | its terminal, the folder you're in, the network, and the access token |
+| `time` | its terminal, and what it hands to the program it runs |
+| one you just compiled | its terminal, and the files you name |
+
+**Naming a file grants it.** `edit notes.txt` hands the editor that one file. You said what you wanted, so nothing needs to
+ask you again. The prompt has to know which words are files, and the program's object says so: "the words are files to
+change", or "only to read". A file that isn't there yet can be granted too, so that you can make one.
+
+**Everyone uses the same words for what can be granted:**
+
+- **files and folders**: read, change, make, delete
+- **the network**: connect, wait for others to connect. Later perhaps only to certain places
+- **sound**: play, record. They're separate, because recording is listening to you
+- **the screen**: a window of its own. Seeing other windows is a separate right
+- **keys and mouse**: only what's meant for its own window
+- **other programs**: which ones it may start
+- **the machine**: the clock, disks, switching off
+
+**A program can hand on what it holds, and never more.** A browser can start a worker for each page, and give it one folder
+and no network. The rights flow down to all that's in that folder, as everywhere in the tree. If a page takes over the
+worker, that folder is all it gets.
+
+## The command prompt
+
+Today's prompt is part of the kernel. Nothing stands between it and the machine: it can format a disk, write to any sector and
+read every file. That makes it a tool for whoever looks after the machine, like the console of a NetWare server, and not
+something to open for every user.
+
+- **Users get a shell that is a program.** It holds what that person may do, so it can't hand on more than that. Nothing in it
+  has to be trusted: if it has a mistake, the kernel still says no.
+- **The kernel's prompt stays, for repairs.** It needs a right of its own. It's also there when the disk or the tree is broken,
+  because it needs neither.
+- **The serial port has the kernel's prompt**, and asks nobody who they are. Once there are users, it should be off unless
+  someone with that right turns it on.
+
+Most of the prompt's commands, such as `ls` and `edit`, then become programs that the shell starts.
+
+## Seeing and changing it
+
+NetWare had NWAdmin: one window with the whole tree, where you opened an object to see and change its rights. That made it
+plain who could do what, and why. We want that for Ironworks:
+
+```
+kitchen               this machine
+├── devices
+│   ├── network       browser: connect. git: connect
+│   ├── sound         browser: play
+│   └── screen        everyone: a window
+├── programs
+│   ├── browser
+│   └── git
+├── people
+│   └── ann
+└── files
+    └── browser       browser: read, change, make, delete
+```
+
+There's a command first, and then a window that uses the same calls. So whatever one can do, the other can, and scripts can
+too. What it might look like:
+
+    rights show /files/browser              # who may do what here, and where each right comes from
+    rights why browser /files/ann           # may it, and which place in the tree says so
+    rights give browser network connect
+    rights take browser network
+
+Changing rights is a right as well. A program doesn't have it unless it's granted, or it could give itself the rest.
 
 ## Files are in the tree too
 
@@ -76,8 +160,43 @@ Two rules, because tokens get stolen and people leave:
 - **Tokens are short-lived.** A signed token works until it expires, so that is how long it can take to
   shut someone out everywhere.
 
+## What exists now
+
+- **Handles**, in `kernel/programs/handles.blood`. A program has no other way to reach a file, the network or another program.
+- **Handing on the same or less**, in `children.blood`. It's checked by the kernel.
+- **What the prompt hands a program** is fixed, in `run_until_it_ends` in `run.blood`: the terminal, the whole folder you're in to read
+  and change, `/bin` to read, and the network. This is the first thing to change.
+- **A window needs no handle.** Any program can turn its terminal into one. It should be something you're handed.
+- **`/bin` has a secret in it**: `/bin/library/token.txt`, which `git push` uses. Every program is handed `/bin`, so every program can
+  read it, and send it away. Until that's fixed, keep that token weak.
+- **There's only the kernel's prompt**, in every window and on the serial port. A limit on what a person may do means nothing
+  while that's what they get.
+
+## Order
+
+Each step is useful by itself.
+
+1. **Grants for programs, with one user.** A list on the disk of what each program is granted, which the prompt follows. Nothing for
+   a program that isn't in it, besides its terminal and the files you name. `git` is the only one that gets the token.
+2. **The `rights` command**, to see and change that list.
+3. **The browser with no folder but its own**, then a worker for each page.
+4. **A shell that is a program**, with `ls`, `edit` and the others as programs too.
+5. **Users, and logging in.** They get that shell, and not the kernel's prompt. Each program belongs to whoever started it, and so do the programs it starts.
+6. **The tree**, with rights that flow down, and filters. For files it needs a file system that can store owners and rights.
+7. **The window** that shows the tree.
+8. **Several machines.**
+
+Until step 6, anyone with the disk can change the list on it: FAT32 protects nothing. So until then, this protects you from your
+programs, not from other people.
+
 ## Not decided
 
+- Where the list of grants lives until there's a tree, and who may change it.
+- What happens when a program wants something it wasn't granted: only refuse, or ask you. Asking too often teaches people to
+  say yes.
+- What a program that someone else made says it needs, and how you see that before you start it.
+- Whether a grant counts for a program's name or for exactly that file. By name, whoever replaces the file gets its rights.
+- How `git` says it needs the folder above, when you're further down in a repository.
 - What to call a group of machines.
 - What happens when two machines change the tree while they can't reach each other. For rights, taking
   away should probably win over giving.
@@ -89,8 +208,8 @@ Two rules, because tokens get stolen and people leave:
 
 ## What has to exist first
 
-1. Programs that run outside the kernel, with system calls.
-2. Capabilities for those programs, on one machine.
-3. Real randomness and cryptography. Ironworks has neither, and tokens are worthless without them.
+1. Programs that run outside the kernel, with system calls. *There.*
+2. Capabilities for those programs, on one machine. *There, as handles. Deciding what to hand out isn't.*
+3. Real randomness and cryptography, or tokens are worthless. *There for programs. The kernel only has random numbers and SHA-256.*
 4. A file system that can store rights.
 5. The tree on one machine, and then on several.

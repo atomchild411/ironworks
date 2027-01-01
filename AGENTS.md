@@ -13,7 +13,7 @@ thing we'd depend on without asking.
 - `kernel/hardware/cpu.blood`, at the top: before you share data between cores.
 - `docs/userland.md`: programs, system calls, and building Ironworks on Ironworks. Also what's decided and what isn't.
 - `docs/tracing.md`: before you look into why something is slow.
-- `docs/users-and-rights.md`: a design for later. Nothing of it exists yet.
+- `docs/users-and-rights.md`: a design for users and for what programs may do. Only handles exist yet.
 
 Our compiler is a fork of Blood, in `../blood-ironworks`, and has an `AGENTS.md` of its own. Its `skills/blood/SKILL.md` teaches the language.
 
