@@ -1,13 +1,13 @@
 /// Terminals: each has its own text and its own keys, and a command prompt runs in it.
 ///
 /// Every thread belongs to a terminal, the one of the thread that started it. What it prints goes
-/// there. Terminal 0 is also the serial port: what arrives there is typed into it, and what it prints
-/// goes out. It always exists, even when it has no window.
+/// there. Terminal 0 is the serial port: what arrives there is typed into it, and what it prints goes out. It only has
+/// a window while a program started from there draws in one. The others are the windows.
 ///
 /// The console's lock covers everything here except the keys, which have their own.
 namespace ironworks
 
-const MOST_TERMINALS: u64 = 6
+const MOST_TERMINALS: u64 = 7 // the serial port, and six windows. boot/cpu.S has this number too
 const MOST_COLUMNS: u64 = 384
 const MOST_ROWS: u64 = 112
 const SPACE: u64 = 32
@@ -43,13 +43,12 @@ const LONGEST_FOLDER: u64 = 512
 const T_FIRST_NUMBER: u64 = T_FOLDER + LONGEST_FOLDER // the numbers in the command being received, such as 5;10
 const T_NUMBER: u64 = T_FIRST_NUMBER + 8
 const T_SIZE_WATCH: u64 = T_FIRST_NUMBER + 16 // whether a program wants to know when the size changes
-const T_FROM_SERIAL: u64 = T_FIRST_NUMBER + 24 // 1 if its last key came over the serial port, 0 if it was typed in its window
-const T_STOP: u64 = T_FIRST_NUMBER + 32 // 1 after Ctrl-C, which stops a program
+const T_STOP: u64 = T_FIRST_NUMBER + 24 // 1 after Ctrl-C, which stops a program
 // For a program that draws its window itself: see pictures.blood.
-const T_PICTURE: u64 = T_FIRST_NUMBER + 40 // where its picture is, or 0 if the window shows text
-const T_HAND: u64 = T_FIRST_NUMBER + 48 // 1 if the pointer should be a hand
-const T_TITLE_SIZE: u64 = T_FIRST_NUMBER + 56
-const T_TITLE: u64 = T_FIRST_NUMBER + 64
+const T_PICTURE: u64 = T_FIRST_NUMBER + 32 // where its picture is, or 0 if the window shows text
+const T_HAND: u64 = T_FIRST_NUMBER + 40 // 1 if the pointer should be a hand
+const T_TITLE_SIZE: u64 = T_FIRST_NUMBER + 48
+const T_TITLE: u64 = T_FIRST_NUMBER + 56
 const LONGEST_TITLE: u64 = 128
 // For scrolling back: see history.blood.
 const T_KEPT: u64 = T_TITLE + LONGEST_TITLE // how many rows have gone off the top. This only goes up.
@@ -84,6 +83,7 @@ fn is_closing() -> bool needs { Cpu, Place } { Cpu.load64(terminal_at(this_termi
 fn look_after_terminals() needs { Cpu, Place, Shell } {
     while true {
         for number: u64 in 0..MOST_TERMINALS {
+            if number == 0 && !desktop_is_ready() { continue } // the settings may say that the serial port is off
             let t = terminal_at(number)
             let saved = begin_print()
             let state = Cpu.load64(t + T_STATE)
@@ -182,8 +182,6 @@ fn fit_text(t: u64) needs { Cpu, Place } {
 
 fn terminal_columns() -> u64 needs { Cpu, Place } { Cpu.load64(terminal_at(this_terminal()) + T_COLUMNS) }
 fn terminal_rows() -> u64 needs { Cpu, Place } { Cpu.load64(terminal_at(this_terminal()) + T_ROWS) }
-fn is_typed_on_serial() -> bool needs { Cpu, Place } { Cpu.load64(terminal_at(this_terminal()) + T_FROM_SERIAL) == 1 }
-fn has_a_window() -> bool needs { Cpu, Place } { Cpu.load64(terminal_at(this_terminal()) + T_SHOWN) == 1 }
 
 /// While this is on, read_key returns KEY_RESIZED after the size of the terminal or its text changes.
 fn watch_size(is_on: bool) needs { Cpu, Place } {
@@ -266,7 +264,7 @@ fn add_key(key: u64) needs { Cpu, Place } {
 fn add_key_to(number: u64, key: u64) needs { Cpu, Place } {
     let t = terminal_at(number)
     let saved = Cpu.lock(Place.keys_lock().raw())
-    if has_room_for_key(t) { put_key(t, key); Cpu.store64(t + T_FROM_SERIAL, 0) }
+    if has_room_for_key(t) { put_key(t, key) }
     Cpu.unlock(Place.keys_lock().raw(), saved)
 }
 

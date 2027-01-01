@@ -1,4 +1,5 @@
-/// Typing over the serial port. Each key causes an interrupt, and goes to the first terminal.
+/// Typing over the serial port. Each key causes an interrupt, and goes to the first terminal, or nowhere if the serial
+/// port is off.
 namespace ironworks
 
 const UART_ALLOW_INTERRUPTS: u64 = 0x38
@@ -21,12 +22,12 @@ fn handle_keyboard() needs { Cpu, Place } {
     let t = terminal_at(0)
     let saved = Cpu.lock(Place.keys_lock().raw())
     while Cpu.load32(uart + UART_STATUS) & UART_NOTHING_RECEIVED == 0 {
+        if !serial_is_on() { let _ = Cpu.load32(uart + UART_DATA); continue }
         if !has_room_for_key(t) {
             Cpu.store32(uart + UART_ALLOW_INTERRUPTS, 0)
             break
         }
         put_key(t, Cpu.load32(uart + UART_DATA) & 0xff) // this takes it
-        Cpu.store64(t + T_FROM_SERIAL, 1)
     }
     Cpu.unlock(Place.keys_lock().raw(), saved)
 }

@@ -45,7 +45,7 @@ the commands, `demo` for a tour, and `off` or Ctrl-C to quit. Backspace works, C
 | `screen.blood` | Draws the desktop if the graphics card can't |
 | `font.blood`, `font.bin` | The letters: JetBrains Mono for terminals, Source Sans for titles and menus. `tools/make_font.swift` makes them from font files. `font_licences.txt` has their terms |
 | `interrupts.blood` | The interrupt controller, versions 2 and 3 |
-| `keyboard.blood` | Receives what you type over the serial port |
+| `keyboard.blood` | Receives what you type over the serial port, unless it is off |
 | `virtio.blood` | What all virtio devices have in common |
 | `disks/disks.blood` | Finds disks, and reads and writes them |
 | `disks/nvme.blood` | NVMe disks |
@@ -152,13 +152,17 @@ Without a virtio graphics card, Ironworks can't change the resolution.
 
 Ironworks keeps the mode and resolution you pick in `settings.txt`, in the main folder of the disk with your files. If you
 ever pick a resolution that you can't use, type `rm /settings.txt` in the Mac terminal that you started Ironworks in, then
-restart it.
+restart it. If the serial port is off too, switch Ironworks off, run `./parallels.sh files` on the Mac, and delete it there.
 
 The date and time at the top right are local time, in the Mac's time zone when you built Ironworks. Until Ironworks
 knows the time, its name is there instead.
 
-The Command key works like Ctrl for these, if your Mac lets it through. The first terminal is also the
-serial port, so it carries on when you close its window, and the next one you open brings it back.
+The Command key works like Ctrl for these, if your Mac lets it through.
+
+The serial port has a command prompt of its own. What you do in a window doesn't show up there, and what you type there
+doesn't show up in a window. If you start a program there that draws, such as `cube` or `browser`, it gets a window until
+it's done. `serial off` closes that prompt, and `serial on` in a window brings it back. Ironworks remembers which, in
+`settings.txt`. Startup messages and the reason for a crash of the whole machine go out the serial port either way.
 
 What a thread prints goes to its terminal, which is that of the thread that started it. To change how
 things look, edit `kernel/windows/draw.blood`; the colours of each mode are at the top.
@@ -178,9 +182,8 @@ other's functions without imports.
 ## Parallels
 
 `./parallels.sh` makes a virtual machine called Ironworks the first time, puts the latest build on its
-disk, starts it, and connects this terminal to its serial port. What you type here also shows up on
-its screen, and you can type in the Parallels window and use the mouse there. The pointer turns red
-while a button is down. Nothing can be clicked yet.
+disk, starts it, and connects this terminal to its serial port, which has its own command prompt. In the Parallels
+window you can open others, and use the mouse.
 
 Ctrl-C disconnects the terminal and leaves Ironworks running. `./parallels.sh connect` reconnects.
 The virtual machine's files are in `parallels/`. To remove it: `prlctl delete Ironworks`.

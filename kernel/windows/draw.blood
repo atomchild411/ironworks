@@ -332,8 +332,10 @@ fn add_window(mut pieces: Vec<Piece>, t: u64, number: u64, in_front: bool, look:
         add_shape(mut pieces, PROGRAM_PICTURE + number, x + 1, body, picture_width(t), picture_height(t), look.only)
         return
     }
-    let after = add_label(mut pieces, TITLES, x + (width - 74) / 2, title_y, "Terminal ", 9, title_text)
-    let _ = add_label_number(mut pieces, TITLES, after, title_y, number + 1, title_text)
+    if number == 0 { let _ = add_label(mut pieces, TITLES, x + (width - 74) / 2, title_y, "Serial port", 11, title_text) } else {
+        let after = add_label(mut pieces, TITLES, x + (width - 74) / 2, title_y, "Terminal ", 9, title_text)
+        let _ = add_label_number(mut pieces, TITLES, after, title_y, number, title_text)
+    }
 
     // The text, then a block where the next letter goes, with the letter that's there on top.
     let size = Cpu.load64(t + T_TEXT_SIZE)

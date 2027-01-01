@@ -28,6 +28,7 @@ extern service Command {
 pub fn blood_shell(_unused: u64) needs { Cpu, Place, Command, DiskCommand, EditorThread, ProgramThread } {
     end_turn(testing_disks()) // these two are in case an earlier prompt here crashed
     clean_up_files()
+    if this_terminal() == 1 { print("Welcome to Ironworks! Type help for a list of commands.\n") } // the first window
     let last: Vec<u64> = []
     while !is_closing() {
         // The folder is in front, unless it's the main one.
@@ -125,6 +126,7 @@ fn run_command(line: Vec<u64>) needs { Cpu, Place, Command, DiskCommand, EditorT
         if machine(CARD_3D) == 1 {
             run_thread_and_wait(Command.cube(), 0)
             give_back_screen(DRAWN_BY_PROGRAM) // in case it crashed
+            done_with_window()
         } else { print("This machine has no 3D graphics card that Ironworks can use.\n") }
     } else if is_word(line, start, end, "files") || is_word(line, start, end, "ls") {
         run_file_command(COMMAND_FILES, line, end)
@@ -172,6 +174,8 @@ fn run_command(line: Vec<u64>) needs { Cpu, Place, Command, DiskCommand, EditorT
         date_command(line, end)
     } else if is_word(line, start, end, "trace") {
         trace_command(line, end)
+    } else if is_word(line, start, end, "serial") {
+        serial_command(line, end)
     } else if is_word(line, start, end, "uptime") {
         show_uptime()
     } else if is_word(line, start, end, "crash") {
@@ -185,6 +189,20 @@ fn run_command(line: Vec<u64>) needs { Cpu, Place, Command, DiskCommand, EditorT
     } else {
         run_program_command(RUN_UNKNOWN, line, start) // it may be a program
     }
+}
+
+/// Without a word after it, says whether the serial port is on.
+fn serial_command(line: Vec<u64>, from: u64) needs { Cpu, Place } {
+    let at = from
+    let word = next_word(line, mut at)
+    if machine(UART) == 0 { print("This machine has no serial port.\n"); return }
+    let is_on = is_same_name(word, bytes_of("on"))
+    let is_off = is_same_name(word, bytes_of("off"))
+    if word.len() > 0 && !is_on && !is_off { print("Type serial on or serial off.\n"); return }
+    if is_off || word.len() == 0 && !serial_is_on() {
+        print("The serial port is off now. To use it again, type serial on in a window.\n") // first, in case this is the serial port
+    } else { print("The serial port is on, with its own prompt. Type serial off to close it.\n") }
+    if word.len() > 0 { pick_serial(is_on) }
 }
 
 /// See kernel/trace. The rest of the line is `on`, `off` or a command.
@@ -236,6 +254,7 @@ fn help() needs { Cpu, Place } {
     print("  memory    show how much memory is used\n")
     print("  date      show the date and time. date sync asks a time server first\n")
     print("  trace C   show what command C spends its time on. Or trace on, and later trace off\n")
+    print("  serial off  close the command prompt on the serial port. serial on brings it back\n")
     print("  uptime    show how long Ironworks has been running\n")
     print("  crash     crash a thread on purpose\n")
     print("  clear     clear the screen\n")

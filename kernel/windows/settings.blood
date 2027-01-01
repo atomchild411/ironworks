@@ -1,7 +1,8 @@
-/// Remembers what you picked in the panel's menus, in settings.txt in the main folder of the disk with files:
+/// Remembers what you picked in the panel's menus and with the serial command, in settings.txt in the main folder of the disk with files:
 ///
 ///     mode Amber
 ///     resolution 1920 x 1080
+///     serial off
 ///
 /// You can change it with the editor too, for the next start. A line that makes no sense doesn't count. To start
 /// over, delete it.
@@ -65,6 +66,10 @@ fn use_setting(line: Vec<u8>) needs { Cpu, Place } {
     if is_same_name(word, bytes_of("resolution")) {
         for i: u64 in 0..RESOLUTIONS.len() { if is_same_name(value, bytes_of(RESOLUTION_NAMES[i])) { pick_resolution(i) } }
     }
+    if is_same_name(word, bytes_of("serial")) {
+        if is_same_name(value, bytes_of("on")) { pick_serial(true) }
+        if is_same_name(value, bytes_of("off")) { print("The serial port is off now. To use it again, type serial on in a window.\n"); pick_serial(false) }
+    }
 }
 
 @export("blood_save_settings")
@@ -77,7 +82,8 @@ pub fn blood_save_settings(_unused: u64) needs { Cpu, Place } {
 fn save_settings() needs { Cpu, Place } {
     let picked = picked_settings()
     let mode = picked % 256
-    let resolution = picked / 256
+    let resolution = picked / 256 % 256
+    let serial = picked / 65536
     let text: Vec<u8> = []
     if mode != NOTHING_PICKED {
         push_text(mut text, "mode ")
@@ -89,6 +95,7 @@ fn save_settings() needs { Cpu, Place } {
         push_text(mut text, RESOLUTION_NAMES[resolution - 1])
         text.push(10)
     }
+    if serial != NOTHING_PICKED { push_text(mut text, if serial == SERIAL_ON { "serial on\n" } else { "serial off\n" }) }
     if text.len() == 0 { return }
     let path = bytes_of(SETTINGS_FILE)
     let looked = look_at_file(path)

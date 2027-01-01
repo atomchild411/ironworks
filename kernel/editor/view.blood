@@ -6,12 +6,11 @@ namespace ironworks
 
 const TAB_WIDTH: u64 = 8
 
-/// The first terminal can be in a window and at the other end of the serial port at once, with different
-/// sizes. This uses the size of the one they're typing in. The other may look wrong until they type there.
+/// What's at the other end of the serial port says its own size. For windows, we know it.
 fn measure_screen(mut e: Editor) needs { Cpu, Place } {
     e.columns = terminal_columns()
     e.rows = terminal_rows()
-    if e.serial_rows > 0 && (e.is_on_serial || !has_a_window()) {
+    if e.serial_rows > 0 {
         e.columns = smaller(e.serial_columns, MOST_COLUMNS)
         e.rows = smaller(e.serial_rows, MOST_ROWS)
     }

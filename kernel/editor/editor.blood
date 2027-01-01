@@ -69,7 +69,6 @@ struct Editor {
     rows: u64,
     serial_columns: u64, // the size of the terminal at the other end of the serial port, or 0
     serial_rows: u64,
-    is_on_serial: bool, // whether that's where they're typing
     shown: Vec<Vec<u8>>, // what each row has on it now
     message: Vec<u8>, // for the bottom row
 }
@@ -112,7 +111,6 @@ pub fn blood_edit(memory: u64) needs { Cpu, Place } {
         }
     }
     watch_size(true)
-    e.is_on_serial = is_typed_on_serial()
     measure_screen(mut e)
     ask_serial_size()
     while !e.is_done { do_command(mut e) }
@@ -127,7 +125,7 @@ fn new_editor() -> Editor {
         undo: [], redo: [], is_step_open: false, saved_at: 0, clip: [], clip_is_lines: false,
         waiting: 0, record: [], replay: [], replay_at: 0, last_change: [], last_count: 0, count: 0,
         find_key: 0, find_byte: 0, pattern: [], is_pattern_forward: true,
-        top: 0, left: 0, columns: 80, rows: 24, serial_columns: 0, serial_rows: 0, is_on_serial: false, shown: [], message: [],
+        top: 0, left: 0, columns: 80, rows: 24, serial_columns: 0, serial_rows: 0, shown: [], message: [],
     }
 }
 
@@ -159,11 +157,6 @@ fn typed_key(mut e: Editor) -> u64 needs { Cpu, Place } {
         if key == KEY_REDRAW { e.shown = []; ask_serial_size(); continue }
         if key == KEY_ESCAPE { key = finish_escape(mut e) }
         if key == 0 { continue } // it was the terminal answering, not somebody typing
-        if e.is_on_serial != is_typed_on_serial() {
-            e.is_on_serial = !e.is_on_serial
-            measure_screen(mut e)
-            ask_serial_size()
-        }
         if key < 128 || key >= KEY_UP { return key }
     }
     KEY_ESCAPE

@@ -34,7 +34,6 @@ const DRAGGING: u64 = 56 // what moves along with the mouse
 const DRAG_X: u64 = 64 // how far the pointer is from the corner that moves
 const DRAG_Y: u64 = 72
 const WINDOW_COUNT: u64 = 80
-const WINDOW_ORDER: u64 = 88 // terminal numbers, from back to front
 const MENU_OPEN: u64 = 136 // which list shows: see NO_MENU
 const RESOLUTION_WANTED: u64 = 144 // its place in RESOLUTIONS, plus 1, until whoever draws next has changed to it
 const MINUTE_SHOWN: u64 = 152 // the time in the panel, as minute_now() says it
@@ -44,7 +43,12 @@ const RESOLUTION_PICKED: u64 = 176 // the same, for RESOLUTIONS
 const DESKTOP_READY: u64 = 184 // 1 once we know the settings. Before that, the screen stays black
 const SETTINGS_SAVED: u64 = 192 // what picked_settings() said when they were last loaded or saved
 const KEYS_HELD: u64 = 200 // Shift and so on, as the USB keyboard says it
-const DESKTOP_SIZE: u64 = 256
+const SERIAL_PICKED: u64 = 208 // SERIAL_ON or SERIAL_OFF, or 0 if nobody picked one. Then it's on
+const WINDOW_ORDER: u64 = 216 // terminal numbers, from back to front. There's room for all of them
+const DESKTOP_SIZE: u64 = 320 // boot/cpu.S has this number too
+
+const SERIAL_ON: u64 = 1
+const SERIAL_OFF: u64 = 2
 
 // The menus. Each starts where the word in the panel that opens it does, this far from the screen's right edge.
 const NO_MENU: u64 = 0
@@ -83,7 +87,7 @@ fn less(a: u64, b: u64) -> u64 { if a > b { a - b } else { 0 } }
 fn window_at_place(desktop: u64, place: u64) -> u64 needs { Cpu } { Cpu.load64(desktop + WINDOW_ORDER + place * 8) }
 fn changed() needs { Cpu, Place } { Cpu.store64(Place.screen().raw() + SCREEN_CHANGED, 1) }
 
-/// The terminal that gets what's typed. Without a screen, that's always the first.
+/// The terminal that gets what's typed. Without a screen, that's always the serial port's.
 fn window_in_front() -> u64 needs { Cpu, Place } {
     if machine(SCREEN) == 0 { return 0 }
     let saved = begin_print()
@@ -134,28 +138,32 @@ fn place_window(t: u64) needs { Cpu, Place } {
     Cpu.store64(t + T_ZOOMED, 0)
 }
 
-/// Opens a window with a new terminal. If the first terminal has no window, it gets that one.
+/// Opens a window with a new terminal.
 fn open_window() needs { Cpu, Place } {
-    if Cpu.load64(terminal_at(0) + T_SHOWN) == 0 { bring_to_front(0); return }
     for number: u64 in 1..MOST_TERMINALS {
         let t = terminal_at(number)
         if Cpu.load64(t + T_STATE) != T_FREE { continue }
         place_window(t)
-        clear_terminal(t)
-        Cpu.store64(t + T_KEPT, 0)
-        fit_text(t)
-        Cpu.store64(t + T_IN_ESCAPE, 0)
-        Cpu.store64(t + T_FOLDER_LENGTH, 0)
-        Cpu.store64(t + T_KEYS_TAKEN, Cpu.load64(t + T_KEYS_ADDED))
-        Cpu.store64(t + T_CLOSING, 0)
-        Cpu.store64(t + T_STATE, T_OPENING)
+        start_terminal(t)
         bring_to_front(number)
         return
     }
 }
 
-/// The first terminal carries on without a window, for the serial port. The others end as soon as
-/// the program in them notices.
+/// Makes a terminal empty, and ready for a prompt.
+fn start_terminal(t: u64) needs { Cpu, Place } {
+    clear_terminal(t)
+    Cpu.store64(t + T_KEPT, 0)
+    fit_text(t)
+    Cpu.store64(t + T_IN_ESCAPE, 0)
+    Cpu.store64(t + T_FOLDER_LENGTH, 0)
+    Cpu.store64(t + T_KEYS_TAKEN, Cpu.load64(t + T_KEYS_ADDED))
+    Cpu.store64(t + T_CLOSING, 0)
+    Cpu.store64(t + T_STATE, T_OPENING)
+}
+
+/// The terminal ends as soon as the program in it notices. The serial port's stays, and only the program that was drawing
+/// in the window ends.
 fn close_window(number: u64) needs { Cpu, Place } {
     take_out(number)
     Cpu.store64(terminal_at(number) + T_SHOWN, 0)
@@ -408,6 +416,21 @@ fn show_this_window() needs { Cpu, Place } {
     end_print(saved)
 }
 
+/// Takes the serial port's window away, once the program that drew in it is done. The caller holds the lock.
+fn put_serial_away() needs { Cpu, Place } {
+    take_out(0)
+    Cpu.store64(terminal_at(0) + T_SHOWN, 0)
+    changed()
+}
+
+/// The same for a program that isn't one of pictures.blood's.
+fn done_with_window() needs { Cpu, Place } {
+    if this_terminal() != 0 { return }
+    let saved = begin_print()
+    put_serial_away()
+    end_print(saved)
+}
+
 /// The resolution that was picked in the menu since the last time, or 0 by 0.
 fn take_wanted_resolution() -> Resolution needs { Cpu, Place } {
     let desktop = Place.screen().raw()
@@ -435,11 +458,28 @@ fn pick_resolution(number: u64) needs { Cpu, Place } {
     end_print(saved)
 }
 
-/// What you picked, in one number: the mode, plus 256 times the resolution.
+/// The serial port's interrupt uses this too, so it takes no lock.
+fn serial_is_on() -> bool needs { Cpu, Place } { Cpu.load64(Place.screen().raw() + SERIAL_PICKED) != SERIAL_OFF }
+
+/// Turns the prompt on the serial port on or off. What runs there ends. Startup messages and crashes go out anyway.
+fn pick_serial(is_on: bool) needs { Cpu, Place } {
+    let t = terminal_at(0)
+    let saved = begin_print()
+    let was_on = serial_is_on()
+    Cpu.store64(Place.screen().raw() + SERIAL_PICKED, if is_on { SERIAL_ON } else { SERIAL_OFF })
+    if was_on && !is_on { put_serial_away(); Cpu.store64(t + T_CLOSING, 1) }
+    if !was_on && is_on {
+        if Cpu.load64(t + T_STATE) == T_FREE { start_terminal(t) } else { Cpu.store64(t + T_CLOSING, 0) } // it may not have ended yet
+    }
+    end_print(saved)
+    receive_more_keys() // it stops when too many are waiting
+}
+
+/// What you picked, in one number: the mode, plus 256 times the resolution, plus 65536 times whether the serial port is on.
 fn picked_settings() -> u64 needs { Cpu, Place } {
     let desktop = Place.screen().raw()
     let saved = begin_print()
-    let picked = Cpu.load64(desktop + MODE_PICKED) + Cpu.load64(desktop + RESOLUTION_PICKED) * 256
+    let picked = Cpu.load64(desktop + MODE_PICKED) + Cpu.load64(desktop + RESOLUTION_PICKED) * 256 + Cpu.load64(desktop + SERIAL_PICKED) * 65536
     end_print(saved)
     picked
 }

@@ -50,6 +50,7 @@ pub fn kmain() needs { Cpu, Place, Runtime, Shell, UsbThread, DiskThread, Graphi
 pub fn kfault(reason: u64, instruction: u64, address: u64) needs { Cpu, Place } {
     let thread = Cpu.this_thread()
     Cpu.store64(thread + THREAD_TERMINAL, 0) // so that it goes to the serial port
+    Cpu.store64(Place.screen().raw() + SERIAL_PICKED, SERIAL_ON) // even if that was off
     let stack_end = Cpu.load64(thread + THREAD_STACK_END)
     if stack_end != 0 && address >= stack_end && address < stack_end + PAGE_SIZE {
         put_text("STACK OVERFLOW in thread ")

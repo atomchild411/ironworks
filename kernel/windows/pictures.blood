@@ -125,6 +125,7 @@ fn give_back_window(program: u64) needs { Cpu, Place } {
             let t = terminal_at(number)
             Cpu.store64(t + T_PICTURE, 0)
             Cpu.store64(t + T_HAND, 0)
+            if number == 0 { put_serial_away() }
             changed()
         }
         end_print(saved)

@@ -1,5 +1,5 @@
 /// Text output. It goes to the terminal of the thread that prints it: see kernel/windows/terminal.blood.
-/// The first terminal is also the serial port.
+/// The first terminal is the serial port: nothing from the others goes there.
 ///
 /// Threads and cores share the console. The `print` functions hold a lock, so each piece of text
 /// comes out whole. To keep several pieces together, use the `put` functions between `begin_print`
@@ -42,7 +42,7 @@ fn print_decimal(n: u64) needs { Cpu, Place } {
 fn put_byte(byte: u64) needs { Cpu, Place } {
     let uart = machine(UART)
     let terminal = this_terminal()
-    if uart != 0 && terminal == 0 {
+    if terminal == 0 && uart != 0 && serial_is_on() {
         // Don't wait for ever, in case nothing is reading the other end.
         let tries: u64 = 0
         while tries < 100000 && Cpu.load32(uart + UART_STATUS) & UART_CANT_SEND_YET != 0 { tries += 1 }
