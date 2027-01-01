@@ -317,6 +317,10 @@ them how they should be, then `git add` the file and `git commit`. `git merge --
 reach only the repository you need, with Contents set to "Read and write". Ironworks can't paste from the Mac in its own window, so
 run `git push` in the Mac terminal you started it from, and paste the token there. It isn't shown and isn't saved.
 
+To paste it only once, put it in a file on the Mac, type `off` in Ironworks, and run `./parallels.sh token FILE`. That keeps it in
+`/bin/library/token.txt` on Ironworks's disk, and `git push` uses it for github.com only. Every program in Ironworks can read that file, so use
+a token that can't do much. `rm /bin/library/token.txt` removes it.
+
 `get`, `git`, `browser` and `browse` aren't made by `./run.sh`. `tools/secure/build.sh` makes the first two, and `tools/browser/build.sh` the others. Put them in `/bin`, with `library/certificates.pem`.
 
 `fetch.blood` is the example to copy: `connect`, `send_data`, `wait_for_data`, then `hang_up`.

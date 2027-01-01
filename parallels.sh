@@ -2,6 +2,7 @@
 # Builds Ironworks and boots it in Parallels Desktop, with this terminal as its serial port.
 # Use `./parallels.sh connect` to reconnect to one that's already running.
 # Use `./parallels.sh files` to open its disk in Finder, and `./parallels.sh grow 32` to move to a disk of 32 GB.
+# Use `./parallels.sh token FILE` to keep the GitHub access token in FILE on that disk, for `git push`.
 # Set CORES=1 to change how many CPU cores it has. MEMORY=4 gives it 4 GB of memory, from then on.
 # DISK=16 makes the disk 16 GB instead of 8, the first time only.
 set -euo pipefail
@@ -72,6 +73,25 @@ grow() {
   echo "Ironworks's disk is $size GB now, with the same files. The old one is $kept; delete it when you're happy"
 }
 
+# Puts an access token on the disk, where Ironworks's git looks for it. Never shows it.
+keep_token() {
+  local file=${1:-} host=${2:-github.com} token place
+  [ -f "$file" ] || { echo "say which file the token is in, such as: parallels.sh token ~/token" >&2; exit 2; }
+  token=$(tr -d '\r\n' < "$file")
+  [[ "$token" =~ ^[A-Za-z0-9_]{20,255}$ ]] || { echo "that file doesn't have just a token in it" >&2; exit 1; }
+  [ -n "$(data_image)" ] || { echo "there is no disk yet; run ./parallels.sh first" >&2; exit 1; }
+  is_stopped || { echo "Ironworks is using its disk; type off in it first" >&2; exit 1; }
+  refuse_if_open
+  place=$(mount_image "$(data_image)")
+  [ -n "$place" ] || { echo "the Mac can't read that disk; format it in Ironworks first" >&2; exit 1; }
+  if mkdir -p "$place/bin/library" && printf '%s %s\n' "$host" "$token" > "$place/bin/library/token.txt"; then
+    hdiutil detach -quiet "$place"
+    echo "git push in Ironworks uses that token for $host now. You can delete $file"
+  else
+    hdiutil detach -quiet "$place"; echo "the token couldn't be saved on that disk" >&2; exit 1
+  fi
+}
+
 refuse_if_open() {
   if is_open_here; then echo "the Mac has Ironworks's disk open; eject it in Finder first" >&2; exit 1; fi
 }
@@ -80,8 +100,9 @@ case ${1:-run} in
   connect) connect; exit ;;
   files) open_files; exit ;;
   grow) grow "${2:-}"; exit ;;
+  token) keep_token "${2:-}" "${3:-}"; exit ;;
   run) ;;
-  *) echo "usage: parallels.sh [connect|files|grow GB]" >&2; exit 2 ;;
+  *) echo "usage: parallels.sh [connect|files|grow GB|token FILE]" >&2; exit 2 ;;
 esac
 
 refuse_if_open

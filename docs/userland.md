@@ -383,6 +383,8 @@ What comes from another computer isn't trusted. Every object in a download is un
 it is used. Names that could reach outside the folder or into `.git` are refused, also the ways around that which FAT allows.
 
 `push` asks for an access token each time, doesn't show it, doesn't save it, and only sends it over a secure connection.
+If `/bin/library/token.txt` has a token for that place, it uses that and doesn't ask. Nothing protects that file from other programs yet:
+see `users-and-rights.md`.
 
 `merge` and `pull` work everything out before they touch a file. So a merge that can't be done changes nothing. They write down
 what they're about to change first, so if the power goes halfway, `git merge --abort` puts it all back. Nothing that isn't in a
