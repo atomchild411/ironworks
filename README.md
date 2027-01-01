@@ -299,7 +299,20 @@ empty. `browser` shows those.
 
 Then `git add`, `git commit -m "What I did"`, `git log`, `git diff`, `git pull` and `git push`. Type `git` for the list. Commits need
 your name and email address first: `git config user.name "Ada"` and `git config user.email ada@example.com`. They become part of every
-commit, so anyone who can see the repository can see them. `push` asks for an access token, which you make on GitHub's website.
+commit, so anyone who can see the repository can see them.
+
+To try something without touching `main`, work on a branch:
+
+    git switch -c my-idea          # make a branch, and go to it
+    git switch main                # go back
+    git merge my-idea              # bring its commits in here
+
+If both sides changed the same lines, `git merge` and `git pull` say which files need you. Look for the lines with `<<<<<<<`, make
+them how they should be, then `git add` the file and `git commit`. `git merge --abort` puts everything back instead.
+
+`git push` asks for an access token. On GitHub's website, make one under Settings, Developer settings, Fine-grained tokens. Let it
+reach only the repository you need, with Contents set to "Read and write". Ironworks can't paste from the Mac in its own window, so
+run `git push` in the Mac terminal you started it from, and paste the token there. It isn't shown and isn't saved.
 
 `get`, `git`, `browser` and `browse` aren't made by `./run.sh`. `tools/secure/build.sh` makes the first two, and `tools/browser/build.sh` the others. Put them in `/bin`, with `library/certificates.pem`.
 

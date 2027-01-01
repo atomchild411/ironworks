@@ -87,7 +87,7 @@ priv fn add_oid(mut d: Vec<u8>, oid: git.Oid) { for i in 0..oid.raw_len() { d.pu
 priv fn sha1_of(data: [u8]) -> [u8; 20] { let h = std.crypto.Sha1.new(); h.update(data); h.finish() }
 
 priv fn write_index(repo: git.Repo, mut lines: Vec<Line>) needs { std.sys.Fs } fails { Stop } {
-    lines.sort_by(|a: Line, b: Line| -> std.Ordering { a.path.cmp(b.path) })
+    lines.sort_by(|a: Line, b: Line| -> std.Ordering { match a.path.cmp(b.path) { .Equal => a.stage.cmp(b.stage), order => order } })
     let d = bytes_of("DIRC")
     add32(mut d, 2)
     add32(mut d, lines.len().to_u32())
@@ -211,7 +211,7 @@ priv fn change_setting(repo: git.Repo, section: str, name: str, value: str) need
 
 priv fn current_branch(repo: git.Repo) -> str needs { std.sys.Fs } fails { Stop } {
     let head = trimmed(lines_of(std.text.from_utf8_lossy(read_file("${repo.git_dir}/HEAD")?.view_of()))[0])
-    if !head.starts_with("ref: refs/heads/") { fail Stop { why: "no branch is checked out here, so there's nothing to add a commit to" } }
+    if !head.starts_with("ref: refs/heads/") { fail Stop { why: "you aren't on a branch here. Go to one with git switch NAME" } }
     let name = head[16..head.len()].clone()
     if !git.refs.is_safe_ref_name("refs/heads/$name") { fail Stop { why: "the repository's HEAD is damaged" } }
     name

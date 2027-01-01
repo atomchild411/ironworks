@@ -376,15 +376,22 @@ could give those to a page. Giving the browser no folder at all would be better,
 ## Git
 
 `tools/git` is a Git of our own. Blood's `git` package does the reading, and this adds the rest: new commits, downloading, sending,
-and putting files in the folder. It knows `init`, `clone`, `status`, `diff`, `add`, `commit`, `log`, `pull`, `push` and `config`.
+and putting files in the folder. It knows `init`, `clone`, `status`, `diff`, `add`, `commit`, `log`, `branch`, `switch`, `merge`,
+`pull`, `push` and `config`.
 
 What comes from another computer isn't trusted. Every object in a download is unpacked and its name worked out again before any of
 it is used. Names that could reach outside the folder or into `.git` are refused, also the ways around that which FAT allows.
 
 `push` asks for an access token each time, doesn't show it, doesn't save it, and only sends it over a secure connection.
 
-Not done: switching branches, and combining your commits with someone else's when you both have new ones. `pull` says so and changes
-nothing. FAT has no links and doesn't know which files are programs. Links become small files with the address in them. Both are
+`merge` and `pull` work everything out before they touch a file. So a merge that can't be done changes nothing. They write down
+what they're about to change first, so if the power goes halfway, `git merge --abort` puts it all back. Nothing that isn't in a
+commit is overwritten: `switch`, `merge` and `pull` stop and name the file. Lines are combined by Blood's `diff` package. Its
+results were the same as the real Git's in 687 random merges.
+
+Not done: noticing that a file was renamed. If one side renames a file and the other changes it, that's a conflict. If two branches
+were merged into each other both ways, only one of their common commits is used, where the real Git combines them.
+FAT has no links and doesn't know which files are programs. Links become small files with the address in them. Both are
 kept as they were when you commit.
 
 ## Known gaps

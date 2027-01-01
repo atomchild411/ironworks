@@ -1,0 +1,350 @@
+/// Branches, and combining them.
+///
+/// A merge is worked out completely before any file is touched, so one that can't be done changes nothing. While one waits for
+/// the person, its other commit is in `.git/MERGE_HEAD`, the same as with the real Git, which can also finish it.
+namespace gittool
+
+// ---- Branches ----
+
+priv fn good_branch(name: str) -> str fails { Stop } {
+    let is_good = name.len() > 0 && name.byte(0) != 45 && name != "HEAD" && git.refs.is_safe_ref_name("refs/heads/$name")
+    for c in std.bytes.of_str(name) { if c == 34 || c == 60 || c == 62 || c == 124 || c == 42 || c == 63 || c == 58 || c == 92 { is_good = false } } // FAT can't have these
+    if !is_good { fail Stop { why: "$name isn't a name a branch can have" } }
+    name.clone()
+}
+
+/// The latest commit here. None before the first one.
+priv fn head_commit(repo: git.Repo) -> Option<git.Oid> needs { std.sys.Fs } fails { Stop } {
+    try { git.refs.resolve_head(repo)? } catch { std.sys.IoError { kind, path, .. } => fail file_problem(kind, path), e => fail git_problem(e) }
+}
+
+priv fn use_branch(repo: git.Repo, name: str) needs { std.sys.Fs } fails { Stop } { replace_file("${repo.git_dir}/HEAD", bytes_of("ref: refs/heads/$name\n"))? }
+
+priv fn new_branch(repo: git.Repo, name: str) needs { std.sys.Fs } fails { Stop } {
+    if commit_of(repo, "refs/heads/$name")? is .Some(_) { fail Stop { why: "there's a branch called $name already" } }
+    if head_commit(repo)? is .Some(h) { set_commit(repo, "refs/heads/$name", h)? }
+}
+
+priv fn branch_command(words: Vec<str>) needs { std.sys.Fs, Web } fails { Stop } {
+    let repo = open_here()?
+    let current = try { current_branch(repo)? } catch { Stop { .. } => "" }
+    if words.len() == 0 {
+        let list = try { git.refs.list_branches(repo)? } catch { std.sys.IoError { kind, path, .. } => fail file_problem(kind, path), e => fail git_problem(e) }
+        for b in list { let name = b.name[11..b.name.len()].clone(); say("${if name == current { "*" } else { " " }} $name") }
+        if list.len() == 0 { say("* $current, which has no commits yet") }
+        return
+    }
+    if words.len() == 1 && !words[0].starts_with("-") {
+        if head_commit(repo)? is .None { fail Stop { why: "make a commit first. A branch has to start from one" } }
+        new_branch(repo, good_branch(words[0])?)?
+        say("Made ${words[0]}. Use git switch ${words[0]} to work on it.")
+        return
+    }
+    if words.len() != 2 || words[0] != "-d" { fail Stop { why: "use git branch to see them, git branch NAME to make one, or git branch -d NAME to delete one" } }
+    let name = good_branch(words[1])?
+    if name == current { fail Stop { why: "you're on $name. Switch to another branch first" } }
+    let tip = commit_of(repo, "refs/heads/$name")? ?? { fail Stop { why: "there's no branch called $name" } }
+    let is_kept = false // deleting a branch mustn't lose commits
+    for other in [head_commit(repo)?, commit_of(repo, "refs/remotes/origin/$name")?] { if other is .Some(o) && !is_kept { is_kept = is_before(repo, tip, o)? } }
+    if !is_kept { fail Stop { why: "$name has commits that are nowhere else. Merge it or push it first" } }
+    forget_branch(repo, name)?
+    say("Deleted $name. It was at commit ${tip.short_hex(7)}.")
+}
+
+priv fn forget_branch(repo: git.Repo, name: str) needs { std.sys.Fs } fails { Stop } {
+    let packed = "${repo.common_dir}/packed-refs" // the real Git moves names here. First, or the old commit would come back
+    if is_there(packed) {
+        let out = ""
+        for line in lines_of(std.text.from_utf8_lossy(read_file(packed)?.view_of())) { if !line.ends_with(" refs/heads/$name") { out.push("$line\n") } }
+        replace_file(packed, bytes_of(out))?
+    }
+    let path = "${repo.common_dir}/refs/heads/$name"
+    if is_there(path) { delete_file(path)? }
+}
+
+priv fn switch_command(words: Vec<str>) needs { std.sys.Fs, Web } fails { Stop } {
+    let is_new = words.len() == 2 && words[0] == "-c"
+    if !is_new && (words.len() != 1 || words[0].starts_with("-")) { fail Stop { why: "say which branch, such as: git switch main. Or make a new one with git switch -c NAME" } }
+    let repo = open_here()?
+    let name = good_branch(words[words.len() - 1])?
+    refuse_if_merging(repo)?
+    if is_new { new_branch(repo, name)?; use_branch(repo, name)?; say("Made $name, and you're on it now."); return }
+    if (try { current_branch(repo)? } catch { Stop { .. } => "" }) == name { say("You're on $name already."); return }
+    let here = head_commit(repo)?
+    let to = match commit_of(repo, "refs/heads/$name")? {
+        .Some(c) => c
+        .None => {
+            let theirs = match commit_of(repo, "refs/remotes/origin/$name")? { .Some(c) => c, .None => {
+                if setting(repo, "remote \"origin\"", "url")? is .None { fail Stop { why: "there's no branch called $name. Make it with git switch -c $name" } }
+                get_theirs(repo, name, here)?
+            } }
+            set_commit(repo, "refs/heads/$name", theirs)?
+            theirs
+        }
+    }
+    if here != .Some(to) { let _ = move_to(repo, here, to)? }
+    use_branch(repo, name)?
+    say("You're on $name now, at commit ${to.short_hex(7)}.")
+}
+
+/// Downloads the latest commits of a branch from where this was cloned, and returns the last one.
+priv fn get_theirs(repo: git.Repo, branch: str, mine: Option<git.Oid>) -> git.Oid needs { std.sys.Fs, Web } fails { Stop } {
+    let address = origin(repo)?
+    let (_, theirs) = latest(address, .Some(branch.clone()))?
+    if !open_store(repo)?.exists(theirs) {
+        let have: Vec<git.Oid> = []
+        if mine is .Some(m) { for c in recent(repo, m, [], 200)? { have.push(c.oid) } }
+        fetch(repo, address, theirs, have, 0)?
+    }
+    set_commit(repo, "refs/remotes/origin/$branch", theirs)?
+    theirs
+}
+
+// ---- Merging ----
+
+/// The commit that's being merged, if a merge is waiting to be finished.
+priv fn merging_with(repo: git.Repo) -> Option<git.Oid> needs { std.sys.Fs } fails { Stop } {
+    if !is_there("${repo.git_dir}/MERGE_HEAD") { return .None }
+    let lines = lines_of(std.text.from_utf8_lossy(read_file("${repo.git_dir}/MERGE_HEAD")?.view_of()))
+    if lines.len() != 1 { fail Stop { why: "this is a merge of a kind I don't know. Finish it with the Git that started it" } }
+    let other = try { oid_from(lines[0])? } catch { Stop { .. } => fail Stop { why: "the repository's MERGE_HEAD is damaged" } }
+    if head_commit(repo)? is .Some(h) && is_before(repo, other, h)? { end_merge(repo)?; return .None } // we stopped right after the commit
+    .Some(other)
+}
+priv fn end_merge(repo: git.Repo) needs { std.sys.Fs } fails { Stop } { for name in ["MERGE_HEAD", "MERGE_MSG", "MERGE_MODE"] { if is_there("${repo.git_dir}/$name") { delete_file("${repo.git_dir}/$name")? } } }
+priv fn refuse_if_merging(repo: git.Repo) needs { std.sys.Fs } fails { Stop } {
+    if merging_with(repo)? is .Some(_) { fail Stop { why: "a merge isn't finished. Use git commit when the conflicts are fixed, or git merge --abort to forget it" } }
+}
+
+/// A file both sides changed, in a way that only a person can decide. `was`, `mine` and `theirs` are the three versions.
+priv struct Conflict { path: str, was: Option<(git.Oid, u32)>, mine: Option<(git.Oid, u32)>, theirs: Option<(git.Oid, u32)>, text: Option<Vec<u8>> }
+
+priv fn is_plain(version: Option<(git.Oid, u32)>) -> bool { match version { .Some((_, mode)) => mode & 0xf000 == 0x8000, .None => true } }
+priv fn old_of(c: git.diff.FileDiff) -> Option<(git.Oid, u32)> { match c.old_oid { .Some(o) => .Some((o, c.old_mode)), .None => .None } }
+priv fn new_of(c: git.diff.FileDiff) -> Option<(git.Oid, u32)> { match c.new_oid { .Some(o) => .Some((o, c.new_mode)), .None => .None } }
+priv fn blob_of(mut store: git.object.Store, version: Option<(git.Oid, u32)>) -> Vec<u8> needs { std.sys.Fs } fails { Stop } {
+    match version { .None => [], .Some((oid, _)) => try { store.read_blob(oid)? } catch { std.sys.IoError { kind, path, .. } => fail file_problem(kind, path), e => fail git_problem(e) } }
+}
+
+priv fn changes_between(mut store: git.object.Store, from: git.Oid, to: git.Oid) -> Vec<git.diff.FileDiff> needs { std.sys.Fs } fails { Stop } {
+    try {
+        let old = store.peel_to_tree(from)?
+        let new = store.peel_to_tree(to)?
+        git.diff.diff_trees(mut store, .Some(old), .Some(new), git.diff.TreeDiffOptions {})?
+    } catch { std.sys.IoError { kind, path, .. } => fail file_problem(kind, path), e => fail git_problem(e) }
+}
+
+/// Brings another commit's changes into this branch. `other` is what to call it, and `message` is for the commit this makes.
+priv fn merge_in(repo: git.Repo, theirs: git.Oid, other: str, message: str) needs { std.sys.Fs, Web } fails { Stop } {
+    let branch = current_branch(repo)?
+    let mine = match commit_of(repo, "refs/heads/$branch")? {
+        .Some(m) => m
+        .None => { let _ = move_to(repo, .None, theirs)?; set_commit(repo, "refs/heads/$branch", theirs)?; say("Now at commit ${theirs.short_hex(7)}."); return }
+    }
+    let store = open_store(repo)?
+    let base = try { git.rev.merge_base(mut store, mine, theirs)? } catch { std.sys.IoError { kind, path, .. } => fail file_problem(kind, path), e => fail git_problem(e) }
+    let base = base ?? { fail Stop { why: "$branch and $other have no commit in common. If this was cloned with --depth, that's why" } }
+    if base == theirs { say("Nothing new. $branch has everything in $other."); return }
+    if base == mine {
+        let count = move_to(repo, .Some(mine), theirs)?
+        set_commit(repo, "refs/heads/$branch", theirs)?
+        say("Now at commit ${theirs.short_hex(7)}. $count files changed.")
+        return
+    }
+    for e in list_status(repo)? { if e.xy() != "??" { fail Stop { why: "you have changes that aren't in a commit, such as ${e.path}. Commit them first" } } }
+    let who = signature(repo)? // or it would stop at the very end
+
+    // Work it out.
+    let ours: std.Map<str, git.diff.FileDiff> = std.Map.new()
+    for c in changes_between(mut store, base, mine)? { ours.insert(c.path.clone(), git.diff.FileDiff { path: c.path.clone(), kind: c.kind, old_mode: c.old_mode, new_mode: c.new_mode, old_oid: c.old_oid, new_oid: c.new_oid }) }
+    let room = std.compress.deflate.CompressScratch.new()
+    let changes: Vec<git.diff.FileDiff> = []
+    let conflicts: Vec<Conflict> = []
+    for t in changes_between(mut store, base, theirs)? {
+        if !is_safe(t.path) { fail Stop { why: "it has a file with a name that isn't safe: ${t.path}" } }
+        let m = match ours.get_cloned_str(t.path) { .Some(m) => m, .None => { changes.push(t.clone()); continue } }
+        let was = old_of(t)
+        let a = new_of(m)
+        let b = new_of(t)
+        if a == b { continue }
+        let conflict = Conflict { path: t.path.clone(), was: was, mine: a, theirs: b, text: .None }
+        if a is .Some((a_oid, a_mode)) && b is .Some((b_oid, b_mode)) && is_plain(a) && is_plain(b) && is_plain(was) {
+            let mode = if was is .Some((_, was_mode)) && was_mode == a_mode { b_mode } else { a_mode }
+            let first = blob_of(mut store, was)?
+            let left = blob_of(mut store, a)?
+            let right = blob_of(mut store, b)?
+            let result: Option<Vec<u8>> = .None
+            if a_oid == b_oid || was is .Some((o, _)) && o == b_oid { result = .Some(left) }
+            else if was is .Some((o, _)) && o == a_oid { result = .Some(right) }
+            else if !diff.is_binary(first.view_of()) && !diff.is_binary(left.view_of()) && !diff.is_binary(right.view_of()) {
+                let merged = diff.merge_lines_3way(first.view_of(), left.view_of(), right.view_of(), diff.Merge3Options { ours_label: branch.clone(), theirs_label: other.clone() })
+                let is_clean = merged.conflicts == 0
+                let text = merged.bytes.into_vec()
+                if is_clean { result = .Some(text) } else { conflict.text = .Some(text) }
+            }
+            if result is .Some(data) {
+                let oid = save_object(repo, git.ObjectKind.Blob, data.view_of(), mut room)?
+                if oid != a_oid || mode != a_mode { changes.push(git.diff.FileDiff { path: t.path.clone(), kind: git.diff.DeltaKind.Modified, old_mode: a_mode, new_mode: mode, old_oid: .Some(a_oid), new_oid: .Some(oid) }) }
+                continue
+            }
+        }
+        conflicts.push(conflict)
+    }
+    let lines = read_index(repo)?
+    refuse_clashes(lines, changes, other)?
+    let all: Vec<git.diff.FileDiff> = []
+    for c in changes { all.push(c.clone()) }
+    for c in conflicts { if c.mine is .None && c.theirs is .Some((oid, mode)) { all.push(git.diff.FileDiff { path: c.path.clone(), kind: git.diff.DeltaKind.Added, old_mode: 0, new_mode: mode, old_oid: .None, new_oid: .Some(oid) }) } }
+    refuse_to_lose(repo, all, [])?
+
+    // Do it. The index is first, with no times in it. So if this stops halfway, git merge --abort knows what was changed.
+    replace_file("${repo.git_dir}/MERGE_MSG", bytes_of("$message\n"))?
+    replace_file("${repo.git_dir}/MERGE_HEAD", bytes_of("${theirs.to_hex()}\n"))?
+    let touched: std.Map<str, bool> = std.Map.new()
+    for c in all { touched.insert(c.path.clone(), true) }
+    let early: Vec<Line> = []
+    for l in lines { if !touched.contains_str(l.path) { early.push(l.clone()) } }
+    for c in all { if c.new_oid is .Some(oid) { early.push(untimed(c.path, c.new_mode, oid, 0)) } }
+    write_index(repo, mut early)?
+    write_files(repo, mut store, all, mut lines)?
+    if conflicts.len() > 0 {
+        let is_in_conflict: std.Map<str, bool> = std.Map.new()
+        for c in conflicts { is_in_conflict.insert(c.path.clone(), true) }
+        let kept: Vec<Line> = []
+        for l in lines { if !is_in_conflict.contains_str(l.path) { kept.push(l.clone()) } }
+        for c in conflicts {
+            if c.was is .Some((oid, mode)) { kept.push(untimed(c.path, mode, oid, 1)) }
+            if c.mine is .Some((oid, mode)) { kept.push(untimed(c.path, mode, oid, 2)) }
+            if c.theirs is .Some((oid, mode)) { kept.push(untimed(c.path, mode, oid, 3)) }
+        }
+        write_index(repo, mut kept)?
+        say("These files need you, because $branch and $other both changed them:")
+        for c in conflicts {
+            if c.text is .Some(t) { write_new("${repo.root}/${c.path}", t.view_of())?; say("  ${c.path}: look for the lines with <<<<<<<") }
+            else if c.mine is .None { say("  ${c.path}: $branch deleted it, and $other changed it. The changed one is here") }
+            else if c.theirs is .None { say("  ${c.path}: $other deleted it, and $branch changed it. The changed one is here") }
+            else { say("  ${c.path}: it isn't text, so the one from $branch is here") }
+        }
+        fail Stop { why: "Make each one how it should be, and use git add on it. To leave one out, delete it and use git add. Then use git commit.\nTo forget the merge instead, use git merge --abort" }
+    }
+    write_index(repo, mut lines)?
+    let oid = save_commit(repo, lines, [mine, theirs], who, message)?
+    set_commit(repo, "refs/heads/$branch", oid)?
+    end_merge(repo)?
+    say("Merged $other into $branch, as commit ${oid.short_hex(7)}. ${changes.len()} files changed.")
+}
+
+priv fn untimed(path: str, mode: u32, oid: git.Oid, stage: u8) -> Line { Line { path: path.clone(), mode: mode, oid: oid, size: 0, seconds: 0, nanoseconds: 0, stage: stage } }
+
+/// Stops if the files would end up with one that's also a folder, or with two that FAT thinks are the same.
+priv fn refuse_clashes(lines: Vec<Line>, changes: Vec<git.diff.FileDiff>, other: str) fails { Stop } {
+    let going: std.Map<str, bool> = std.Map.new()
+    for c in changes { if c.new_mode == 0 { going.insert(c.path.clone(), true) } }
+    let files: std.Map<str, str> = std.Map.new()
+    let folders: std.Map<str, str> = std.Map.new()
+    for l in lines { if !going.contains_str(l.path) { files.insert(small(l.path), l.path.clone()); add_folders(mut folders, l.path) } }
+    for c in changes {
+        if c.new_mode == 0 { continue }
+        let name = small(c.path)
+        if files.get_cloned_str(name) is .Some(there) && there != c.path { fail Stop { why: "$other has ${c.path}, and you have $there. They only differ in capital letters, so they can't both be here. Rename one first" } }
+        if c.old_mode == 0 { files.insert(name, c.path.clone()); add_folders(mut folders, c.path) }
+    }
+    for c in changes {
+        if c.new_mode == 0 { continue }
+        let above: std.Map<str, str> = std.Map.new()
+        add_folders(mut above, c.path)
+        let clash: Option<str> = if folders.contains_str(small(c.path)) { .Some(c.path.clone()) } else { .None }
+        above.for_each({ key, path => if files.contains_str(key) { clash = .Some(path.clone()) } })
+        if clash is .Some(path) { fail Stop { why: "$path is a file on one side and a folder on the other. Rename one first" } }
+    }
+}
+priv fn add_folders(mut folders: std.Map<str, str>, path: str) { for i in 0..path.len() { if path.byte(i) == 47 { folders.insert(small(path[0..i].clone()), path[0..i].clone()) } } }
+
+priv fn merge_command(words: Vec<str>) needs { std.sys.Fs, Web } fails { Stop } {
+    let repo = open_here()?
+    if words.len() == 1 && words[0] == "--abort" { forget_merge(repo)?; return }
+    if words.len() != 1 || words[0].starts_with("-") { fail Stop { why: "say which branch to bring in here, such as: git merge my-idea" } }
+    refuse_if_merging(repo)?
+    let name = words[0].clone()
+    let theirs = match commit_of(repo, "refs/heads/${good_branch(name)?}")? {
+        .Some(c) => c
+        .None => commit_of(repo, "refs/remotes/$name")? ?? { fail Stop { why: "there's no branch called $name here" } }
+    }
+    merge_in(repo, theirs, name, "Merge $name into ${current_branch(repo)?}")?
+}
+
+/// Puts back everything the merge changed. Other changes stay.
+priv fn forget_merge(repo: git.Repo) needs { std.sys.Fs, Web } fails { Stop } {
+    if merging_with(repo)? is .None { fail Stop { why: "no merge is waiting" } }
+    let store = open_store(repo)?
+    let tree = match head_commit(repo)? { .Some(h) => try { store.peel_to_tree(h)? } catch { _ => fail broken_here() }, .None => fail broken_here() }
+    let back: Vec<git.diff.FileDiff> = []
+    for e in list_status(repo)? {
+        if e.index is git.status.IndexState.Unchanged && e.conflict is git.status.ConflictState.None { continue }
+        let was: Option<(git.Oid, u32)> = try { let t = store.read_tree_path(tree, e.path)?; if t.is_dir() { .None } else { .Some((t.oid, t.mode)) } } catch { git.Error.PathNotFound => .None, _ => fail broken_here() }
+        let oid: Option<git.Oid> = match was { .Some((o, _)) => .Some(o), .None => .None }
+        let mode: u32 = match was { .Some((_, m)) => m, .None => 0 }
+        back.push(git.diff.FileDiff { path: e.path.clone(), kind: git.diff.DeltaKind.Modified, old_mode: A_FILE, new_mode: mode, old_oid: .None, new_oid: oid })
+    }
+    let lines = read_index(repo)?
+    write_files(repo, mut store, back, mut lines)?
+    write_index(repo, mut lines)?
+    end_merge(repo)?
+    say("Forgot the merge. ${current_branch(repo)?} is as it was.")
+}
+priv fn broken_here() -> Stop { Stop { why: "the repository is damaged" } }
+
+// ---- Not losing anyone's work ----
+
+/// Stops if changing these files would lose something that isn't in a commit. `dirty` is what's different from the last one.
+/// Files that are already as they will be are fine, so what was stopped halfway can be done again.
+priv fn refuse_to_lose(repo: git.Repo, changes: Vec<git.diff.FileDiff>, dirty: Vec<git.status.Entry>) needs { std.sys.Fs } fails { Stop } {
+    let changed: std.Map<str, bool> = std.Map.new()
+    for e in dirty { if e.xy() != "??" { changed.insert(e.path.clone(), true) } }
+    let going: std.Map<str, bool> = std.Map.new() // a file may come back with the same name in other capitals
+    for c in changes { if c.new_mode == 0 && !changed.contains_str(c.path) { going.insert(small(c.path), true) } }
+    for c in changes {
+        let path = "${repo.root}/${c.path}"
+        if changed.contains_str(c.path) && !is_already(path, c)? { fail Stop { why: "you changed ${c.path}, and it's different there. Commit it first" } }
+        if c.new_mode == 0 || c.old_mode != 0 || changed.contains_str(c.path) { continue }
+        for i in repo.root.len() + 1..path.len() { // something may be where a folder has to be
+            if path.byte(i) == 47 && is_there(path[0..i].clone()) && !is_folder(path[0..i].clone()) && !going.contains_str(small(path[repo.root.len() + 1..i].clone())) { fail Stop { why: "a folder has to be where ${path[repo.root.len() + 1..i]} is, and yours isn't saved anywhere. Move it first" } }
+        }
+        if !is_there(path) { continue }
+        if is_folder(path) { if unsaved_in(path, c.path, going)? is .Some(mine) { fail Stop { why: "${c.path} is a file there, and your $mine isn't saved anywhere. Move it first" } } }
+        else if !going.contains_str(small(c.path)) && !is_already(path, c)? { fail Stop { why: "${c.path} is new there too, and yours isn't saved anywhere. Move it first" } }
+    }
+}
+
+priv fn is_folder(path: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.stat(path)?.kind is std.sys.FileKind.Dir } catch { _ => false } }
+priv fn is_already(path: str, c: git.diff.FileDiff) -> bool needs { std.sys.Fs } fails { Stop } {
+    match c.new_oid {
+        .None => !is_there(path)
+        .Some(oid) => is_there(path) && !is_folder(path) && git.Oid.hash_object(git.ObjectFormat.Sha1, git.ObjectKind.Blob, read_file(path)?.view_of()) == oid
+    }
+}
+/// A file in a folder that isn't about to go.
+priv fn unsaved_in(folder: str, name: str, going: std.Map<str, bool>) -> Option<str> needs { std.sys.Fs } fails { Stop } {
+    for e in try { std.sys.Fs.list(folder)? } catch { e => fail disk_problem(e) } {
+        if e.name == "." || e.name == ".." { continue }
+        if e.kind is std.sys.FileKind.Dir { let inner = unsaved_in("$folder/${e.name}", "$name/${e.name}", going)?; if inner is .Some(_) { return inner } }
+        else if !going.contains_str(small("$name/${e.name}")) { return .Some("$name/${e.name}") }
+    }
+    .None
+}
+
+/// Deletes the folders a file was in, if nothing else is in them. The one you're in stays.
+priv fn tidy_folders(repo: git.Repo, path: str) needs { std.sys.Fs } fails { Stop } {
+    let end = path.len()
+    while true {
+        while end > 0 && path.byte(end - 1) != 47 { end -= 1 }
+        if end == 0 { return }
+        end -= 1
+        let inner = path[0..end].clone()
+        if repo.prefix == inner || repo.prefix.starts_with("$inner/") { return }
+        let folder = "${repo.root}/$inner"
+        if !is_folder(folder) { continue }
+        for e in try { std.sys.Fs.list(folder)? } catch { e => fail disk_problem(e) } { if e.name != "." && e.name != ".." { return } }
+        try { std.sys.Fs.remove_tree(folder)? } catch { e => fail disk_problem(e) }
+    }
+}
