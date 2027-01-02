@@ -1,7 +1,7 @@
 /// Secure connections for the browser on Ironworks. AWS-LC does the cryptography, and checks who the other side is. This takes the
 /// place of Blood Browser's own tls.blood, and offers the same things.
 ///
-/// It knows TLS 1.3 only. It doesn't fetch certificates that a server forgot to send.
+/// It knows TLS 1.3 and, for servers that know nothing newer, TLS 1.2. It doesn't fetch certificates that a server forgot to send.
 namespace net
 
 pub struct TlsOptions {
@@ -45,9 +45,9 @@ priv fn tls_error(host: str, e: tls.Error) -> TlsError {
             .NameMismatch => "this computer's certificate is for another name, so it isn't $host"
             other => "the certificate of $host isn't acceptable (${other})"
         }
-        .Alert { code, .. } => "$host refused the secure connection (number $code). It may not know TLS 1.3, and Ironworks knows no other"
+        .Alert { code, .. } => "$host refused the secure connection (number $code). It may only know old kinds, which aren't safe anymore"
         .Truncated { .. } => "the secure connection with $host was cut off"
-        .Protocol { rule: .VersionDowngrade, .. } => "$host doesn't use the newest kind of secure connection, TLS 1.3, and Ironworks knows no other"
+        .Protocol { rule: .VersionDowngrade, .. } => "$host only knows old kinds of secure connection, which aren't safe anymore"
         _ => "the secure connection with $host went wrong"
     }
     TlsError { kind: if e is .Cert { .. } { .Certificate } else { .Tls }, message }

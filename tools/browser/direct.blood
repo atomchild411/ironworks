@@ -1,6 +1,8 @@
 /// A secure connection that its owner keeps itself. tls.awslc.Live keeps them all in one place, for a service that many threads
 /// share. The browser has one thread for its connections, and nowhere to put a service. The checks are the same ones.
 ///
+/// Unlike Live, it also talks to servers that know nothing newer than TLS 1.2, if they know its good ciphers. See tls_shim.c.
+///
 /// The owner must end with Direct.release, once. Afterwards everything here fails politely.
 namespace tls.awslc
 
@@ -21,6 +23,7 @@ priv fn start_direct(name: tls.ServerName, roots: tls.TrustStore, alpn: [str], n
     let made = Sys.conn_new(ctx, kind, name_bytes.view_of(), alpn_wire.view_of(), sig_codes.view_of(), now, mut err)
     Sys.ctx_free(ctx) // only asked whether it's there
     let .Some(handle) = made else { fail decode_error(err, .ClientHello) }
+    if Sys.conn_allow_tls12(handle) != STATUS_OK { Sys.conn_free(handle); fail internal_error(.ClientHello) }
     try { add_anchors(handle, roots)? } catch { e => { Sys.conn_free(handle); fail e } }
     Direct { raw: .Some(handle), is_open: false, has_pending: false, is_over: false }
 }
@@ -51,14 +54,22 @@ priv fn step_direct(handle: ConnHandle, roots: tls.TrustStore, mut rx: Vec<u8>, 
         return .NeedMore
     }
     if rc == STATUS_ESTABLISHED {
-        // Everything about who it is comes before our last message, so a refused server never gets it.
+        // AWS-LC and tls_shim.c have checked who it is, and that keys and ciphers are ones we offered. Left are the certificates we
+        // never want. With TLS 1.3 our last message waits for that. With TLS 1.2 it's gone already, but nothing of the page is.
         check_chain(handle, roots, out.verified_count)?
-        let peer = build_peer_info(out, alpn_buf.view_of())?
+        let alpn = agreed_protocol(out, alpn_buf.view_of())?
         if !drain_tx(handle, out.tx_pending, mut tx) { fail internal_error(.Finished) }
-        return .Open { alpn: peer.alpn ?? "" }
+        return .Open { alpn }
     }
     let _ = drain_tx(handle, out.tx_pending, mut tx)
     fail decode_error(err, .ClientHello)
+}
+
+/// What we'll talk over the connection, such as h2. Empty if the server didn't say.
+priv fn agreed_protocol(out: RawStepOut, name: [u8]) -> str fails { tls.Error } {
+    let len = out.alpn_len.to_u64()
+    if len > name.len() { fail internal_error(.EncryptedExtensions) }
+    try { std.text.from_utf8_slice(name[0..len])? } catch { std.Malformed { .. } => { fail .Protocol { rule: .IllegalParameter, at: .EncryptedExtensions } } }
 }
 
 /// Opens everything in `rx` that's complete. NeedMore when there's no more, Over when the other side said it's done.

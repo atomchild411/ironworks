@@ -26,8 +26,8 @@ send pieces, the whole film has to come at once, and then it can be at most 48 M
 one while it plays (Media Source Extensions). Other sites that do it this way may work too, if they have H.264 pictures and AAC sound. Parts of one film can take
 up to 96 MB, and what you've seen already goes first.
 
-**Vimeo doesn't work yet.** Its films and scripts are on servers that only know TLS 1.2, and Ironworks only speaks TLS 1.3. Protected films, as on Netflix, won't
-work. WAV and MP3 on pages don't play either. Pages that ask are told so.
+**Vimeo works** too. Protected films don't, there or on Netflix: they're encrypted, and only browsers that the film companies trust get the
+keys. WAV and MP3 on pages don't play either. Pages that ask are told so.
 
 ## What it can play
 
@@ -105,5 +105,14 @@ graphics card.
 Films in parts were compared with what Chromium says for the same pages: what's there, gaps, parts out of order or taken away, other sizes in the middle, and running
 dry. The reader gives the same frames whether a film comes whole or 13 bytes at a time, and 9,000 damaged films didn't crash it. YouTube's player was
 measured in Parallels: with 4 and 8 cores 3 pictures were left out, all at the start, and with one core 32 while the page loaded.
+
+Vimeo was tried in Parallels with three films, on 1, 4 and 8 cores.
+
+## Why not the graphics chip?
+
+Most computers have a part that only decodes films. Parallels doesn't offer it. We asked the machine itself on 2027-01-01, with Parallels 27.1: among its
+devices is none for films, and the graphics card's list of what it can do ends before the part about films (`virgl_caps_v2` in virglrenderer's `virgl_hw.h`:
+Parallels sends 768 bytes, and that part starts at 856). It can't run our own programs on the card either. So the processor does it all. If a later version
+offers it, or Ironworks runs on a real computer, this is the place to use it, with our decoder for when there's none.
 
 An address that is a film itself, such as `example.com/holiday.mp4`, doesn't open yet. It has to be on a page.

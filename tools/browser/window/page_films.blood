@@ -458,8 +458,10 @@ fn tend_film(mut h: Host, i: u32, in_front: bool) {
     let starts = has_html(h.doc, n, "autoplay") && h.html_api.media[i].film.may_start
     if h.html_api.media[i].film.wants_load {
         let preload = lower(ha(h.doc, n, "preload"))
-        let wants = if starts || !h.html_api.media[i].film.is_paused { true } else if preload == "none" { false } else if has_box { true } else { preload == "auto" || preload == "metadata" }
-        if wants && (is_near || !has_box) { h.html_api.media[i].film.wants_load = false; media_request(mut h, n) }
+        // What a script hands over is here already. Its script may wait until we're ready for it before it starts the film.
+        let is_here = h.html_api.media[i].film.source.contains("blob:")
+        let wants = if is_here || starts || !h.html_api.media[i].film.is_paused { true } else if preload == "none" { false } else if has_box { true } else { preload == "auto" || preload == "metadata" }
+        if wants && (is_here || is_near || !has_box) { h.html_api.media[i].film.wants_load = false; media_request(mut h, n) }
     }
     let film = h.html_api.media[i].film.film
     if film == 0 || !has_length(h, i) { return }

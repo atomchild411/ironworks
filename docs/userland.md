@@ -356,12 +356,12 @@ It comes ready-made for Linux, and our linker reads that. `tools/secure/c_functi
 Blood's own small C file are compiled on the Mac with clang, because Ironworks has no C compiler. So programs that use
 secure connections can't be built on Ironworks yet.
 
-`tools/secure/links.blood` has the connections and asks for pages. It only speaks TLS 1.3. It refuses a certificate that has run
+`tools/secure/links.blood` has the connections and asks for pages. It only speaks TLS 1.3. (The browser also knows TLS 1.2: see below.) It refuses a certificate that has run
 out, isn't valid yet, is for another name, or comes from a company that isn't on Mozilla's list, which is in
 `/bin/library/certificates.pem`. An answer that was cut off is refused too, and so is going from a secure address to an
 insecure one.
 
-Not done: a time limit for a server that stays silent (Ctrl-C works), TLS 1.2, and using the CPU's own instructions for
+Not done: a time limit for a server that stays silent (Ctrl-C works), TLS 1.2 for these programs, and using the CPU's own instructions for
 encryption. Without those it reached about 16 MB a second in Parallels.
 
 ## Programs with a window
@@ -388,6 +388,11 @@ pages, runs their scripts and draws them, but it can't reach the network or a fi
 
 Blood Browser comes with encryption of its own that nobody has checked. We use AWS-LC instead: `tools/browser/netio/tls.blood` takes its place. The network
 code was made for Linux, so `tools/on-ironworks/sockets.blood` turns what it asks for into our calls. Names are looked up by the kernel when it connects.
+
+Some servers know nothing newer than TLS 1.2, such as xkcd.com and the ones with Vimeo's films. The browser talks to those too, but only with fresh keys
+for every connection (ECDHE) and ciphers that notice changes (AES-GCM and ChaCha20-Poly1305). Everything about certificates is checked as before. A server
+that knows TLS 1.3 gets that, and if someone in between tries to talk the two down to 1.2, the browser refuses. It was tried in Parallels with 28 servers:
+good ones, and ones with TLS 1.0 and 1.1, old ciphers, wrong, expired and made-up certificates, and one in between that changed what the browser offered.
 
 The browser keeps the last picture of a page (`tools/browser/window/kept.blood`). Scrolling moves that and draws only the strip that came
 into view. An animation, a pinned header or a box that scrolls draws only its own place. Drawing everything for each step was fine for text, but
