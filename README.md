@@ -41,6 +41,7 @@ the commands, `demo` for a tour, and `off` or Ctrl-C to quit. Backspace works, C
 | `settings.blood` | Remembers the mode and resolution you picked |
 | `draw.blood` | What the desktop looks like: colours, shapes and the mouse pointer |
 | `form.blood` | The box where you log in |
+| `menus.blood` | The menus of the window in front, which programs can set |
 | **`kernel/hardware/`** | **Devices and the CPU** |
 | `machine.blood` | Finds out what hardware there is |
 | `console.blood` | Prints to the right terminal, and the serial port |
@@ -148,7 +149,7 @@ Ironworks starts by asking who you are: see People, below. After that, a termina
 
 The drop at the top left opens a menu: About Ironworks, System Settings (the program `admin`), New Terminal, Restart, Shut Down and
 Log Out. The last three close every window first. An editor then keeps what you hadn't saved in a `.save` file. Next to the drop are
-the menus of the window in front. So far, only terminals have some: see `docs/app-menus.md`.
+the menus of the window in front: a terminal, the browser or System Settings. `docs/app-menus.md` says how a program gets some.
 
 | To | Do this |
 |---|---|

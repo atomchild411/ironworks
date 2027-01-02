@@ -43,10 +43,12 @@ const EVENT_BUTTON_UP: u64 = 5
 const EVENT_WHEEL: u64 = 6 // x, y, how far down, up, right and left in 120ths of a step, keys like Shift
 const EVENT_KEY: u64 = 7 // which key, as USB numbers them, or 0 if it came over the serial port; keys like Shift; the letter, or 0
 const EVENT_MOUSE_LEFT: u64 = 8
+const EVENT_MENU: u64 = 9 // somebody picked something in the window's menus: which menu, and which row, from 0
 
 // What a program can say about its window.
 const WINDOW_TITLE: u64 = 1 // address and size of some text
 const WINDOW_POINTER: u64 = 2 // 0 for the usual one, 1 for a hand
+const WINDOW_MENUS: u64 = 3 // address and size of their text: see menus.blood. No text takes them away
 
 fn picture_record(number: u64) -> Memory needs { Cpu, Place } {
     part_of(Memory { start: machine(PICTURES), size: MOST_TERMINALS * W_SIZE }, number * W_SIZE, W_SIZE)
@@ -106,6 +108,7 @@ fn take_window(program: u64) -> u64 needs { Cpu, Place } {
     let last = begin_print()
     note_change_in_picture(w, 0, 0, LARGEST_WIDTH, LARGEST_HEIGHT)
     Cpu.store64(t + T_TITLE_SIZE, 0)
+    Cpu.store64(t + T_MENUS_SIZE, 0)
     Cpu.store64(t + T_HAND, 0)
     Cpu.store64(t + T_PICTURE, picture.start)
     if Cpu.load64(t + T_SHOWN) == 0 { bring_to_front(number) }
@@ -233,7 +236,7 @@ fn take_events(w: Memory, events: Memory) -> u64 needs { Cpu, Place } {
 
 fn write_event(to: Memory, what: [u64; 8]) needs { Cpu } { for i: u64 in 0..8 { set64(to, i * 8, what[i]) } }
 
-/// Sets the window's title or pointer.
+/// Sets the window's title, pointer or menus.
 fn describe_window(program: u64, what: u64, a: u64, b: u64) -> Answer needs { Cpu, Place } {
     let problem = take_window(program)
     if problem != ANSWER_FINE { return refuse(problem) }
@@ -244,6 +247,15 @@ fn describe_window(program: u64, what: u64, a: u64, b: u64) -> Answer needs { Cp
         if Cpu.load64(t + T_HAND) != a { Cpu.store64(t + T_HAND, a); changed() }
         end_print(saved)
         return fine(0)
+    }
+    if what == WINDOW_MENUS {
+        if b > LONGEST_MENUS { return refuse(ANSWER_TOO_BIG) }
+        let menus = take_memory(LONGEST_MENUS)
+        if menus.size == 0 { return refuse(ANSWER_FAILED) }
+        let could_read = b == 0 || copy_from_program(program, a, part_of(menus, 0, b))
+        let list = if could_read { list_from(part_of(menus, 0, b)) } else { [] }
+        return_memory(menus)
+        return if !could_read { refuse(ANSWER_BAD_MEMORY) } else if set_menus(t, list) { fine(0) } else { refuse(ANSWER_BAD_NAME) }
     }
     if what != WINDOW_TITLE { return refuse(ANSWER_NO_SUCH_CALL) }
     if b > LONGEST_TITLE { return refuse(ANSWER_TOO_BIG) }

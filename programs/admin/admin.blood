@@ -30,6 +30,7 @@ pub fn admin_program(terminal: u64, _folder: u64, _words: u64, _words_size: u64)
     read_running(mut a.facts)
     if a.facts.problem.len() > 0 && a.facts.subjects.len() == 0 { print(errors_to(), "${a.facts.problem}\n"); exit(1); return }
     set_window_title(terminal, "System Settings")
+    let _ = set_window_menus(terminal, "=System Settings\nc\n=View\nf\n")
     let round: u64 = 0
     let next = ask_machine(ASK_CLOCK) + SECOND
     while true {

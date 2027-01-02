@@ -58,6 +58,7 @@ as before.
 | `kernel/windows/pictures.blood` | The fields that it keeps in terminals' records, and filling a new picture quickly. The pictures themselves are checked memory |
 | `kernel/windows/draw.blood` | Reads a copy of the two above |
 | `kernel/windows/form.blood` | The login box is kept in a terminal's record, like `terminal.blood`. Its size is checked before it's put there, and again when it's read |
+| `kernel/windows/menus.blood` | A program's menus are kept in a terminal's record, like `terminal.blood`. Their size is checked before they're put there, and again when they're read |
 | `kernel/network/network.blood` | The network's record, which every core uses |
 | `kernel/network/inbox.blood` | Packets waiting for a thread |
 | `kernel/network/dhcp.blood` | The network's record |

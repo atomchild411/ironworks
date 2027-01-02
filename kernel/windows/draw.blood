@@ -252,15 +252,17 @@ fn add_panel(mut pieces: Vec<Piece>, desktop: u64, is_empty: bool, is_login: boo
         if is_open { add_shape(mut pieces, SOLID, 0, 0, DROP_WIDTH, PANEL_HEIGHT, look.ink) }
         add_shape(mut pieces, BIG_DROP, (DROP_WIDTH - SHAPE_WIDTH) / 2, 5, SHAPE_WIDTH, SHAPE_HEIGHT, if is_open { look.paper } else { look.accent })
     }
-    if terminal_in_front(desktop) != 0 {
-        add_word(mut pieces, desktop, TERMINAL_MENU, "Terminal", look)
-        add_word(mut pieces, desktop, VIEW_MENU, "View", look)
+    let menus = menus_in_front(desktop)
+    for i: u64 in 0..menus.len() {
+        let is_open = Cpu.load64(desktop + MENU_OPEN) == FIRST_APP_MENU + i
+        if is_open { add_shape(mut pieces, SOLID, menus[i].left, 0, menus[i].width, PANEL_HEIGHT, look.ink) }
+        add_letters(mut pieces, TITLES, menus[i].left + WORD_MARGIN, y, menus[i].name, menus[i].left + menus[i].width, if is_open { look.paper } else { look.ink })
     }
     if is_empty { let _ = add_label(mut pieces, MENUS, DROP_WIDTH + 4, y, "Click the drop, or Ctrl-N", 25, look.dim) }
     add_date(mut pieces, width, y, Cpu.load64(desktop + MINUTE_SHOWN), look.ink)
 
     let open = Cpu.load64(desktop + MENU_OPEN)
-    let mode = menu_left(MODE_MENU)
+    let mode = menu_left(desktop, MODE_MENU)
     let name = MODE_NAMES[Cpu.load64(desktop + MODE)]
     if open == MODE_MENU { add_shape(mut pieces, SOLID, mode, 0, MODE_WORD_WIDTH, PANEL_HEIGHT, look.ink) }
     let mode_text = if open == MODE_MENU { look.paper } else { look.ink }
@@ -268,32 +270,29 @@ fn add_panel(mut pieces: Vec<Piece>, desktop: u64, is_empty: bool, is_login: boo
     let _ = add_label(mut pieces, TITLES, mode + 31, y, name, name.len(), mode_text)
 
     if machine(CARD) != 0 {
-        let displays = menu_left(DISPLAY_MENU)
+        let displays = menu_left(desktop, DISPLAY_MENU)
         if open == DISPLAY_MENU { add_shape(mut pieces, SOLID, displays, 0, DISPLAY_WORD_WIDTH, PANEL_HEIGHT, look.ink) }
         let _ = add_label(mut pieces, TITLES, displays + 13, y, "Displays", 8, if open == DISPLAY_MENU { look.paper } else { look.ink })
     }
-    if open != NO_MENU { add_menu(mut pieces, desktop, open, look) }
-}
-
-/// A word in the panel that opens a menu.
-fn add_word(mut pieces: Vec<Piece>, desktop: u64, menu: u64, word: str, look: Look) needs { Cpu, Place } {
-    let is_open = Cpu.load64(desktop + MENU_OPEN) == menu
-    if is_open { add_shape(mut pieces, SOLID, menu_left(menu), 0, word_width(word), PANEL_HEIGHT, look.ink) }
-    let _ = add_label(mut pieces, TITLES, menu_left(menu) + WORD_MARGIN, (PANEL_HEIGHT - LABEL_HEIGHT) / 2, word, word.len(), if is_open { look.paper } else { look.ink })
+    if open != NO_MENU && menu_rows(desktop, open) > 0 { add_menu(mut pieces, desktop, open, menus, look) }
 }
 
 /// The list under a word in the panel. For modes and resolutions, a dot marks the one in use.
-fn add_menu(mut pieces: Vec<Piece>, desktop: u64, menu: u64, look: Look) needs { Cpu, Place } {
-    let left = menu_left(menu)
-    let rows = menu_rows(menu)
+fn add_menu(mut pieces: Vec<Piece>, desktop: u64, menu: u64, menus: Vec<AppMenu>, look: Look) needs { Cpu, Place } {
+    let left = menu_left(desktop, menu)
+    let rows = menu_rows(desktop, menu)
     let height = rows * MENU_ROW + 2 * MENU_MARGIN
     add_shadow(mut pieces, left, PANEL_HEIGHT, MENU_WIDTH, height, look.shadow)
     add_shape(mut pieces, SOLID, left, PANEL_HEIGHT, MENU_WIDTH, height, look.line)
     add_shape(mut pieces, SOLID, left + 1, PANEL_HEIGHT, MENU_WIDTH - 2, height - 1, look.paper)
-    let under_pointer = menu_row_at(menu, Cpu.load64(desktop + POINTER_X), Cpu.load64(desktop + POINTER_Y))
+    let under_pointer = menu_row_at(desktop, menu, Cpu.load64(desktop + POINTER_X), Cpu.load64(desktop + POINTER_Y))
     for row: u64 in 0..rows {
         let y = PANEL_HEIGHT + MENU_MARGIN + row * MENU_ROW
         if menu == DROP_MENU && DROP_LINES[row] { add_shape(mut pieces, SOLID, left + WORD_MARGIN, y, MENU_WIDTH - 2 * WORD_MARGIN, 1, look.soft_line) }
+        if menu >= FIRST_APP_MENU {
+            add_app_row(mut pieces, left, y, menus[menu - FIRST_APP_MENU].rows[row].clone(), row == under_pointer, look)
+            continue
+        }
         if row == under_pointer { add_shape(mut pieces, SOLID, left + 1, y, MENU_WIDTH - 2, MENU_ROW, look.ink) }
         let text = if row == under_pointer { look.paper } else { look.ink }
         let has_dots = menu == MODE_MENU || menu == DISPLAY_MENU
@@ -301,7 +300,7 @@ fn add_menu(mut pieces: Vec<Piece>, desktop: u64, menu: u64, look: Look) needs {
             RESOLUTIONS[row].width == machine(SCREEN_WIDTH) && RESOLUTIONS[row].height == machine(SCREEN_HEIGHT)
         }
         if in_use { add_shape(mut pieces, MARK, left + 15, y + (MENU_ROW - 8) / 2, 8, 8, if row == under_pointer { look.paper } else { look.accent }) }
-        let name = if menu == DROP_MENU { DROP_ROWS[row] } else if menu == TERMINAL_MENU { TERMINAL_ROWS[row] } else if menu == VIEW_MENU { VIEW_ROWS[row] } else if menu == MODE_MENU { MODE_NAMES[row] } else { RESOLUTION_NAMES[row] }
+        let name = if menu == DROP_MENU { DROP_ROWS[row] } else if menu == MODE_MENU { MODE_NAMES[row] } else { RESOLUTION_NAMES[row] }
         let end = add_label(mut pieces, MENUS, left + if has_dots { 36 } else { WORD_MARGIN }, y + (MENU_ROW - LABEL_HEIGHT) / 2, name, name.len(), text)
         if menu == DROP_MENU && row == LOG_OUT_ROW {
             let record = login_record()
@@ -309,9 +308,17 @@ fn add_menu(mut pieces: Vec<Piece>, desktop: u64, menu: u64, look: Look) needs {
                 if end + 12 < left + MENU_WIDTH { end = add_label_letter(mut pieces, MENUS, end, y + (MENU_ROW - LABEL_HEIGHT) / 2, get8(record, LOGIN_NAME + i), text) }
             }
         }
-        let keys = if menu == TERMINAL_MENU { TERMINAL_KEYS[row] } else if menu == VIEW_MENU { VIEW_KEYS[row] } else { "" }
-        let _ = add_label(mut pieces, MENUS, left + 120, y + (MENU_ROW - LABEL_HEIGHT) / 2, keys, keys.len(), if row == under_pointer { look.paper } else { look.dim })
     }
+}
+
+fn add_app_row(mut pieces: Vec<Piece>, left: u64, y: u64, row: MenuRow, is_under_pointer: bool, look: Look) needs { Cpu, Place } {
+    let is_picked = is_under_pointer && row.kind != ROW_NOT_NOW
+    if is_picked { add_shape(mut pieces, SOLID, left + 1, y, MENU_WIDTH - 2, MENU_ROW, look.ink) }
+    let text_y = y + (MENU_ROW - LABEL_HEIGHT) / 2
+    let right = left + MENU_WIDTH - WORD_MARGIN
+    let keys = less(right, letters_width(MENUS, row.keys)) // they end at the right
+    add_letters(mut pieces, MENUS, left + WORD_MARGIN, text_y, row.name, if row.keys.len() > 0 { less(keys, 8) } else { right }, if is_picked { look.paper } else if row.kind == ROW_NOT_NOW { look.soft_line } else { look.ink })
+    add_letters(mut pieces, MENUS, larger(keys, left + WORD_MARGIN), text_y, row.keys, right, if is_picked { look.paper } else if row.kind == ROW_NOT_NOW { look.soft_line } else { look.dim })
 }
 
 const RESOLUTION_NAMES: [str; 9] = [

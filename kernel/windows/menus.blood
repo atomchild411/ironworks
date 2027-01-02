@@ -1,0 +1,126 @@
+/// The menus that belong to the window in front. They're in the panel, next to the drop. Terminals have some, and a program that draws
+/// its own window can give it some too: see docs/app-menus.md.
+///
+/// Menus are lines of text. Each starts with what it is:
+///
+///     =View            a menu's name. What comes after it is in that menu
+///     +Reload|Ctrl R   something to pick, and the keys that do the same. Those are only shown, and can be left out
+///     -Back|Ctrl [     the same, but it can't be picked now
+///     c                Close, which the desktop does
+///     f                Fill Screen, or back. The desktop does that too
+///
+/// When somebody picks one that starts with +, the program hears the menu's number and the row's, from 0. So it should keep the order.
+///
+/// The console's lock covers this, like the rest of the desktop. A program's text is checked before it's kept.
+namespace ironworks
+
+const LONGEST_MENUS: u64 = 768 // bytes
+const MOST_APP_MENUS: u64 = 5
+const MOST_MENU_ROWS: u64 = 12
+const LONGEST_MENU_NAME: u64 = 24
+const WORD_MARGIN: u64 = 13 // on each side of a word in the panel
+
+const TERMINAL_MENUS: str = "=Terminal\n+New Terminal|Ctrl N\n+Stop Program|Ctrl C\nc\n=View\n+Bigger Text|Ctrl +\n+Smaller Text|Ctrl -\n+Usual Size|Ctrl 0\nf\n"
+
+const MENU_NAME: u64 = 61 // =
+const ROW_TO_PICK: u64 = 43 // +
+const ROW_NOT_NOW: u64 = 45 // -
+const ROW_CLOSE: u64 = 99 // c
+const ROW_FILL: u64 = 102 // f
+
+struct MenuRow { kind: u64, name: Vec<u8>, keys: Vec<u8> }
+struct AppMenu { name: Vec<u8>, left: u64, width: u64, rows: Vec<MenuRow> } // where its word is in the panel
+
+fn letters_of(text: str) -> Vec<u8> { let letters: Vec<u8> = []; push_text(mut letters, text); letters }
+
+/// Takes the text apart. Nothing, if anything about it isn't as it should be.
+fn read_menus(text: Vec<u8>) -> Vec<AppMenu> {
+    let menus: Vec<AppMenu> = []
+    for line in lines_of(text) {
+        if line.len() == 0 { continue }
+        for b in line { if b < 32 || b > 126 { return [] } }
+        let kind = line[0].to_u64()
+        let name: Vec<u8> = []
+        let keys: Vec<u8> = []
+        let is_keys = false
+        for i: u64 in 1..line.len() { if line[i] == 124 { is_keys = true } else if is_keys { keys.push(line[i]) } else { name.push(line[i]) } }
+        if kind == ROW_CLOSE || kind == ROW_FILL {
+            if line.len() > 1 { return [] }
+            name = letters_of(if kind == ROW_CLOSE { "Close" } else { "Fill Screen" })
+            if kind == ROW_CLOSE { keys = letters_of("Ctrl W") }
+        } else if kind != MENU_NAME && kind != ROW_TO_PICK && kind != ROW_NOT_NOW { return [] }
+        if name.len() == 0 || name.len() > LONGEST_MENU_NAME || keys.len() > LONGEST_MENU_NAME { return [] }
+        if kind == MENU_NAME {
+            if menus.len() == MOST_APP_MENUS { return [] }
+            menus.push(AppMenu { name: move name, left: 0, width: 0, rows: [] })
+            continue
+        }
+        if menus.len() == 0 || menus[menus.len() - 1].rows.len() == MOST_MENU_ROWS { return [] }
+        menus[menus.len() - 1].rows.push(MenuRow { kind: kind, name: move name, keys: move keys })
+    }
+    for m in menus { if m.rows.len() == 0 { return [] } }
+    menus
+}
+
+fn letters_width(font: u64, letters: Vec<u8>) -> u64 needs { Cpu, Place } {
+    let width: u64 = 0
+    for b in letters { width += label_width(font, b.to_u64()) }
+    width
+}
+
+/// The menus of the window in front, as many as fit in the panel. `desktop` can be a copy.
+fn menus_in_front(desktop: u64) -> Vec<AppMenu> needs { Cpu, Place } {
+    let count = Cpu.load64(desktop + WINDOW_COUNT)
+    if count == 0 { return [] }
+    let t = terminal_in(desktop, window_at_place(desktop, count - 1))
+    if has_form(t) { return [] }
+    let text: Vec<u8> = []
+    if Cpu.load64(t + T_PICTURE) != 0 {
+        for i: u64 in 0..smaller(Cpu.load64(t + T_MENUS_SIZE), LONGEST_MENUS) { text.push(Cpu.load8(t + T_MENUS + i).to_u8()) }
+    } else if Cpu.load64(t + T_OPENS) == OPENS_SHELL { push_text(mut text, TERMINAL_MENUS) }
+    let menus: Vec<AppMenu> = []
+    let left = DROP_WIDTH
+    for m in read_menus(text) {
+        let width = 2 * WORD_MARGIN + letters_width(TITLES, m.name)
+        if left + width > menu_left(desktop, MODE_MENU) { break }
+        menus.push(AppMenu { name: m.name.clone(), left: left, width: width, rows: m.rows.clone() })
+        left += width
+    }
+    menus
+}
+
+/// Does what a row says, in a menu of the window in front. Returns the key that it stands for, or 0.
+fn choose_in_app(menu: u64, row: u64) -> u64 needs { Cpu, Place } {
+    let menus = menus_in_front(Place.screen().raw())
+    if menu >= menus.len() || row >= menus[menu].rows.len() { return 0 }
+    let kind = menus[menu].rows[row].kind
+    let front = front_window()
+    let t = terminal_at(front)
+    if kind == ROW_CLOSE { close_window(front); return 0 }
+    if kind == ROW_FILL { zoom_window(t); return 0 }
+    if kind != ROW_TO_PICK { return 0 }
+    if Cpu.load64(t + T_PICTURE) != 0 { add_event(front, [EVENT_MENU, menu, row, 0, 0, 0, 0, 0]); return 0 }
+    // A terminal. This goes with TERMINAL_MENUS.
+    if menu == 0 { if row == 0 { open_window() } else { return KEY_CTRL_C } } else { change_text_size(t, BIGGER_TEXT + row) }
+    0
+}
+
+/// Gives the window of a program its menus, or takes them away if there's no text.
+fn set_menus(t: u64, text: Vec<u8>) -> bool needs { Cpu, Place } {
+    if text.len() > LONGEST_MENUS || text.len() > 0 && read_menus(text).len() == 0 { return false }
+    let saved = begin_print()
+    for i: u64 in 0..text.len() { Cpu.store8(t + T_MENUS + i, text[i].to_u64()) }
+    Cpu.store64(t + T_MENUS_SIZE, text.len())
+    changed()
+    end_print(saved)
+    true
+}
+
+/// As much of some words as fits before `end`.
+fn add_letters(mut pieces: Vec<Piece>, font: u64, x: u64, y: u64, letters: Vec<u8>, end: u64, colour: u64) needs { Cpu, Place } {
+    let at = x
+    for b in letters {
+        if at + label_width(font, b.to_u64()) > end { return }
+        at = add_label_letter(mut pieces, font, at, y, b.to_u64(), colour)
+    }
+}

@@ -3,7 +3,7 @@
 ///
 /// "Displays" in the panel opens a list of resolutions, if the graphics card can change it.
 /// Next to it, the mode's name opens a list of modes: light, dark, and others.
-/// Next to the drop are the menus of the window in front. So far, only terminals have some. Once a menu is open, moving along the
+/// Next to the drop are the menus of the window in front: see menus.blood. Once a menu is open, moving along the
 /// panel opens the others.
 /// The drop at the left opens a menu: about this machine, the settings, a new terminal, and ways to leave. Ctrl-N opens a terminal too. Ctrl-W closes the one in front, and Ctrl-Tab
 /// brings the next one there. Ctrl-plus and Ctrl-minus change the size of its text, and Ctrl-0 undoes that.
@@ -60,8 +60,7 @@ const NO_MENU: u64 = 0
 const DISPLAY_MENU: u64 = 1
 const MODE_MENU: u64 = 2
 const DROP_MENU: u64 = 3
-const TERMINAL_MENU: u64 = 4 // this and the next are only there while a terminal is in front
-const VIEW_MENU: u64 = 5
+const FIRST_APP_MENU: u64 = 4 // the ones of the window in front
 const DISPLAYS_FROM_RIGHT: u64 = 262
 const DISPLAY_WORD_WIDTH: u64 = 83
 const MODES_FROM_RIGHT: u64 = 346
@@ -79,11 +78,6 @@ const OPENS_ABOUT: u64 = 2
 const LOG_OUT: u64 = 0
 const SHUT_DOWN: u64 = 1
 const RESTART: u64 = 2
-const TERMINAL_ROWS: [str; 3] = ["New Terminal", "Stop Program", "Close"]
-const TERMINAL_KEYS: [str; 3] = ["Ctrl N", "Ctrl C", "Ctrl W"]
-const VIEW_ROWS: [str; 4] = ["Bigger Text", "Smaller Text", "Usual Size", "Fill Screen"]
-const VIEW_KEYS: [str; 4] = ["Ctrl +", "Ctrl -", "Ctrl 0", ""]
-const WORD_MARGIN: u64 = 13 // on each side of a word in the panel
 const MENU_WIDTH: u64 = 170
 const MENU_ROW: u64 = 27
 const MENU_MARGIN: u64 = 5 // above the first row, and below the last
@@ -144,6 +138,7 @@ fn take_out(number: u64) needs { Cpu, Place } {
 
 fn bring_to_front(number: u64) needs { Cpu, Place } {
     let desktop = Place.screen().raw()
+    Cpu.store64(desktop + MENU_OPEN, NO_MENU) // it may belong to the window that was in front
     take_out(number)
     let count = Cpu.load64(desktop + WINDOW_COUNT)
     Cpu.store64(desktop + WINDOW_ORDER + count * 8, number)
@@ -213,6 +208,7 @@ fn start_terminal(t: u64) needs { Cpu, Place } {
 /// The terminal ends as soon as the program in it notices. The serial port's stays, and only the program that was drawing
 /// in the window ends.
 fn close_window(number: u64) needs { Cpu, Place } {
+    Cpu.store64(Place.screen().raw() + MENU_OPEN, NO_MENU)
     take_out(number)
     Cpu.store64(terminal_at(number) + T_SHOWN, 0)
     if number != 0 { start_closing(terminal_at(number)) } else if Cpu.load64(terminal_at(0) + T_PICTURE) != 0 { Cpu.store64(terminal_at(0) + T_STOP, 1) } // the prompt stays, but not what was drawn here
@@ -247,29 +243,15 @@ fn is_inside(x: u64, y: u64, left: u64, top: u64, width: u64, height: u64) -> bo
     x >= left && x < left + width && y >= top && y < top + height
 }
 
-fn word_width(word: str) -> u64 needs { Cpu, Place } {
-    let width = 2 * WORD_MARGIN
-    for i: u64 in 0..word.len() { width += label_width(TITLES, word.byte(i).to_u64()) }
-    width
-}
-
-/// The terminal in front, or 0 if something else is there. `desktop` can be a copy.
-fn terminal_in_front(desktop: u64) -> u64 needs { Cpu, Place } {
-    let count = Cpu.load64(desktop + WINDOW_COUNT)
-    if count == 0 { return 0 }
-    let t = terminal_in(desktop, window_at_place(desktop, count - 1))
-    if has_form(t) || Cpu.load64(t + T_PICTURE) != 0 || Cpu.load64(t + T_OPENS) != OPENS_SHELL { 0 } else { t }
-}
-
 /// The menu whose word is at this place in the panel, or NO_MENU.
 fn menu_at(x: u64) -> u64 needs { Cpu, Place } {
+    let desktop = Place.screen().raw()
     if x < DROP_WIDTH { return if can_open() { DROP_MENU } else { NO_MENU } }
-    if terminal_in_front(Place.screen().raw()) != 0 {
-        if is_inside(x, 0, menu_left(TERMINAL_MENU), 0, word_width("Terminal"), 1) { return TERMINAL_MENU }
-        if is_inside(x, 0, menu_left(VIEW_MENU), 0, word_width("View"), 1) { return VIEW_MENU }
-    }
-    if is_inside(x, 0, menu_left(MODE_MENU), 0, MODE_WORD_WIDTH, 1) { return MODE_MENU }
-    if machine(CARD) != 0 && is_inside(x, 0, menu_left(DISPLAY_MENU), 0, DISPLAY_WORD_WIDTH, 1) { DISPLAY_MENU } else { NO_MENU }
+    if is_inside(x, 0, menu_left(desktop, MODE_MENU), 0, MODE_WORD_WIDTH, 1) { return MODE_MENU }
+    if machine(CARD) != 0 && is_inside(x, 0, menu_left(desktop, DISPLAY_MENU), 0, DISPLAY_WORD_WIDTH, 1) { return DISPLAY_MENU }
+    let menus = menus_in_front(desktop)
+    for i: u64 in 0..menus.len() { if is_inside(x, 0, menus[i].left, 0, menus[i].width, 1) { return FIRST_APP_MENU + i } }
+    NO_MENU
 }
 
 /// Does what a row of a menu says. Returns the key that it stands for, or 0.
@@ -280,28 +262,33 @@ fn choose(menu: u64, row: u64) -> u64 needs { Cpu, Place } {
         if row == 0 { open_only_one(OPENS_ABOUT) } else if row == 1 { open_only_one(OPENS_SETTINGS) } else if row == 2 { open_window() }
         else { leave(if row == 3 { RESTART } else if row == 4 { SHUT_DOWN } else { LOG_OUT }) }
     }
-    let t = terminal_in_front(Place.screen().raw())
-    if t == 0 { return 0 } // it closed while the menu was open
-    if menu == TERMINAL_MENU {
-        if row == 0 { open_window() } else if row == 1 { return KEY_CTRL_C } else { close_window(front_window()) }
-    }
-    if menu == VIEW_MENU { if row == 3 { zoom_window(t) } else { change_text_size(t, if row == 0 { BIGGER_TEXT } else if row == 1 { SMALLER_TEXT } else { USUAL_TEXT }) } }
-    0
+    if menu >= FIRST_APP_MENU { choose_in_app(menu - FIRST_APP_MENU, row) } else { 0 }
 }
 
-fn menu_left(menu: u64) -> u64 needs { Cpu, Place } {
+/// For these, `desktop` can be a copy.
+fn menu_left(desktop: u64, menu: u64) -> u64 needs { Cpu, Place } {
     if menu == DROP_MENU { return 0 }
-    if menu == TERMINAL_MENU { return DROP_WIDTH }
-    if menu == VIEW_MENU { return DROP_WIDTH + word_width("Terminal") }
+    if menu >= FIRST_APP_MENU {
+        let menus = menus_in_front(desktop)
+        return if menu - FIRST_APP_MENU < menus.len() { menus[menu - FIRST_APP_MENU].left } else { 0 }
+    }
     less(machine(SCREEN_WIDTH), if menu == MODE_MENU { MODES_FROM_RIGHT } else { DISPLAYS_FROM_RIGHT })
 }
 
-fn menu_rows(menu: u64) -> u64 needs { Cpu, Place } { if menu == DROP_MENU { if login_state() == LOGIN_OFF { DROP_ROWS.len() - 1 } else { DROP_ROWS.len() } } else if menu == TERMINAL_MENU { TERMINAL_ROWS.len() } else if menu == VIEW_MENU { VIEW_ROWS.len() } else if menu == MODE_MENU { MODE_COUNT } else { RESOLUTIONS.len() } }
+/// 0 for one that isn't there anymore.
+fn menu_rows(desktop: u64, menu: u64) -> u64 needs { Cpu, Place } {
+    if menu >= FIRST_APP_MENU {
+        let menus = menus_in_front(desktop)
+        return if menu - FIRST_APP_MENU < menus.len() { menus[menu - FIRST_APP_MENU].rows.len() } else { 0 }
+    }
+    if menu == DROP_MENU { if login_state() == LOGIN_OFF { DROP_ROWS.len() - 1 } else { DROP_ROWS.len() } } else if menu == MODE_MENU { MODE_COUNT } else { RESOLUTIONS.len() }
+}
 
 /// Which row of the menu a place is in, or menu_rows() for none.
-fn menu_row_at(menu: u64, x: u64, y: u64) -> u64 needs { Cpu, Place } {
+fn menu_row_at(desktop: u64, menu: u64, x: u64, y: u64) -> u64 needs { Cpu, Place } {
     let top = PANEL_HEIGHT + MENU_MARGIN
-    if is_inside(x, y, menu_left(menu), top, MENU_WIDTH, menu_rows(menu) * MENU_ROW) { (y - top) / MENU_ROW } else { menu_rows(menu) }
+    let rows = menu_rows(desktop, menu)
+    if is_inside(x, y, menu_left(desktop, menu), top, MENU_WIDTH, rows * MENU_ROW) { (y - top) / MENU_ROW } else { rows }
 }
 
 /// After the screen changed size: brings windows that don't fit back onto it.
@@ -356,9 +343,9 @@ fn press(x: u64, y: u64) -> u64 needs { Cpu, Place } {
     let desktop = Place.screen().raw()
     let menu = Cpu.load64(desktop + MENU_OPEN)
     if menu != NO_MENU { // a click outside just closes it
-        let row = menu_row_at(menu, x, y)
+        let row = menu_row_at(desktop, menu, x, y)
         Cpu.store64(desktop + MENU_OPEN, NO_MENU)
-        if row < menu_rows(menu) { return choose(menu, row) }
+        if row < menu_rows(desktop, menu) { return choose(menu, row) }
         if y < PANEL_HEIGHT && menu_at(x) != menu { Cpu.store64(desktop + MENU_OPEN, menu_at(x)) }
         return 0
     }

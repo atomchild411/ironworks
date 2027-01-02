@@ -33,6 +33,7 @@ struct Ui {
     address: str,
     caret: u64,
     title: str,
+    menus: str, // as we last set them
     is_hand: bool,
     mouse_x: f32, mouse_y: f32, // where it was last, or below 0 if it isn't in the window
     pressed_in: u64, // what the button went down on: one of these
@@ -183,6 +184,7 @@ fn redraw(mut ui: Ui, mut page: web.Page) needs { System } {
     let title = page.title()
     if title == "" { title = shown_address(page) }
     if title != ui.title { ui.title = title.clone(); set_window_title(THE_TERMINAL, plain(title)) }
+    if ui.bar_changed { set_menus(mut ui, page) }
     if ui.bar_changed { ui.bar_changed = false; show_bitmap(draw_bar(mut ui, page), 0) }
     let looks = page.looks()
     if looks == ui.shown { return }
@@ -192,6 +194,24 @@ fn redraw(mut ui: Ui, mut page: web.Page) needs { System } {
     }
     point_again(mut ui, mut page)
     ui.shown = page.looks() // drawing works out styles, which also counts as a change
+}
+
+/// What can be picked depends on where the window has been. handle_menu goes with this.
+fn set_menus(mut ui: Ui, page: web.Page) needs { System } {
+    let (places, at) = page.places()
+    let back = if at > 0 { "+" } else { "-" }
+    let forward = if at + 1 < places.len() { "+" } else { "-" }
+    let again = if at < places.len() { "+" } else { "-" }
+    let menus = "=Browser\nc\n=Go\n${back}Back|Ctrl [\n${forward}Forward|Ctrl ]\n${again}Reload|Ctrl R\n+Open Address|Ctrl L\n=View\n+Bigger|Ctrl +\n+Smaller|Ctrl -\n+Usual Size|Ctrl 0\nf\n"
+    if menus != ui.menus { let _ = set_window_menus(THE_TERMINAL, menus); ui.menus = menus }
+}
+
+fn handle_menu(mut ui: Ui, mut page: web.Page, menu: u64, row: u64) {
+    if menu == 1 {
+        match row { 0 => travel(mut ui, mut page, -1), 1 => travel(mut ui, mut page, 1), 2 => reload(mut ui, mut page), 3 => start_typing(mut ui, page), _ => () }
+    } else if menu == 2 {
+        match row { 0 => set_zoom(mut ui, mut page, ui.zoom * 1.1), 1 => set_zoom(mut ui, mut page, ui.zoom / 1.1), 2 => set_zoom(mut ui, mut page, 1.0), _ => () }
+    }
 }
 
 // ---- Going places ----
@@ -525,6 +545,7 @@ fn handle_events(mut ui: Ui, mut page: web.Page, events: Vec<WindowEvent>) needs
             EVENT_LOOK_CHANGED => { ui.look = look_from(e); refit = true }
             EVENT_MOUSE_MOVED | EVENT_BUTTON_DOWN | EVENT_BUTTON_UP | EVENT_WHEEL => handle_mouse(mut ui, mut page, e)
             EVENT_KEY => handle_key(mut ui, mut page, e)
+            EVENT_MENU => handle_menu(mut ui, mut page, e.a, e.b)
             EVENT_MOUSE_LEFT => { ui.mouse_x = -1.0 }
             _ => ()
         }
@@ -566,7 +587,7 @@ fn run_window(mut ui: Ui, mut page: web.Page, first: str) needs { System } {
 fn open_window(move io: net.Handle, first: str) -> bool needs { System } {
         let ui = Ui {
             width: 800, height: 600, look: Look { paper: base.WHITE, ink: base.BLACK, dim: base.BLACK, line: base.BLACK, accent: base.BLACK, on_accent: base.WHITE, is_dark: false },
-            fonts: fonts.FontDb.new(), zoom: 1.0, is_typing: false, is_all_chosen: false, address: "", caret: 0, title: "", is_hand: false, mouse_x: -1.0, mouse_y: -1.0, pressed_in: NOTHING,
+            fonts: fonts.FontDb.new(), zoom: 1.0, is_typing: false, is_all_chosen: false, address: "", caret: 0, title: "", menus: "", is_hand: false, mouse_x: -1.0, mouse_y: -1.0, pressed_in: NOTHING,
             clicks: 0, last_click: 0, last_x: 0.0, last_y: 0.0, left_x: 0.0, left_y: 0.0, owed_x: 0.0, owed_y: 0.0, speed_x: 0.0, speed_y: 0.0, is_trackpad: false, hurry: 60.0, scrolled_at: 0, wheel_at: 0, bar_changed: true, shown: 0, is_over: false,
         }
         set_window_title(THE_TERMINAL, "Browser")

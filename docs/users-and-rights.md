@@ -192,6 +192,30 @@ from your folder to hers. Sharing one file would have to go by its name, and wou
 
 *Not decided:* whether you can share with a group or everyone, whether folders work the same way, and whether sharing still works on a sealed machine.
 
+## How much someone may use
+
+*An idea, and not built.* So far, rights say what someone may use. They could also say how much:
+
+| What | For example |
+|---|---|
+| Processor time | At most half the machine |
+| Memory | At most 2 GB |
+| Disk | At most 50 MB a second, and 10 GB in all |
+| Network | At most 5 MB a second |
+
+It's a share of the whole machine, and not "processors 2 and 3", so that it still makes sense on another machine. It would be in the tree
+like any other right: a program gets no more than its person has, and the supervisor can raise it in System Settings.
+
+What it has to get right:
+
+- **All of someone's programs count together.** Otherwise, starting more of them would get around it.
+- **Work that the kernel does for a program counts too,** such as drawing its window or writing its files.
+- **The supervisor always gets enough to log in and stop something.**
+
+What's there today: the kernel already counts each program's memory, but the scheduler doesn't know whose a thread is, and nothing counts the disk or the network.
+
+*Not decided:* whether unused time goes to whoever wants it, and whether someone is slowed down or refused at the limit. Memory can only be refused.
+
 ## Several machines
 
 Machines can join together and share a tree. Each keeps a copy.

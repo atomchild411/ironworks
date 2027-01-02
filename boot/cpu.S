@@ -387,7 +387,7 @@ cpu_trace:          .skip 64
 
 // The desktop, then the terminals. See desktop.blood and terminal.blood in kernel/windows.
 .global cpu_screen
-cpu_screen:         .skip 320 + 7 * 45056
+cpu_screen:         .skip 320 + 7 * 46080
 .balign 64
 mmu_settings:       .skip 64
 

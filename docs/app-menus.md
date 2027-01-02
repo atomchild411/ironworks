@@ -1,43 +1,42 @@
 # Menus for apps
 
-As in macOS, the bar along the top shows the menus of the window in front. Terminals have theirs. This says what's there, and how
-programs that draw their own window would get menus. That second part is a proposal: none of it is built.
+As in macOS, the bar along the top shows the menus of the window in front. `kernel/windows/menus.blood` keeps and draws them.
 
-## What's there
-
-| Menu | What's in it |
+| Window | Menus |
 |---|---|
-| The drop | About Ironworks, System Settings, New Terminal, Restart, Shut Down, Log Out. It's always there once you've logged in |
-| Terminal | New Terminal, Stop Program, Close |
-| View | Bigger Text, Smaller Text, Usual Size, Fill Screen |
+| Any | The drop: About Ironworks, System Settings, New Terminal, Restart, Shut Down, Log Out. It's there once you've logged in |
+| A terminal | Terminal: New Terminal, Stop Program, Close. View: Bigger Text, Smaller Text, Usual Size, Fill Screen |
+| The browser | Browser: Close. Go: Back, Forward, Reload, Open Address. View: Bigger, Smaller, Usual Size, Fill Screen |
+| System Settings | System Settings: Close. View: Fill Screen |
 
-A program that draws in its window, such as the browser, has no menus yet. Then only the drop shows.
+Other programs that draw in their window, such as `cube`, have none until they ask for some. Then only the drop shows.
 
 ## Rules for every app
 
 - The first menu has the app's name, and ends with Close.
-- View is for how things look, and is the last one.
-- A menu never has something that can't be done another way: it also shows the key for it.
-- No empty menus, and nothing that doesn't work yet.
+- View is for how things look. It's the last one, and ends with Fill Screen.
+- What can also be done with keys shows which.
+- No empty menus, and nothing that doesn't work yet. What can't be picked right now is faint.
 
-## How a program would do it
+## How a program does it
 
-- It gives the kernel its menus as text, with one new system call, and again when they change. Each row has a name, the key that
-  does the same, and whether it can be picked now.
-- The kernel draws them, in the same look as the others. It checks the sizes first, and shows only plain letters.
-- When you pick something, the program gets an event with the row's number, next to those for the mouse and keys.
-- A program can't change the drop's menu, the modes, Displays or the date, or show menus while its window isn't in front.
+It gives the kernel its menus as lines of text, with `set_window_menus` in `programs/system.blood`, and again when something changes:
 
-## What the two apps would get
+    =Go
+    -Back|Ctrl [
+    +Reload|Ctrl R
+    =View
+    f
 
-| App | Menus |
-|---|---|
-| Browser | Browser: Close. Go: Back, Forward, Reload, Open Address. View: Fill Screen |
-| System Settings | System Settings: Close. View: Fill Screen |
+`=` starts a menu. `+` is something to pick, and `-` is the same but not now. After `|` come the keys. Those are only shown: the program
+still has to listen for them. `c` is Close and `f` is Fill Screen, which the desktop does itself, so they're the same everywhere.
 
-Tabs in the browser, and the menu for a right click, would use the same list of rows.
+- There can be 5 menus with 12 rows each, in 768 bytes, and only English letters. If anything else is in there, the kernel refuses all of it.
+- When you pick something, the program gets the event `EVENT_MENU` with the menu's number and the row's. So it should keep the order.
+- A program can't change the drop's menu, the modes, Displays or the date, and its menus only show while its window is in front.
+- Menus that don't fit next to the modes are left out, so start with the important ones.
 
-## To decide
+## Next
 
-- Ctrl or another key for shortcuts? Terminals already use Ctrl-C for something else than copying.
-- Is Edit, with Copy and Paste, the next menu? Ironworks can't copy and paste yet.
+- Tabs in the browser, and a menu for a right click. That one could use the same lines of text.
+- Edit, with Copy and Paste. Ironworks can't do that yet, and terminals already use Ctrl-C for something else.

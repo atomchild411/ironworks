@@ -380,6 +380,7 @@ const EVENT_BUTTON_UP: u64 = 5
 const EVENT_WHEEL: u64 = 6 // a and b are where, then how far the wheel turned down, up, right and left, in 120ths of a step: trackpads send small parts. g is the keys like Shift
 const EVENT_KEY: u64 = 7 // a is the key's USB number, or 0 if it came over the serial port, b the keys like Shift, c the letter or 0
 const EVENT_MOUSE_LEFT: u64 = 8
+const EVENT_MENU: u64 = 9 // somebody picked something in the window's menus: a is which menu, b which row, from 0
 
 struct WindowEvent { kind: u64, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64, g: u64 }
 
@@ -413,6 +414,17 @@ fn set_window_title(terminal: u64, title: str) needs { System } {
     let memory = memory_with(data)
     let _ = System.call(CALL_DESCRIBE_WINDOW, terminal, 1, memory, data.len())
     release(memory)
+}
+
+/// The window's menus, in the desktop's panel, as lines of text: =View starts a menu, +Reload|Ctrl R is something to pick, - instead
+/// of + means not now, c is Close and f is Fill Screen. The desktop does those two. Returns what went wrong, or 0.
+fn set_window_menus(terminal: u64, menus: str) -> u64 needs { System } {
+    let data: Vec<u8> = []
+    for i: u64 in 0..menus.len() { data.push(menus.byte(i)) }
+    let memory = memory_with(data)
+    let problem = System.call(CALL_DESCRIBE_WINDOW, terminal, 3, memory, data.len())
+    release(memory)
+    problem
 }
 
 /// A hand, for over something to click, or the usual arrow.
