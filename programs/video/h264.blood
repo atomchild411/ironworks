@@ -81,7 +81,7 @@ const NO_PICTURE: u64 = 99
 
 fn empty_picture(size: u64) -> FilmPicture {
     FilmPicture {
-        bright: Vec.filled(size * 256, 16), blue: Vec.filled(size * 64, 128), red: Vec.filled(size * 64, 128),
+        bright: Vec.filled(size * 256 + SPARE_PIXELS, 16), blue: Vec.filled(size * 64 + SPARE_PIXELS, 128), red: Vec.filled(size * 64 + SPARE_PIXELS, 128),
         moves: Vec.filled(size * 32, 0), pictures: Vec.filled(size * 8, -1), ids: Vec.filled(size * 8, -1),
         id: -1, kept: 0, frame: 0, order: 0, waiting: false,
     }

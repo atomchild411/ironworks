@@ -1,0 +1,86 @@
+/// Small steps on 16 pixels at a time, with the processor's vector instructions.
+///
+/// Sums of pixels don't fit in a byte, so they're done with 8 numbers of 16 bits. Everything here is built into the function that uses it.
+namespace programs
+
+const SPARE_PIXELS: u64 = 32 // pictures have these at the end, because a vector may read past the last pixel
+
+
+@inline(always)
+fn pixels_at(from: [u8], at: u64) -> simd<u8, 16> { std.simd.u8x16.load_slice(from, at) }
+
+/// The same 16 bytes, seen differently. The official Blood has no function for this yet.
+@inline(always)
+fn as_sums(v: simd<u8, 16>) -> simd<i16, 8> { let bytes = std.simd.u8x16.to_array(v); std.simd.i16x8.load(bytes, 0) }
+@inline(always)
+fn as_pixels(v: simd<i16, 8>) -> simd<u8, 16> { let bytes: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]; std.simd.i16x8.store(v, mut bytes, 0); std.simd.u8x16.load(bytes, 0) }
+@inline(always)
+fn first_eight(v: simd<u8, 16>) -> u64 { let bytes = std.simd.u8x16.to_array(v); std.bytes.load_u64_le(bytes, 0) }
+
+/// The same 8 bytes twice.
+@inline(always)
+fn two_eights(v: u64) -> simd<u8, 16> {
+    let bytes: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    std.simd.u64x2.store(std.simd.u64x2.splat(v), mut bytes, 0)
+    std.simd.u8x16.load(bytes, 0)
+}
+
+/// The first 8 pixels as numbers, and the last 8.
+@inline(always)
+fn first_half(v: simd<u8, 16>) -> simd<i16, 8> {
+    as_sums(std.simd.u8x16.swizzle(v, std.simd.u8x16.from_array([0, 255, 1, 255, 2, 255, 3, 255, 4, 255, 5, 255, 6, 255, 7, 255])))
+}
+@inline(always)
+fn last_half(v: simd<u8, 16>) -> simd<i16, 8> {
+    as_sums(std.simd.u8x16.swizzle(v, std.simd.u8x16.from_array([8, 255, 9, 255, 10, 255, 11, 255, 12, 255, 13, 255, 14, 255, 15, 255])))
+}
+
+/// Numbers from 0 to 255 as pixels again.
+@inline(always)
+fn join_halves(a: simd<i16, 8>, b: simd<i16, 8>) -> simd<u8, 16> {
+    std.simd.u8x16.swizzle(as_pixels(a), std.simd.u8x16.from_array([0, 2, 4, 6, 8, 10, 12, 14, 255, 255, 255, 255, 255, 255, 255, 255]))
+        | std.simd.u8x16.swizzle(as_pixels(b), std.simd.u8x16.from_array([255, 255, 255, 255, 255, 255, 255, 255, 0, 2, 4, 6, 8, 10, 12, 14]))
+}
+@inline(always)
+fn eight_pixels(a: simd<i16, 8>) -> u64 {
+    first_eight(std.simd.u8x16.swizzle(as_pixels(a), std.simd.u8x16.from_array([0, 2, 4, 6, 8, 10, 12, 14, 255, 255, 255, 255, 255, 255, 255, 255])))
+}
+
+/// Keeps each between 0 and 255.
+@inline(always)
+fn keep_pixel(v: simd<i16, 8>) -> simd<i16, 8> { std.simd.i16x8.min(std.simd.i16x8.max(v, std.simd.i16x8.splat(0)), std.simd.i16x8.splat(255)) }
+
+/// The numbers from place `k` / 2 on, in two halves that follow each other.
+@inline(always)
+fn from_place(a: simd<i16, 8>, b: simd<i16, 8>, k: u32) -> simd<i16, 8> {
+    as_sums(std.simd.u8x16.alignr(as_pixels(a), as_pixels(b), k))
+}
+
+/// How far apart pixels are.
+@inline(always)
+fn apart(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> { std.simd.u8x16.sat_sub(a, b) | std.simd.u8x16.sat_sub(b, a) }
+
+/// 255 where `a` is below `b`, and 0 elsewhere.
+@inline(always)
+fn where_below(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> { std.simd.u8x16.select(a < b, std.simd.u8x16.splat(255), std.simd.u8x16.splat(0)) }
+
+/// `a` where `which` is 255, and `b` where it's 0.
+@inline(always)
+fn choose_pixels(which: simd<u8, 16>, a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> { b ^ (a ^ b) & which }
+
+/// Halfway between two, rounded up: what either has, less half of what only one has.
+@inline(always)
+@overflow(wrap)
+fn mix_pixels(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> { (a | b) - ((a ^ b) >> std.simd.u8x16.splat(1)) }
+
+@inline(always)
+@overflow(wrap)
+fn within_both(v: simd<i16, 8>, limit: simd<i16, 8>) -> simd<i16, 8> { std.simd.i16x8.min(std.simd.i16x8.max(v, std.simd.i16x8.splat(0) - limit), limit) }
+
+/// Stores the first 16, 8, 4 or 2 pixels.
+@inline(always)
+fn store_up_to_8(mut to: [u8], at: u64, v: u64, w: u64) {
+    if w == 8 { std.bytes.store_u64_le_slice(mut to, at, v) }
+    else if w == 4 { std.bytes.store_u32_le_slice(mut to, at, (v & 0xffffffff).to_u32()) }
+    else { to[at] = (v & 255).to_u8(); to[at + 1] = (v >> 8 & 255).to_u8() }
+}

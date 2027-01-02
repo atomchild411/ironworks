@@ -57,12 +57,27 @@ stands alone.
 | `programs/video/h264_transform.blood` | Turns numbers into pixels |
 | `programs/video/h264_filter.blood` | Smooths the edges between blocks |
 | `programs/video/h264_codes.blood`, `bits.blood` | Reads numbers from the file |
+| `programs/video/vectors.blood` | Small steps on 16 pixels at a time, for the files above |
 | `programs/video/h264_tables.blood`, `aac_tables.blood` | Tables from the standards |
 
 The sound is the clock. A gap in sound is easier to notice than a late picture, so a picture that's late is left out.
 
 The decoders only compute. They can't open files or reach the network, and `movie` only has the rights `window`, `sound` and `names:read`. A
 film comes from anywhere, so every number in it is checked. What's damaged looks or sounds wrong for a moment, and then it goes on.
+
+### What makes it fast
+
+These are the things that mattered. A 1080p picture took 24.7 ms in Parallels, and now takes 10.7. The slowest one went from 33 ms to 23. Films
+with 30 pictures a second leave 33 ms for each, and those with 60 leave 17.
+
+- **16 pixels at a time.** Moving blocks, mixing them and smoothing edges use the processor's vector instructions, which every 64-bit ARM has.
+  First our compiler had to learn to keep vectors in registers.
+- **No guessing.** Most of a film is one long row of yes-or-no answers, and nobody can predict them, the processor neither. It lost more time on
+  wrong guesses than on the work. So `learned` works out both answers and picks one, without a branch.
+- **Ready answers.** What to do after each yes or no comes from one table, rather than from several steps.
+
+`trace movie holiday.mp4` shows where the time goes now. It's spread over about 20 functions, none above 10%. The next big step would be to
+share a picture's work between cores.
 
 ### In the browser
 
@@ -93,9 +108,10 @@ processor idle. Now none do.
 ## How it was checked
 
 The pictures have to match FFmpeg's exactly, pixel by pixel. They did for 20 films with different features, 1,280 pictures in all. Sound matches as
-well as rounding allows. 900 films that were damaged on purpose didn't crash it.
+well as rounding allows. 900 films that were damaged on purpose didn't crash it, and 180 more with the faster decoder. Ironworks' own compiler
+and the one on the Mac make different code from it, so 64 films, 40 of them damaged, were decoded with both, on 1, 4 and 8 cores. Every pixel was the same.
 
-In Parallels with 8 cores, about 1 in 80 pictures of a 1080p film with 30 a second was left out, and 1 in 50 with 60 a second. With only one core
+These counts are from before the decoder got faster. In Parallels with 8 cores, about 1 in 80 pictures of a 1080p film with 30 a second was left out, and 1 in 50 with 60 a second. With only one core
 it was 1 in 6, and more than a third. Smaller films don't need more than one core.
 
 The browser was tried in Parallels with 720p on 1 core, 1080p on 4, and 1080p with 60 pictures a second on 8. It left none out. The controls, pages that

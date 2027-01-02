@@ -28,27 +28,28 @@ fn start_chances(mut chances: Vec<u8>, set: u64, quality: i64) {
 }
 
 /// A yes or no that's learned: 1 or 0.
+///
+/// There's no telling which it will be, so a branch here would be guessed wrong a lot. This works out both, and picks.
 @inline
 @overflow(wrap)
 fn learned(mut c: SliceReader, mut chances: [u8], i: u64) -> u64 {
-    if c.spare < 8 { c.value = c.value << 32 | c.bits.take(32); c.spare += 32 }
-    let chance = chances[i].to_u64()
-    let small = SMALLER_RANGES[chance >> 1 << 2 | c.range >> 6 & 3].to_u64()
-    c.range -= small
-    let limit = c.range << c.spare
-    if c.value < limit {
-        if chance < 124 { chances[i] = (chance + 2).to_u8() }
-        if c.range < 256 { c.range = c.range << 1; c.spare -= 1 }
-        return chance & 1
-    }
-    c.value -= limit
-    let shift = std.u64.leading_zeros(small) - 55
-    c.range = small << shift
-    c.spare -= shift
-    let usual = chance & 1
-    let next = NEXT_IF_RARE[chance >> 1].to_u64() << 1
-    chances[i] = (if chance < 2 { next | 1 - usual } else { next | usual }).to_u8()
-    1 - usual
+    let value = c.value
+    let spare = c.spare
+    if spare < 8 { value = value << 32 | c.bits.take(32); spare += 32 }
+    let chance = chances[i].to_u64() & 127
+    let range = c.range
+    let small = LEARNING[chance << 2 | range >> 6 & 3].to_u64()
+    let big = range - small
+    let limit = big << spare
+    let rare: u64 = if value >= limit { 1 } else { 0 }
+    let all = 0 - rare
+    let next = big ^ ((big ^ small) & all)
+    let shift = std.u64.leading_zeros(next) - 55
+    c.value = value - (limit & all)
+    c.range = next << shift
+    c.spare = spare - shift
+    chances[i] = LEARNING[512 + (chance | rare << 7)]
+    chance & 1 ^ rare
 }
 
 /// A yes or no that's as likely as not.

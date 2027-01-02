@@ -3,9 +3,18 @@ namespace programs
 
 const WORK_LINE: u64 = 32
 
-@inline
+/// What's halfway between `c` and `d`, times 32.
+@inline(always)
 @overflow(wrap)
-fn six(a: i32, b: i32, c: i32, d: i32, e: i32, f: i32) -> i32 { a - 5 * b + 20 * c + 20 * d - 5 * e + f }
+fn six(a: simd<i16, 8>, b: simd<i16, 8>, c: simd<i16, 8>, d: simd<i16, 8>, e: simd<i16, 8>, f: simd<i16, 8>) -> simd<i16, 8> {
+    (a + f) + (((c + d) << std.simd.i16x8.splat(2)) - (b + e)) * std.simd.i16x8.splat(5)
+}
+
+@inline(always)
+@overflow(wrap)
+fn six_across(a: simd<i16, 8>, b: simd<i16, 8>) -> simd<i16, 8> {
+    keep_pixel((six(a, from_place(a, b, 2), from_place(a, b, 4), from_place(a, b, 6), from_place(a, b, 8), from_place(a, b, 10)) + std.simd.i16x8.splat(16)) >> std.simd.i16x8.splat(5))
+}
 
 /// Copies a part of a picture with what's around it. Past the edges it repeats the last pixel.
 @overflow(wrap)
@@ -24,96 +33,103 @@ fn copy_with_edges(from: [u8], line: u64, width: u64, height: u64, x: i64, y: i6
 @overflow(wrap)
 fn half_across(from: [u8], at: u64, line: u64, w: u64, h: u64, mut to: [u8], to_at: u64, to_line: u64) {
     for y in 0..h {
-        let f = from[at + y * line - 2..at + y * line + w + 3]
-        for x in 0..w {
-            let v = six(f[x].to_i32(), f[x + 1].to_i32(), f[x + 2].to_i32(), f[x + 3].to_i32(), f[x + 4].to_i32(), f[x + 5].to_i32())
-            to[to_at + y * to_line + x] = to_pixel((v + 16) >> 5)
-        }
+        let v = pixels_at(from, at + y * line - 2)
+        let first = six_across(first_half(v), last_half(v))
+        if w < 16 { store_up_to_8(mut to, to_at + y * to_line, eight_pixels(first), w); continue }
+        let more = first_half(pixels_at(from, at + y * line + 14))
+        std.simd.u8x16.store_slice(join_halves(first, six_across(last_half(v), more)), mut to, to_at + y * to_line)
     }
 }
 
 /// Halfway between pixels above and below.
 @overflow(wrap)
 fn half_down(from: [u8], at: u64, line: u64, w: u64, h: u64, mut to: [u8], to_at: u64, to_line: u64) {
-    for y in 0..h {
-        let p = at + y * line - 2 * line
-        for x in 0..w {
-            let v = six(from[p + x].to_i32(), from[p + line + x].to_i32(), from[p + 2 * line + x].to_i32(), from[p + 3 * line + x].to_i32(), from[p + 4 * line + x].to_i32(), from[p + 5 * line + x].to_i32())
-            to[to_at + y * to_line + x] = to_pixel((v + 16) >> 5)
-        }
-    }
-}
-
-/// Halfway both ways.
-@overflow(wrap)
-fn half_both(from: [u8], at: u64, line: u64, w: u64, h: u64, mut to: [u8], to_at: u64, to_line: u64, mut wide: [i32]) {
-    for y in 0..h + 5 {
-        let f = from[at + y * line - 2 * line - 2..at + y * line - 2 * line + w + 3]
-        for x in 0..w {
-            wide[y * 16 + x] = six(f[x].to_i32(), f[x + 1].to_i32(), f[x + 2].to_i32(), f[x + 3].to_i32(), f[x + 4].to_i32(), f[x + 5].to_i32())
-        }
-    }
-    for y in 0..h {
-        for x in 0..w {
-            let p = y * 16 + x
-            let v = six(wide[p], wide[p + 16], wide[p + 32], wide[p + 48], wide[p + 64], wide[p + 80])
-            to[to_at + y * to_line + x] = to_pixel((v + 512) >> 10)
-        }
-    }
-}
-
-@overflow(wrap)
-fn mix_in(mut to: [u8], to_at: u64, to_line: u64, from: [u8], at: u64, line: u64, w: u64, h: u64) {
-    if w > 7 {
-        // Eight at a time: a + b + 1 is twice what both have, plus what one has.
+    for x in 0..(w + 7) / 8 {
+        let p = at + x * 8 - 2 * line
+        let a = first_half(pixels_at(from, p))
+        let b = first_half(pixels_at(from, p + line))
+        let c = first_half(pixels_at(from, p + 2 * line))
+        let d = first_half(pixels_at(from, p + 3 * line))
+        let e = first_half(pixels_at(from, p + 4 * line))
         for y in 0..h {
-            for k in 0..w >> 3 {
-                let p = to_at + y * to_line + k * 8
-                let a = std.bytes.load_u64_le(to, p)
-                let b = std.bytes.load_u64_le(from, at + y * line + k * 8)
-                std.bytes.store_u64_le_slice(mut to, p, (a | b) - ((a ^ b) >> 1 & 0x7f7f7f7f7f7f7f7f))
-            }
+            let f = first_half(pixels_at(from, p + (y + 5) * line))
+            let v = keep_pixel((six(a, b, c, d, e, f) + std.simd.i16x8.splat(16)) >> std.simd.i16x8.splat(5))
+            store_up_to_8(mut to, to_at + y * to_line + x * 8, eight_pixels(v), if w > 8 { 8 } else { w })
+            a = b; b = c; c = d; d = e; e = f
+        }
+    }
+}
+
+/// Halfway both ways: first down, for 13 columns, and then across.
+@overflow(wrap)
+fn half_both(from: [u8], at: u64, line: u64, w: u64, h: u64, mut to: [u8], to_at: u64, to_line: u64) {
+    for x in 0..(w + 7) / 8 {
+        let p = at + x * 8 - 2 * line - 2
+        let r0 = pixels_at(from, p)
+        let r1 = pixels_at(from, p + line)
+        let r2 = pixels_at(from, p + 2 * line)
+        let r3 = pixels_at(from, p + 3 * line)
+        let r4 = pixels_at(from, p + 4 * line)
+        for y in 0..h {
+            let r5 = pixels_at(from, p + (y + 5) * line)
+            let l = six(first_half(r0), first_half(r1), first_half(r2), first_half(r3), first_half(r4), first_half(r5))
+            let m = six(last_half(r0), last_half(r1), last_half(r2), last_half(r3), last_half(r4), last_half(r5))
+            // The same as in `six`, but times 20 wouldn't fit in 16 bits. So it's divided by 4 twice on the way.
+            let a = l + from_place(l, m, 10)
+            let b = from_place(l, m, 2) + from_place(l, m, 8)
+            let c = from_place(l, m, 4) + from_place(l, m, 6)
+            let two = std.simd.i16x8.splat(2)
+            let v = (((a - b) >> two) - b + c >> two) + c
+            store_up_to_8(mut to, to_at + y * to_line + x * 8, eight_pixels(keep_pixel((v + std.simd.i16x8.splat(32)) >> std.simd.i16x8.splat(6))), if w > 8 { 8 } else { w })
+            r0 = r1; r1 = r2; r2 = r3; r3 = r4; r4 = r5
+        }
+    }
+}
+
+fn mix_in(mut to: [u8], to_at: u64, to_line: u64, from: [u8], at: u64, line: u64, w: u64, h: u64) {
+    if w == 16 {
+        for y in 0..h {
+            let p = to_at + y * to_line
+            std.simd.u8x16.store_slice(mix_pixels(pixels_at(to, p), pixels_at(from, at + y * line)), mut to, p)
         }
         return
     }
     for y in 0..h {
-        for x in 0..w {
-            let p = to_at + y * to_line + x
-            to[p] = ((to[p].to_u32() + from[at + y * line + x].to_u32() + 1) >> 1).to_u8()
-        }
+        let p = to_at + y * to_line
+        store_up_to_8(mut to, p, first_eight(mix_pixels(pixels_at(to, p), pixels_at(from, at + y * line))), w)
     }
 }
 
 fn copy_block(mut to: [u8], to_at: u64, to_line: u64, from: [u8], at: u64, line: u64, w: u64, h: u64) {
-    if w > 7 { for y in 0..h { for k in 0..w >> 3 { std.bytes.store_u64_le_slice(mut to, to_at + y * to_line + k * 8, std.bytes.load_u64_le(from, at + y * line + k * 8)) } }; return }
-    for y in 0..h { for x in 0..w { to[to_at + y * to_line + x] = from[at + y * line + x] } }
+    if w == 16 { for y in 0..h { std.simd.u8x16.store_slice(pixels_at(from, at + y * line), mut to, to_at + y * to_line) }; return }
+    for y in 0..h { store_up_to_8(mut to, to_at + y * to_line, std.bytes.load_u64_le(from, at + y * line), w) }
 }
 
 /// Memory for the steps in between.
-struct MoveWork { edges: Vec<u8>, half: Vec<u8>, wide: Vec<i32>, second: Vec<u8>, second_blue: Vec<u8>, second_red: Vec<u8> }
+struct MoveWork { edges: Vec<u8>, half: Vec<u8>, turned: Vec<u8>, second: Vec<u8>, second_blue: Vec<u8>, second_red: Vec<u8> }
 
 fn new_move_work() -> MoveWork {
     MoveWork {
-        edges: Vec.filled(WORK_LINE * 24, 0), half: Vec.filled(WORK_LINE * 16, 0), wide: Vec.filled(16 * 24, 0),
+        edges: Vec.filled(WORK_LINE * 24, 0), half: Vec.filled(WORK_LINE * 16, 0), turned: Vec.filled(128, 0),
         second: Vec.filled(WORK_LINE * 16, 0), second_blue: Vec.filled(WORK_LINE * 8, 0), second_red: Vec.filled(WORK_LINE * 8, 0),
     }
 }
 
 /// A block of brightness from another picture. `x` and `y` are in quarters of a pixel.
-fn move_bright(from: [u8], line: u64, height: u64, x: i64, y: i64, w: u64, h: u64, mut to: [u8], to_at: u64, to_line: u64, mut edges: [u8], mut half: [u8], mut wide: [i32]) {
+fn move_bright(from: [u8], line: u64, height: u64, x: i64, y: i64, w: u64, h: u64, mut to: [u8], to_at: u64, to_line: u64, mut edges: [u8], mut half: [u8]) {
     let px = x >> 2
     let py = y >> 2
     let fx = (x & 3).to_u64()
     let fy = (y & 3).to_u64()
     if px < 2 || py < 2 || px + w.to_i64() + 3 > line.to_i64() || py + h.to_i64() + 3 > height.to_i64() {
         copy_with_edges(from, line, line, height, px - 2, py - 2, w + 5, h + 5, mut edges)
-        move_bright_inside(edges, 2 * WORK_LINE + 2, WORK_LINE, fx, fy, w, h, mut to, to_at, to_line, mut half, mut wide)
+        move_bright_inside(edges, 2 * WORK_LINE + 2, WORK_LINE, fx, fy, w, h, mut to, to_at, to_line, mut half)
     } else {
-        move_bright_inside(from, py.to_u64() * line + px.to_u64(), line, fx, fy, w, h, mut to, to_at, to_line, mut half, mut wide)
+        move_bright_inside(from, py.to_u64() * line + px.to_u64(), line, fx, fy, w, h, mut to, to_at, to_line, mut half)
     }
 }
 
-fn move_bright_inside(from: [u8], at: u64, line: u64, fx: u64, fy: u64, w: u64, h: u64, mut to: [u8], to_at: u64, to_line: u64, mut half: [u8], mut wide: [i32]) {
+fn move_bright_inside(from: [u8], at: u64, line: u64, fx: u64, fy: u64, w: u64, h: u64, mut to: [u8], to_at: u64, to_line: u64, mut half: [u8]) {
     if fx == 0 && fy == 0 { copy_block(mut to, to_at, to_line, from, at, line, w, h); return }
     if fy == 0 {
         half_across(from, at, line, w, h, mut to, to_at, to_line)
@@ -122,7 +138,7 @@ fn move_bright_inside(from: [u8], at: u64, line: u64, fx: u64, fy: u64, w: u64, 
         half_down(from, at, line, w, h, mut to, to_at, to_line)
         if fy != 2 { mix_in(mut to, to_at, to_line, from, at + fy / 2 * line, line, w, h) }
     } else if fx == 2 || fy == 2 {
-        half_both(from, at, line, w, h, mut to, to_at, to_line, mut wide)
+        half_both(from, at, line, w, h, mut to, to_at, to_line)
         if fx == 2 && fy == 2 { return }
         if fx == 2 { half_across(from, at + fy / 2 * line, line, w, h, mut half, 0, WORK_LINE) }
         else { half_down(from, at + fx / 2, line, w, h, mut half, 0, WORK_LINE) }
@@ -152,17 +168,21 @@ fn move_colour(from: [u8], line: u64, height: u64, x: i64, y: i64, w: u64, h: u6
 @overflow(wrap)
 fn move_colour_inside(from: [u8], at: u64, line: u64, fx: u32, fy: u32, w: u64, h: u64, mut to: [u8], to_at: u64, to_line: u64) {
     if fx == 0 && fy == 0 { copy_block(mut to, to_at, to_line, from, at, line, w, h); return }
-    let a = (8 - fx) * (8 - fy)
-    let b = fx * (8 - fy)
-    let c = (8 - fx) * fy
-    let d = fx * fy
+    let a = std.simd.i16x8.splat(((8 - fx) * (8 - fy)).to_i16())
+    let b = std.simd.i16x8.splat((fx * (8 - fy)).to_i16())
+    let c = std.simd.i16x8.splat(((8 - fx) * fy).to_i16())
+    let d = std.simd.i16x8.splat((fx * fy).to_i16())
+    let row = pixels_at(from, at)
+    let above = first_half(row)
+    let above_next = first_half(std.simd.u8x16.alignr(row, row, 1))
     for y in 0..h {
-        let p = at + y * line
-        let f = from[p..p + w + 1]
-        let g = from[p + line..p + line + w + 1]
-        for x in 0..w {
-            to[to_at + y * to_line + x] = ((a * f[x].to_u32() + b * f[x + 1].to_u32() + c * g[x].to_u32() + d * g[x + 1].to_u32() + 32) >> 6).to_u8()
-        }
+        row = pixels_at(from, at + (y + 1) * line)
+        let below = first_half(row)
+        let below_next = first_half(std.simd.u8x16.alignr(row, row, 1))
+        let v = (a * above + b * above_next + c * below + d * below_next + std.simd.i16x8.splat(32)) >> std.simd.i16x8.splat(6)
+        store_up_to_8(mut to, to_at + y * to_line, eight_pixels(v), w)
+        above = below
+        above_next = below_next
     }
 }
 

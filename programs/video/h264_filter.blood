@@ -110,7 +110,7 @@ fn filter_block(mut d: PictureDecoder, down: bool, outer: bool, alpha_shift: i64
         let qb = d.qualities[there].to_i64()
         if !d.is_8x8[b] || edge & 1 == 0 {
             let limits = edge_limits((qa + qb + 1) >> 1, alpha_shift, beta_shift)
-            if limits.0 > 0 { filter_bright(mut d.now.bright, if down { at + edge * 4 } else { at + edge * 4 * line }, line, down, s, limits) }
+            if limits.0 > 0 { filter_bright(mut d.now.bright, if down { at + edge * 4 } else { at + edge * 4 * line }, line, down, s, limits, mut d.work.turned) }
         }
         if edge & 1 == 0 {
             let shifts: [i64; 2] = [d.facts.colour_shift.0, d.facts.colour_shift.1]
@@ -119,7 +119,7 @@ fn filter_block(mut d: PictureDecoder, down: bool, outer: bool, alpha_shift: i64
                 let limits = edge_limits(q.to_i64(), alpha_shift, beta_shift)
                 if limits.0 == 0 { continue }
                 let p = if down { colour_at + edge * 2 } else { colour_at + edge * 2 * (line / 2) }
-                if colour == 0 { filter_colour(mut d.now.blue, p, line / 2, down, s, limits) } else { filter_colour(mut d.now.red, p, line / 2, down, s, limits) }
+                if colour == 0 { filter_colour(mut d.now.blue, p, line / 2, down, s, limits, mut d.work.turned) } else { filter_colour(mut d.now.red, p, line / 2, down, s, limits, mut d.work.turned) }
             }
         }
     }
@@ -155,77 +155,181 @@ fn edge_limits(quality: i64, alpha_shift: i64, beta_shift: i64) -> (i32, i32, u6
     (FILTER_ALPHA[a.to_u64()].to_i32(), FILTER_BETA[b.to_u64()].to_i32(), a.to_u64())
 }
 
-@inline
-fn difference(a: i32, b: i32) -> i32 { if a > b { a - b } else { b - a } }
-@inline
-fn within(v: i32, limit: i32) -> i32 { if v < 0 - limit { 0 - limit } else if v > limit { limit } else { v } }
+/// Smooths 16 pixels on each side of an edge. An edge that goes down is turned first, so that what belongs together is in one vector.
+fn filter_bright(mut pixels: [u8], at: u64, line: u64, down: bool, strengths: [u8; 4], limits: (i32, i32, u64), mut turned: [u8]) {
+    if !down { filter_rows(mut pixels, at, line, strengths, limits); return }
+    turn_columns(pixels, at - 4, line, mut turned)
+    if filter_rows(mut turned, 64, 16, strengths, limits) { turn_back(turned, mut pixels, at - 4, line) }
+}
 
+/// The same byte for each of the four parts of an edge.
+@inline(always)
 @overflow(wrap)
-fn filter_bright(mut pixels: [u8], at: u64, line: u64, down: bool, strengths: [u8; 4], limits: (i32, i32, u64)) {
-    let across: u64 = if down { 1 } else { line }
-    let along: u64 = if down { line } else { 1 }
-    let alpha = limits.0
-    let beta = limits.1
-    for i in 0..16 {
-        let strength = strengths[i / 4].to_u64()
-        if strength == 0 { continue }
-        let at_q = at + i * along
-        let p0 = pixels[at_q - across].to_i32()
-        let q0 = pixels[at_q].to_i32()
-        if difference(p0, q0) >= alpha { continue }
-        let p1 = pixels[at_q - 2 * across].to_i32()
-        let q1 = pixels[at_q + across].to_i32()
-        if difference(p1, p0) >= beta || difference(q1, q0) >= beta { continue }
-        let p2 = pixels[at_q - 3 * across].to_i32()
-        let q2 = pixels[at_q + 2 * across].to_i32()
-        let flat_p = difference(p2, p0) < beta
-        let flat_q = difference(q2, q0) < beta
-        if strength < 4 {
-            let limit = FILTER_LIMITS[(strength - 1) * 52 + limits.2].to_i32()
-            let most = limit + (if flat_p { 1i32 } else { 0 }) + if flat_q { 1i32 } else { 0 }
-            let change = within((((q0 - p0) << 2) + p1 - q1 + 4) >> 3, most)
-            if flat_p { pixels[at_q - 2 * across] = (p1 + within((p2 + ((p0 + q0 + 1) >> 1) - 2 * p1) >> 1, limit)).to_u8() }
-            if flat_q { pixels[at_q + across] = (q1 + within((q2 + ((p0 + q0 + 1) >> 1) - 2 * q1) >> 1, limit)).to_u8() }
-            pixels[at_q - across] = to_pixel(p0 + change)
-            pixels[at_q] = to_pixel(q0 - change)
-        } else {
-            let close = difference(p0, q0) < (alpha >> 2) + 2
-            if flat_p && close {
-                let p3 = pixels[at_q - 4 * across].to_i32()
-                pixels[at_q - across] = ((p2 + 2 * p1 + 2 * p0 + 2 * q0 + q1 + 4) >> 3).to_u8()
-                pixels[at_q - 2 * across] = ((p2 + p1 + p0 + q0 + 2) >> 2).to_u8()
-                pixels[at_q - 3 * across] = ((2 * p3 + 3 * p2 + p1 + p0 + q0 + 4) >> 3).to_u8()
-            } else { pixels[at_q - across] = ((2 * p1 + p0 + q1 + 2) >> 2).to_u8() }
-            if flat_q && close {
-                let q3 = pixels[at_q + 3 * across].to_i32()
-                pixels[at_q] = ((p1 + 2 * p0 + 2 * q0 + 2 * q1 + q2 + 4) >> 3).to_u8()
-                pixels[at_q + across] = ((p0 + q0 + q1 + q2 + 2) >> 2).to_u8()
-                pixels[at_q + 2 * across] = ((2 * q3 + 3 * q2 + q1 + q0 + p0 + 4) >> 3).to_u8()
-            } else { pixels[at_q] = ((2 * q1 + q0 + p1 + 2) >> 2).to_u8() }
-        }
+fn for_parts(a: u8, b: u8, c: u8, d: u8) -> simd<u8, 16> {
+    std.simd.u8x16.swizzle(two_eights(a.to_u64() | b.to_u64() << 8 | c.to_u64() << 16 | d.to_u64() << 24), std.simd.u8x16.from_array([0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3]))
+}
+
+/// Whether anything changed. `p0` and `q0` touch the edge, and the others are further away.
+@overflow(wrap)
+fn filter_rows(mut pixels: [u8], at: u64, line: u64, strengths: [u8; 4], limits: (i32, i32, u64)) -> bool {
+    let p1 = pixels_at(pixels, at - 2 * line)
+    let p0 = pixels_at(pixels, at - line)
+    let q0 = pixels_at(pixels, at)
+    let q1 = pixels_at(pixels, at + line)
+    let none = std.simd.u8x16.splat(0)
+    let all = std.simd.u8x16.splat(255)
+    let alpha = std.simd.u8x16.splat(limits.0.to_u8())
+    let beta = std.simd.u8x16.splat(limits.1.to_u8())
+    let between = apart(p0, q0)
+    let wanted = where_below(between, alpha) & where_below(apart(p1, p0), beta) & where_below(apart(q1, q0), beta)
+    let strong = strengths[0] == 4
+    let limit = none
+    if !strong {
+        let of: [u8; 4] = [0, 0, 0, 0]
+        let on: [u8; 4] = [0, 0, 0, 0]
+        for i in 0..4 { if strengths[i] > 0 { on[i] = 255; of[i] = FILTER_LIMITS[(strengths[i].to_u64() - 1) * 52 + limits.2] } }
+        wanted = wanted & for_parts(on[0], on[1], on[2], on[3])
+        limit = for_parts(of[0], of[1], of[2], of[3]) & wanted
     }
+    let words = std.simd.u8x16.to_array(wanted)
+    if std.bytes.load_u64_le(words, 0) | std.bytes.load_u64_le(words, 8) == 0 { return false }
+    let p2 = pixels_at(pixels, at - 3 * line)
+    let q2 = pixels_at(pixels, at + 2 * line)
+    let flat_p = where_below(apart(p2, p0), beta) & wanted
+    let flat_q = where_below(apart(q2, q0), beta) & wanted
+    let p0a = first_half(p0); let p0b = last_half(p0)
+    let p1a = first_half(p1); let p1b = last_half(p1)
+    let p2a = first_half(p2); let p2b = last_half(p2)
+    let q0a = first_half(q0); let q0b = last_half(q0)
+    let q1a = first_half(q1); let q1b = last_half(q1)
+    let q2a = first_half(q2); let q2b = last_half(q2)
+    if !strong {
+        // One more where it's flat, as 255 is one less than nothing.
+        let most = limit - flat_p - flat_q
+        let a = within_both(edge_change(p1a, p0a, q0a, q1a), first_half(most))
+        let b = within_both(edge_change(p1b, p0b, q0b, q1b), last_half(most))
+        std.simd.u8x16.store_slice(join_halves(keep_pixel(p0a + a), keep_pixel(p0b + b)), mut pixels, at - line)
+        std.simd.u8x16.store_slice(join_halves(keep_pixel(q0a - a), keep_pixel(q0b - b)), mut pixels, at)
+        let middle = mix_pixels(p0, q0)
+        let ma = first_half(middle)
+        let mb = last_half(middle)
+        let near_p = limit & flat_p
+        let near_q = limit & flat_q
+        std.simd.u8x16.store_slice(join_halves(p1a + within_both(next_change(p1a, p2a, ma), first_half(near_p)), p1b + within_both(next_change(p1b, p2b, mb), last_half(near_p))), mut pixels, at - 2 * line)
+        std.simd.u8x16.store_slice(join_halves(q1a + within_both(next_change(q1a, q2a, ma), first_half(near_q)), q1b + within_both(next_change(q1b, q2b, mb), last_half(near_q))), mut pixels, at + line)
+        return true
+    }
+    let p3 = pixels_at(pixels, at - 4 * line)
+    let q3 = pixels_at(pixels, at + 3 * line)
+    let close = where_below(between, std.simd.u8x16.splat(((limits.0 >> 2) + 2).to_u8()))
+    let deep_p = flat_p & close
+    let deep_q = flat_q & close
+    let sa = p0a + q0a
+    let sb = p0b + q0b
+    std.simd.u8x16.store_slice(choose_pixels(wanted, choose_pixels(deep_p, join_halves(deep_0(p2a, p1a, sa, q1a), deep_0(p2b, p1b, sb, q1b)), join_halves(plain_0(p1a, p0a, q1a), plain_0(p1b, p0b, q1b))), p0), mut pixels, at - line)
+    std.simd.u8x16.store_slice(choose_pixels(wanted, choose_pixels(deep_q, join_halves(deep_0(q2a, q1a, sa, p1a), deep_0(q2b, q1b, sb, p1b)), join_halves(plain_0(q1a, q0a, p1a), plain_0(q1b, q0b, p1b))), q0), mut pixels, at)
+    std.simd.u8x16.store_slice(choose_pixels(deep_p, join_halves(deep_1(p2a, p1a, sa), deep_1(p2b, p1b, sb)), p1), mut pixels, at - 2 * line)
+    std.simd.u8x16.store_slice(choose_pixels(deep_q, join_halves(deep_1(q2a, q1a, sa), deep_1(q2b, q1b, sb)), q1), mut pixels, at + line)
+    std.simd.u8x16.store_slice(choose_pixels(deep_p, join_halves(deep_2(first_half(p3), p2a, p1a, sa), deep_2(last_half(p3), p2b, p1b, sb)), p2), mut pixels, at - 3 * line)
+    std.simd.u8x16.store_slice(choose_pixels(deep_q, join_halves(deep_2(first_half(q3), q2a, q1a, sa), deep_2(last_half(q3), q2b, q1b, sb)), q2), mut pixels, at + 2 * line)
+    true
+}
+
+/// How much the two pixels at the edge move towards each other.
+@inline(always)
+@overflow(wrap)
+fn edge_change(p1: simd<i16, 8>, p0: simd<i16, 8>, q0: simd<i16, 8>, q1: simd<i16, 8>) -> simd<i16, 8> {
+    (((q0 - p0) << std.simd.i16x8.splat(2)) + p1 - q1 + std.simd.i16x8.splat(4)) >> std.simd.i16x8.splat(3)
+}
+/// And the ones next to them.
+@inline(always)
+@overflow(wrap)
+fn next_change(one: simd<i16, 8>, two: simd<i16, 8>, middle: simd<i16, 8>) -> simd<i16, 8> { (two + middle - one - one) >> std.simd.i16x8.splat(1) }
+
+/// The strongest smoothing, for the first, second and third pixel from the edge. `both` is the two at the edge together.
+@inline(always)
+@overflow(wrap)
+fn deep_0(two: simd<i16, 8>, one: simd<i16, 8>, both: simd<i16, 8>, other: simd<i16, 8>) -> simd<i16, 8> {
+    (two + ((one + both) << std.simd.i16x8.splat(1)) + other + std.simd.i16x8.splat(4)) >> std.simd.i16x8.splat(3)
+}
+@inline(always)
+@overflow(wrap)
+fn deep_1(two: simd<i16, 8>, one: simd<i16, 8>, both: simd<i16, 8>) -> simd<i16, 8> { (two + one + both + std.simd.i16x8.splat(2)) >> std.simd.i16x8.splat(2) }
+@inline(always)
+@overflow(wrap)
+fn deep_2(three: simd<i16, 8>, two: simd<i16, 8>, one: simd<i16, 8>, both: simd<i16, 8>) -> simd<i16, 8> {
+    (((three + two) << std.simd.i16x8.splat(1)) + two + one + both + std.simd.i16x8.splat(4)) >> std.simd.i16x8.splat(3)
+}
+@inline(always)
+@overflow(wrap)
+fn plain_0(one: simd<i16, 8>, zero: simd<i16, 8>, other: simd<i16, 8>) -> simd<i16, 8> { (one + one + zero + other + std.simd.i16x8.splat(2)) >> std.simd.i16x8.splat(2) }
+
+/// Smooths 8 pixels of a colour, and only the two at the edge.
+@overflow(wrap)
+fn filter_colour(mut pixels: [u8], at: u64, line: u64, down: bool, strengths: [u8; 4], limits: (i32, i32, u64), mut turned: [u8]) {
+    if !down { let _ = filter_colour_rows(mut pixels, at, line, strengths, limits); return }
+    let rows = turn_eight([std.bytes.load_u64_le(pixels, at - 4), std.bytes.load_u64_le(pixels, at + line - 4), std.bytes.load_u64_le(pixels, at + 2 * line - 4), std.bytes.load_u64_le(pixels, at + 3 * line - 4),
+        std.bytes.load_u64_le(pixels, at + 4 * line - 4), std.bytes.load_u64_le(pixels, at + 5 * line - 4), std.bytes.load_u64_le(pixels, at + 6 * line - 4), std.bytes.load_u64_le(pixels, at + 7 * line - 4)])
+    for i in 2..6 { std.bytes.store_u64_le_slice(mut turned, i * 16, rows[i]) }
+    if !filter_colour_rows(mut turned, 64, 16, strengths, limits) { return }
+    rows[3] = std.bytes.load_u64_le(turned, 48)
+    rows[4] = std.bytes.load_u64_le(turned, 64)
+    rows = turn_eight(rows)
+    for i in 0..8 { std.bytes.store_u64_le_slice(mut pixels, at + i * line - 4, rows[i]) }
 }
 
 @overflow(wrap)
-fn filter_colour(mut pixels: [u8], at: u64, line: u64, down: bool, strengths: [u8; 4], limits: (i32, i32, u64)) {
-    let across: u64 = if down { 1 } else { line }
-    let along: u64 = if down { line } else { 1 }
-    for i in 0..8 {
-        let strength = strengths[i / 2].to_u64()
-        if strength == 0 { continue }
-        let at_q = at + i * along
-        let p0 = pixels[at_q - across].to_i32()
-        let q0 = pixels[at_q].to_i32()
-        let p1 = pixels[at_q - 2 * across].to_i32()
-        let q1 = pixels[at_q + across].to_i32()
-        if difference(p0, q0) >= limits.0 || difference(p1, p0) >= limits.1 || difference(q1, q0) >= limits.1 { continue }
-        if strength < 4 {
-            let change = within((((q0 - p0) << 2) + p1 - q1 + 4) >> 3, FILTER_LIMITS[(strength - 1) * 52 + limits.2].to_i32() + 1)
-            pixels[at_q - across] = to_pixel(p0 + change)
-            pixels[at_q] = to_pixel(q0 - change)
-        } else {
-            pixels[at_q - across] = ((2 * p1 + p0 + q1 + 2) >> 2).to_u8()
-            pixels[at_q] = ((2 * q1 + q0 + p1 + 2) >> 2).to_u8()
-        }
+fn filter_colour_rows(mut pixels: [u8], at: u64, line: u64, strengths: [u8; 4], limits: (i32, i32, u64)) -> bool {
+    let p1 = pixels_at(pixels, at - 2 * line)
+    let p0 = pixels_at(pixels, at - line)
+    let q0 = pixels_at(pixels, at)
+    let q1 = pixels_at(pixels, at + line)
+    let beta = std.simd.u8x16.splat(limits.1.to_u8())
+    let wanted = where_below(apart(p0, q0), std.simd.u8x16.splat(limits.0.to_u8())) & where_below(apart(p1, p0), beta) & where_below(apart(q1, q0), beta)
+    let p0a = first_half(p0)
+    let p1a = first_half(p1)
+    let q0a = first_half(q0)
+    let q1a = first_half(q1)
+    if strengths[0] == 4 {
+        if first_eight(wanted) == 0 { return false }
+        std.bytes.store_u64_le_slice(mut pixels, at - line, first_eight(choose_pixels(wanted, join_halves(plain_0(p1a, p0a, q1a), p0a), p0)))
+        std.bytes.store_u64_le_slice(mut pixels, at, first_eight(choose_pixels(wanted, join_halves(plain_0(q1a, q0a, p1a), q0a), q0)))
+        return true
+    }
+    let of: u64 = 0
+    for i in 0..4 { if strengths[i] > 0 { of = of | (FILTER_LIMITS[(strengths[i].to_u64() - 1) * 52 + limits.2].to_u64() + 1) * 257 << i * 16 } }
+    let limit = two_eights(of) & wanted
+    if first_eight(limit) == 0 { return false }
+    let a = within_both(edge_change(p1a, p0a, q0a, q1a), first_half(limit))
+    std.bytes.store_u64_le_slice(mut pixels, at - line, eight_pixels(keep_pixel(p0a + a)))
+    std.bytes.store_u64_le_slice(mut pixels, at, eight_pixels(keep_pixel(q0a - a)))
+    true
+}
+
+/// Turns 8 by 8 pixels, so that columns are rows: first parts of 4 by 4 trade places, then of 2 by 2, and then single ones.
+@overflow(wrap)
+fn turn_eight(rows: [u64; 8]) -> [u64; 8] {
+    let r = rows
+    for i in 0..4 { let t = (r[i] >> 32 ^ r[i + 4]) & 0xffffffff; r[i + 4] = r[i + 4] ^ t; r[i] = r[i] ^ t << 32 }
+    for k in 0..4 { let i = k + (k & 2); let t = (r[i] >> 16 ^ r[i + 2]) & 0xffff0000ffff; r[i + 2] = r[i + 2] ^ t; r[i] = r[i] ^ t << 16 }
+    for k in 0..4 { let i = k * 2; let t = (r[i] >> 8 ^ r[i + 1]) & 0xff00ff00ff00ff; r[i + 1] = r[i + 1] ^ t; r[i] = r[i] ^ t << 8 }
+    r
+}
+
+/// Takes 16 rows of 8 pixels, and stores them as 8 rows of 16.
+fn turn_columns(from: [u8], at: u64, line: u64, mut to: [u8]) {
+    for half in 0..2 {
+        let p = at + half * 8 * line
+        let r = turn_eight([std.bytes.load_u64_le(from, p), std.bytes.load_u64_le(from, p + line), std.bytes.load_u64_le(from, p + 2 * line), std.bytes.load_u64_le(from, p + 3 * line),
+            std.bytes.load_u64_le(from, p + 4 * line), std.bytes.load_u64_le(from, p + 5 * line), std.bytes.load_u64_le(from, p + 6 * line), std.bytes.load_u64_le(from, p + 7 * line)])
+        for i in 0..8 { std.bytes.store_u64_le_slice(mut to, i * 16 + half * 8, r[i]) }
+    }
+}
+fn turn_back(from: [u8], mut to: [u8], at: u64, line: u64) {
+    for half in 0..2 {
+        let p = half * 8
+        let r = turn_eight([std.bytes.load_u64_le(from, p), std.bytes.load_u64_le(from, p + 16), std.bytes.load_u64_le(from, p + 32), std.bytes.load_u64_le(from, p + 48),
+            std.bytes.load_u64_le(from, p + 64), std.bytes.load_u64_le(from, p + 80), std.bytes.load_u64_le(from, p + 96), std.bytes.load_u64_le(from, p + 112)])
+        for i in 0..8 { std.bytes.store_u64_le_slice(mut to, at + (half * 8 + i) * line, r[i]) }
     }
 }

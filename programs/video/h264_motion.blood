@@ -368,11 +368,11 @@ fn fetch(mut d: PictureDecoder, x: u64, y: u64, w: u64, h: u64) {
         let sx = px.to_i64() * 4 + move_x(m)
         let sy = py.to_i64() * 4 + move_y(m)
         if is_second {
-            move_bright(d.kept[from].bright, line, height, sx, sy, w * 4, h * 4, mut d.work.second, 0, WORK_LINE, mut d.work.edges, mut d.work.half, mut d.work.wide)
+            move_bright(d.kept[from].bright, line, height, sx, sy, w * 4, h * 4, mut d.work.second, 0, WORK_LINE, mut d.work.edges, mut d.work.half)
             move_colour(d.kept[from].blue, line / 2, height / 2, sx, sy, w * 2, h * 2, mut d.work.second_blue, 0, WORK_LINE, mut d.work.edges)
             move_colour(d.kept[from].red, line / 2, height / 2, sx, sy, w * 2, h * 2, mut d.work.second_red, 0, WORK_LINE, mut d.work.edges)
         } else {
-            move_bright(d.kept[from].bright, line, height, sx, sy, w * 4, h * 4, mut d.now.bright, at, line, mut d.work.edges, mut d.work.half, mut d.work.wide)
+            move_bright(d.kept[from].bright, line, height, sx, sy, w * 4, h * 4, mut d.now.bright, at, line, mut d.work.edges, mut d.work.half)
             move_colour(d.kept[from].blue, line / 2, height / 2, sx, sy, w * 2, h * 2, mut d.now.blue, colour_at, line / 2, mut d.work.edges)
             move_colour(d.kept[from].red, line / 2, height / 2, sx, sy, w * 2, h * 2, mut d.now.red, colour_at, line / 2, mut d.work.edges)
         }

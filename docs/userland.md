@@ -325,8 +325,11 @@ What could still be gained:
 - The kernel file is 7.3 MB, against 6.3 MB with LLVM.
 - A clean build takes about 4 seconds, much like the official compiler.
 - About 50 functions aren't fully optimised. Nearly all of them only run when something has crashed.
-- Vectors: each step goes through memory, and shifts go one number at a time. Hashing suffered most, so for Ironworks the
-  library hashes big files with plain numbers instead. That went from 80 to 213 MB a second.
+- Vectors: they stay in registers now, and each step is one instruction. Before, every step went through memory, and the film decoder was
+  three times slower with vectors than without. Steps that the generator still does one number at a time are the less common ones, such as
+  shifting 4 or 8 numbers at once. Hashing with plain numbers, which the library does for Ironworks since then, hasn't been compared again.
+- A function that reads two constant tables may still copy them to the stack first, because the generator gives both the same place. Make
+  them one table if it matters.
 - For the network, see below. For the disks, and for anything else that's slow, there's `trace`: see `tracing.md`.
 
 `parallels.sh` builds again before it starts, so to run LLVM's version there, set `BLOOD` for it too.

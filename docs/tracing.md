@@ -59,7 +59,7 @@ Building the kernel on Ironworks took over 55 seconds, with one core busy most o
 - Each saved file made the disk confirm that it was safe several times, about 4,900 in all. Now `held_changes.blood` does many files at once,
   and it's under 200.
 - A thread that waited for another slept for 10 ms, even if the other was done sooner. Now it tries for a moment first.
-- One core calculated checksums while the others waited. The code for that used vectors, which our compiler is slow at. Plain numbers
+- One core calculated checksums while the others waited. The code for that used vectors, which our compiler was slow at then. Plain numbers
   are almost three times as fast.
 
 The same build now takes 22 seconds. Each fix showed what was slow next, so measure again after every one.
