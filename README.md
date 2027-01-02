@@ -38,7 +38,7 @@ the commands, `demo` for a tour, and `off` or Ctrl-C to quit. Backspace works, C
 | `terminal.blood` | Each terminal's text and keys, and which threads belong to it |
 | `history.blood` | What scrolled off the top of a terminal, and the mouse wheel |
 | `pictures.blood` | Windows that a program draws itself, and telling it about clicks and keys |
-| `settings.blood` | Remembers the mode and resolution you picked, and when the screen locks |
+| `settings.blood` | Remembers the mode, resolution and wallpaper you picked, and when the screen locks |
 | `lock.blood` | Locks the screen, and says when the screensaver starts |
 | `draw.blood` | What the desktop looks like: colours, shapes and the mouse pointer |
 | `form.blood` | The box where you log in or unlock the screen |
@@ -160,15 +160,19 @@ the menus of the window in front: a terminal, the browser or System Settings. `d
 | Close it | Click the first circle, or Ctrl-W |
 | Fill the screen, or go back | Click the second circle |
 | Switch windows | Click one, or Ctrl-Tab |
-| Switch to dark, or another mode | Click Light at the top right, and pick one. Night is all red, so your eyes stay used to the dark |
+| Switch to dark, or another mode | Click Light at the top right, and pick one. Night is all red, so your eyes stay used to the dark. Amber, Green, Cyan and Blue are one colour too |
 | Change the screen's resolution | Click Displays at the top right, and pick one |
+| Change the wallpaper | Right-click the desktop, beside the windows, and pick Display Properties |
 | See older text | Two fingers on a trackpad, or the mouse wheel. Each terminal keeps its last 1000 lines. Typing goes back to the end |
 | Make the text bigger or smaller | Ctrl-plus or Ctrl-minus. Ctrl-0 goes back to the usual size |
+
+Display Properties opens System Settings at its page Display, which has the modes and resolutions too. There are ten wallpapers, all about
+blood, and a plain one. They're faint, and take their colour from the mode. The menu of a right click also has New Terminal and Lock Screen.
 
 The screen can be from 1024 by 768 up to 3840 by 2160. Windows that no longer fit move back onto it.
 Without a virtio graphics card, Ironworks can't change the resolution.
 
-Ironworks keeps the mode and resolution you pick, and those two times, in `settings.txt`, in the main folder of the disk with your files. If you
+Ironworks keeps the mode, resolution and wallpaper you pick, and when the screen locks, in `settings.txt`, in the main folder of the disk with your files. If you
 ever pick a resolution that you can't use, type `rm /settings.txt` in the Mac terminal that you started Ironworks in, then
 restart it. If the serial port is off too, switch Ironworks off, run `./parallels.sh files` on the Mac, and delete it there.
 

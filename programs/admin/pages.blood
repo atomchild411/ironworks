@@ -57,6 +57,7 @@ fn is_in_list(list: Vec<str>, text: str) -> bool { for t in list { if t == text 
 
 fn tree_of(facts: RightsFacts, open: Vec<str>) -> Vec<Branch> {
     let all: Vec<Branch> = []
+    branch(mut all, open, 0, "display", "Display", "", false)
     branch(mut all, open, 0, "lock", "Lock Screen", "", false)
     branch(mut all, open, 0, "people", "People", "", true)
     if is_in_list(open, "people") { for s in facts.subjects { if s.kind == "person" { branch(mut all, open, 1, "person ${s.name}", if s.name.len() == 0 { "everyone" } else { s.name.clone() }, "", false) } } }
@@ -98,6 +99,7 @@ fn places_in(facts: RightsFacts) -> Vec<str> {
 // ---- The pages ----
 
 fn page_about(facts: RightsFacts, key: str) -> Vec<Row> {
+    if key == "display" { return display_page(facts) }
     if key == "lock" { return lock_page(facts) }
     if facts.problem.len() > 0 { return [row(ROW_TITLE, "The rights can't be read", "", ""), row(ROW_NOTE, facts.problem, "", "")] }
     for s in facts.subjects {
@@ -119,6 +121,27 @@ const SCREEN_TIMES: [u64; 6] = [1, 5, 10, 30, 60, 0] // minutes
 const SCREEN_TIME_NAMES: [str; 6] = ["1 minute", "5 minutes", "10 minutes", "30 minutes", "1 hour", "Never"]
 const SAVER_ROW: str = "s"
 const LOCK_ROW: str = "l"
+
+// The kinds of choices on the page Display, in the order of CALL_DISPLAY, and the letter that each one's rows start with.
+const DISPLAY_KINDS: [str; 3] = ["mode", "resolution", "wallpaper"]
+const DISPLAY_LETTERS: [str; 3] = ["m", "r", "w"]
+
+fn display_page(facts: RightsFacts) -> Vec<Row> {
+    let rows: Vec<Row> = [row(ROW_TITLE, "Display", "", "")]
+    add_choices(mut rows, facts, "Wallpaper", 2)
+    add_choices(mut rows, facts, "Colours", 0)
+    add_choices(mut rows, facts, "Resolution", 1)
+    rows
+}
+
+fn add_choices(mut rows: Vec<Row>, facts: RightsFacts, title: str, kind: u64) {
+    let has_title = false
+    for c in facts.display {
+        if c.what != DISPLAY_KINDS[kind] { continue }
+        if !has_title { rows.push(row(ROW_HEADING, title, "", "")); has_title = true }
+        rows.push(change_row(if c.in_use { ROW_YES } else { ROW_NO }, c.name, "", "", "${DISPLAY_LETTERS[kind]}${c.place}"))
+    }
+}
 
 fn lock_page(facts: RightsFacts) -> Vec<Row> {
     let rows: Vec<Row> = [row(ROW_TITLE, "Lock Screen", "", ""), row(ROW_NOTE, "This is about how long nobody touches the keyboard or the mouse.", "", "")]

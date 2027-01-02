@@ -152,7 +152,14 @@ fn look_after_window() needs { Cpu, Place, Command, DiskCommand, EditorThread, P
 /// If it couldn't show them, it has printed why. Then the window stays until you've read it.
 fn show_settings(t: u64) needs { Cpu, Place, ProgramThread } {
     if look_at_file(bytes_of(SETTINGS_PROGRAM)).problem.len() > 0 { print("The program for the settings, admin, isn't on the disk. At the kernel's prompt, install puts it back.\n") }
-    else { run_program_command(RUN_PROGRAM, line_of_text(SETTINGS_PROGRAM), 0) }
+    else {
+        let desktop = Place.screen().raw()
+        let saved = begin_print()
+        let wants_display = Cpu.load64(desktop + DISPLAY_PAGE_WANTED) == 1
+        Cpu.store64(desktop + DISPLAY_PAGE_WANTED, 0)
+        end_print(saved)
+        run_program_command(RUN_PROGRAM, line_of_text(if wants_display { "$SETTINGS_PROGRAM display" } else { SETTINGS_PROGRAM.clone() }), 0)
+    }
     if is_closing() || Cpu.load64(t + T_ROW) == 0 && Cpu.load64(t + T_COLUMN) == 0 { return }
     print("Press Enter to close this window.\n")
     let _ = read_line([])

@@ -39,9 +39,9 @@ fn draw_desktop(desktop: u64, memory: u64, line: u64) needs { Cpu, Place } {
     let look = look_of(Cpu.load64(desktop + MODE))
     let all = Piece { shape: SOLID, x: 0, y: 0, width: width, height: height, colour: look.desk, strength: SOLID_ALL }
     draw_piece(all, memory, line, width, height)
-    // The pattern repeats after two rows, so draw those and copy the rest.
-    let repeats = smaller(2 * DROPS_DOWN, height)
-    for drop in desktop_pattern(repeats, look.pattern) { draw_piece(drop, memory, line, width, repeats) }
+    // The pattern repeats, so draw it once and copy the rest.
+    let repeats = smaller(pattern_repeats(wallpaper_of(desktop)), height)
+    for piece in desktop_pattern(wallpaper_of(desktop), repeats, look.pattern) { draw_piece(piece, memory, line, width, repeats) }
     for y: u64 in repeats..height { let _ = Cpu.copy(memory + y * line, memory + (y - repeats) * line, width * 4) }
     let frame = describe_desktop(desktop, NO_WINDOW)
     for piece in frame.pieces {

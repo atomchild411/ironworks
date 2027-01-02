@@ -45,6 +45,7 @@ const EVENT_WHEEL: u64 = 6 // x, y, how far down, up, right and left in 120ths o
 const EVENT_KEY: u64 = 7 // which key, as USB numbers them, or 0 if it came over the serial port; keys like Shift; the letter, or 0
 const EVENT_MOUSE_LEFT: u64 = 8
 const EVENT_MENU: u64 = 9 // somebody picked something in the window's menus: which menu, and which row, from 0
+const EVENT_SHOW_DISPLAY: u64 = 10 // only for System Settings: somebody picked Display Properties
 
 // What a program can say about its window.
 const WINDOW_TITLE: u64 = 1 // address and size of some text

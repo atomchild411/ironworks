@@ -52,7 +52,8 @@ fn change_resolution() -> bool needs { Cpu, Place } {
     return_memory(old_memory)
     if !has_3d { return true }
     set64(record_at(machine(GPU_SCREEN)), GPU_MUST_STAY, 1)
-    send_pattern()
+    set64(record_at(machine(GPU_SCREEN)), GPU_PATTERN, 0) // it has to fit the new size
+    true
 }
 
 /// The picture of what's in our memory.

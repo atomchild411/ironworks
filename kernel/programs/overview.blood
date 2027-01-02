@@ -20,17 +20,25 @@
 ///     machine   99000   3221225472   2147483648   1024   2048   512   512    the time now, all memory, what's free, what was
 ///                                             read from disks and written, and what came from the network and went there
 ///     core      0   51000                     how long this core was busy
+///
+/// For OVERVIEW_DISPLAY, what the screen can look like, in the order that CALL_DISPLAY counts them, and which are in use:
+///
+///     mode         Dark   yes
+///     resolution   1920 x 1080   no           none of these if the graphics card can't change it
+///     wallpaper    Drops   yes
+///     screen       1728 x 1080                what it has now, whether that's in the list or not
 namespace ironworks
 
 const OVERVIEW_RIGHTS: u64 = 0
 const OVERVIEW_RUNNING: u64 = 1
 const OVERVIEW_ACTIVITY: u64 = 2
+const OVERVIEW_DISPLAY: u64 = 3
 
 fn overview_for_program(program: u64, what: u64, address: u64, room: u64) -> Answer needs { Cpu, Place } {
     if Cpu.load64(program + P_GRANTS) & GRANT_RIGHTS == 0 { return refuse(ANSWER_NOT_ALLOWED) }
-    if what > OVERVIEW_ACTIVITY { return refuse(ANSWER_NO_SUCH_CALL) }
+    if what > OVERVIEW_DISPLAY { return refuse(ANSWER_NO_SUCH_CALL) }
     let text: Vec<u8> = []
-    if what == OVERVIEW_RIGHTS { add_all_rights(mut text) } else if what == OVERVIEW_RUNNING { add_all_running(mut text, program) } else { add_activity(mut text) }
+    if what == OVERVIEW_RIGHTS { add_all_rights(mut text) } else if what == OVERVIEW_RUNNING { add_all_running(mut text, program) } else if what == OVERVIEW_ACTIVITY { add_activity(mut text) } else { add_display(mut text) }
     if text.len() > room { return refuse(ANSWER_TOO_BIG) }
     if copy_list_to_program(program, address, text) { fine(text.len()) } else { refuse(ANSWER_BAD_MEMORY) }
 }
@@ -200,4 +208,37 @@ fn add_handle_text(mut text: Vec<u8>, number: u64, program: u64, handle: Memory)
         add_held_thing(mut text, number, "named", name, changes && grants & GRANT_NAMES_TO_READ == 0)
         name = []
     }
+}
+
+
+// ---- What the screen looks like ----
+
+const PICKS_MODE: u64 = 0 // for CALL_DISPLAY
+const PICKS_RESOLUTION: u64 = 1
+const PICKS_WALLPAPER: u64 = 2
+
+fn add_display(mut text: Vec<u8>) needs { Cpu, Place } {
+    let desktop = Place.screen().raw()
+    for i: u64 in 0..MODE_COUNT { add_choice(mut text, "mode", MODE_NAMES[i], i == Cpu.load64(desktop + MODE)) }
+    if machine(CARD) != 0 {
+        for i: u64 in 0..RESOLUTIONS.len() { add_choice(mut text, "resolution", RESOLUTION_NAMES[i], RESOLUTIONS[i].width == machine(SCREEN_WIDTH) && RESOLUTIONS[i].height == machine(SCREEN_HEIGHT)) }
+    }
+    for i: u64 in 0..WALLPAPER_COUNT { add_choice(mut text, "wallpaper", WALLPAPER_NAMES[i], i == wallpaper_of(desktop)) }
+    push_text(mut text, "screen\t${machine(SCREEN_WIDTH)} x ${machine(SCREEN_HEIGHT)}\n")
+}
+
+fn add_choice(mut text: Vec<u8>, what: str, name: str, in_use: bool) {
+    push_text(mut text, what)
+    add_field(mut text, bytes_of(name))
+    add_field(mut text, bytes_of(if in_use { "yes" } else { "no" }))
+    text.push(10)
+}
+
+/// Picks one of those. It belongs to the settings, so it takes the right `rights`.
+fn display_for_program(program: u64, what: u64, which: u64) -> Answer needs { Cpu, Place } {
+    if Cpu.load64(program + P_GRANTS) & GRANT_RIGHTS == 0 || is_locked() { return refuse(ANSWER_NOT_ALLOWED) }
+    let count = if what == PICKS_MODE { MODE_COUNT } else if what == PICKS_RESOLUTION { if machine(CARD) == 0 { 0 } else { RESOLUTIONS.len() } } else if what == PICKS_WALLPAPER { WALLPAPER_COUNT } else { 0 }
+    if which >= count { return refuse(ANSWER_NO_SUCH_CALL) }
+    if what == PICKS_MODE { pick_mode(which) } else if what == PICKS_RESOLUTION { pick_resolution(which) } else { pick_wallpaper(which) }
+    fine(0)
 }

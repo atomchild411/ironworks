@@ -4,7 +4,7 @@ namespace ironworks
 
 /// The colours of one mode.
 struct Look {
-    desk: u64, pattern: u64, // the drops on the desktop. Close to the colour behind, so that they're faint
+    desk: u64, pattern: u64, // what's on the desktop. Close to the colour behind, so that they're faint
     paper: u64, ink: u64,
     dim: u64, // text that matters less, and windows that aren't in front
     line: u64, // around windows
@@ -15,9 +15,9 @@ struct Look {
 }
 
 // The modes, in the order of the menu. Ironworks starts with the first.
-const MODE_COUNT: u64 = 8
-const MODE_NAMES: [str; 8] = ["Light", "Sepia", "Grey", "Dark", "Night", "Amber", "Green", "Cyan"]
-const LOOKS: [Look; 8] = [
+const MODE_COUNT: u64 = 9
+const MODE_NAMES: [str; 9] = ["Light", "Sepia", "Grey", "Dark", "Night", "Amber", "Green", "Cyan", "Blue"]
+const LOOKS: [Look; 9] = [
     // Light: paper and ink, with red for what you're using.
     Look {
         desk: 0xe9e5db, pattern: 0xdfdacd, paper: 0xf8f5ed, ink: 0x1f1d1b, dim: 0x7d776d,
@@ -34,26 +34,31 @@ const LOOKS: [Look; 8] = [
         line: 0x383838, soft_line: 0xb8b8b8, accent: 0x1c1c1c, on_accent: 0xf6f6f6, shadow: 120, only: 0xffffff,
     },
     Look {
-        desk: 0x1b1a19, pattern: 0x242221, paper: 0x262423, ink: 0xe6e0d4, dim: 0x8f887c,
+        desk: 0x1b1a19, pattern: 0x2a2827, paper: 0x262423, ink: 0xe6e0d4, dim: 0x8f887c,
         line: 0x6b655c, soft_line: 0x45413d, accent: 0xd2485a, on_accent: 0x1b1a19, shadow: 210, only: 0x000000,
     },
     // Night: only red light, which lets eyes that are used to the dark stay that way.
     Look {
-        desk: 0x0a0000, pattern: 0x180000, paper: 0x140000, ink: 0xe00000, dim: 0xb00000,
+        desk: 0x0a0000, pattern: 0x280000, paper: 0x140000, ink: 0xe00000, dim: 0xb00000,
         line: 0x700000, soft_line: 0x400000, accent: 0xff0000, on_accent: 0x140000, shadow: 255, only: 0xff0000,
     },
     // Amber: this and the next two are like old terminals.
     Look {
-        desk: 0x0d0800, pattern: 0x1a1000, paper: 0x150d00, ink: 0xffb000, dim: 0x946600,
+        desk: 0x0d0800, pattern: 0x251700, paper: 0x150d00, ink: 0xffb000, dim: 0x946600,
         line: 0x7a5400, soft_line: 0x453000, accent: 0xffd060, on_accent: 0x150d00, shadow: 255, only: 0xffb000,
     },
     Look {
-        desk: 0x000a03, pattern: 0x001706, paper: 0x001205, ink: 0x30e860, dim: 0x1b8538,
+        desk: 0x000a03, pattern: 0x002109, paper: 0x001205, ink: 0x30e860, dim: 0x1b8538,
         line: 0x166c2d, soft_line: 0x0d3f1a, accent: 0x90ffb0, on_accent: 0x001205, shadow: 255, only: 0x30e860,
     },
     Look {
-        desk: 0x00090b, pattern: 0x001519, paper: 0x001114, ink: 0x3fd8e0, dim: 0x247c81,
+        desk: 0x00090b, pattern: 0x001e24, paper: 0x001114, ink: 0x3fd8e0, dim: 0x247c81,
         line: 0x1d6569, soft_line: 0x113b3d, accent: 0xa0f8fc, on_accent: 0x001114, shadow: 255, only: 0x3fd8e0,
+    },
+    // Blue: pure blue is too dark to read, so this one is lighter.
+    Look {
+        desk: 0x02050f, pattern: 0x0a1a3c, paper: 0x050c1e, ink: 0x6fa8ff, dim: 0x5781ba,
+        line: 0x34548a, soft_line: 0x1c3056, accent: 0xb8d6ff, on_accent: 0x050c1e, shadow: 255, only: 0x6fa8ff,
     },
 ]
 
@@ -78,14 +83,28 @@ const DROP: u64 = 15 // for the desktop's pattern
 const HAND_EDGE: u64 = 16 // the pointer over something to click, in a program's window
 const HAND_INSIDE: u64 = 17
 const BIG_DROP: u64 = 18 // opens the menu at the left
-const FIRST_LETTER: u64 = 19 // then the letters of the smallest size, and so on
+const SPECK: u64 = 19 // this and the next three are for wallpapers, like the large ones below
+const SMALL_DROP: u64 = 20
+const DRIP_END: u64 = 21 // the lower half of a circle
+const DRIP_END_THIN: u64 = 22
+const FIRST_LETTER: u64 = 23 // then the letters of the smallest size, and so on
 const FIRST_LABEL: u64 = FIRST_LETTER + TEXT_SIZES * LETTER_COUNT // the letters for titles, then for menus
 const SHADOW_TOP_RIGHT: u64 = FIRST_LABEL + 2 * LETTER_COUNT
 const SHADOW_LOW_LEFT: u64 = SHADOW_TOP_RIGHT + 1
 const SHADOW_LOW_RIGHT: u64 = SHADOW_TOP_RIGHT + 2
 const SHADOW_RIGHT: u64 = SHADOW_TOP_RIGHT + 3 // as tall as you like
 const SHADOW_BELOW: u64 = SHADOW_TOP_RIGHT + 4 // as wide as you like
-const SHAPE_COUNT: u64 = SHADOW_TOP_RIGHT + 5
+const FIRST_LARGE: u64 = SHADOW_TOP_RIGHT + 5 // these have LARGE_SHAPE pixels each way
+const LARGE_DROP: u64 = FIRST_LARGE
+const RIPPLE: u64 = FIRST_LARGE + 1
+const CELL: u64 = FIRST_LARGE + 2
+const HEART: u64 = FIRST_LARGE + 3
+const BEAT: u64 = FIRST_LARGE + 4
+const SPLAT: u64 = FIRST_LARGE + 5
+const VEIN: u64 = FIRST_LARGE + 6
+const VEIN_THAT_SPLITS: u64 = FIRST_LARGE + 7
+const SHAPE_COUNT: u64 = FIRST_LARGE + 8
+const LARGE_SHAPE: u64 = 48
 const NOTHING: u64 = 5000
 const TERMINAL_TEXT: u64 = 10000 // plus the terminal's number
 const PROGRAM_PICTURE: u64 = 20000 // the same, for what a program drew: see pictures.blood
@@ -103,7 +122,23 @@ const SHADOW_FADE: u64 = 48
 const SHADOW_RIGHT_BY: u64 = 3 // how far its edge, where it's half as strong, is past the window's
 const SHADOW_DOWN_BY: u64 = 7
 
-// The desktop's pattern: rows of drops, with every other row half a step along.
+// The wallpapers, in the order of the page Display. Ironworks starts with the first. They're all made of a few shapes in one faint
+// colour, so they suit every mode.
+const WALLPAPER_COUNT: u64 = 11
+const WALLPAPER_NAMES: [str; 11] = ["Drops", "Big Drops", "Drizzle", "Drips", "Ripples", "Cells", "Splatter", "Heartbeat", "Hearts", "Veins", "Plain"]
+const DROPS: u64 = 0
+const BIG_DROPS: u64 = 1
+const DRIZZLE: u64 = 2
+const DRIPS: u64 = 3
+const RIPPLES: u64 = 4
+const CELLS: u64 = 5
+const SPLATTER: u64 = 6
+const HEARTBEAT: u64 = 7
+const HEARTS: u64 = 8
+const VEINS: u64 = 9
+const PLAIN_WALLPAPER: u64 = 10
+
+// Drops are in rows, with every other row half a step along.
 const DROPS_ACROSS: u64 = 48 // from one to the next
 const DROPS_DOWN: u64 = 30
 const MOST_DROPS: u64 = 6000
@@ -117,21 +152,99 @@ fn add_shape(mut pieces: Vec<Piece>, shape: u64, x: u64, y: u64, width: u64, hei
     pieces.push(Piece { shape: shape, x: x, y: y, width: width, height: height, colour: colour, strength: SOLID_ALL })
 }
 
-/// The drops for the top `height` lines of the screen.
-fn desktop_pattern(height: u64, colour: u64) -> Vec<Piece> needs { Cpu, Place } {
-    let drops: Vec<Piece> = []
-    let y: u64 = 5
+fn add_to_wallpaper(mut pieces: Vec<Piece>, shape: u64, x: u64, y: u64, colour: u64) {
+    if pieces.len() >= MOST_DROPS || shape == NOTHING { return }
+    let is_large = shape >= FIRST_LARGE
+    add_shape(mut pieces, shape, x, y, if is_large { LARGE_SHAPE } else { SHAPE_WIDTH }, if is_large { LARGE_SHAPE } else { SHAPE_HEIGHT }, colour)
+}
+
+/// Looks random, but it's the same each time. Below `limit`.
+fn scattered(number: u64, limit: u64) -> u64 {
+    let n = number * 2654435761 % 0x100000000
+    let mixed = (n ^ n >> 15) * 2246822519 % 0x100000000
+    (mixed ^ mixed >> 13) % limit
+}
+
+/// The wallpaper for the top `height` lines of the screen.
+fn desktop_pattern(wallpaper: u64, height: u64, colour: u64) -> Vec<Piece> needs { Cpu, Place } {
+    let pieces: Vec<Piece> = []
+    let width = machine(SCREEN_WIDTH)
+    if wallpaper == DROPS { add_rows(mut pieces, DROP, width, height, 6, 5, DROPS_ACROSS, DROPS_DOWN, colour) }
+    if wallpaper == BIG_DROPS { add_rows(mut pieces, LARGE_DROP, width, height, 24, 20, 144, 80, colour) }
+    if wallpaper == HEARTS { add_rows(mut pieces, HEART, width, height, 24, 20, 144, 80, colour) }
+    if wallpaper == DRIZZLE { add_scattered(mut pieces, wallpaper, width, height, 48, 44, 36, 24, colour) }
+    if wallpaper == RIPPLES { add_scattered(mut pieces, wallpaper, width, height, 120, 88, 72, 40, colour) }
+    if wallpaper == CELLS { add_scattered(mut pieces, wallpaper, width, height, 76, 68, 26, 18, colour) }
+    if wallpaper == SPLATTER { add_scattered(mut pieces, wallpaper, width, height, 150, 120, 90, 60, colour) }
+    if wallpaper == HEARTBEAT {
+        let y: u64 = 60
+        while y < height { // a line, with a beat every now and then
+            let x: u64 = y / 120 % 2 * 96
+            if x > 0 { add_shape(mut pieces, SOLID, 0, y + 29, x, 2, colour) }
+            while x < width {
+                add_to_wallpaper(mut pieces, BEAT, x, y, colour)
+                add_shape(mut pieces, SOLID, x + LARGE_SHAPE, y + 29, 192 - LARGE_SHAPE, 2, colour)
+                x += 192
+            }
+            y += 120
+        }
+    }
+    if wallpaper == VEINS {
+        let x: u64 = 30
+        while x < width {
+            let y: u64 = 0
+            while y < height { add_to_wallpaper(mut pieces, if scattered(x * 7 + y, 3) == 0 { VEIN_THAT_SPLITS } else { VEIN }, x, y, colour); y += LARGE_SHAPE }
+            x += 90
+        }
+    }
+    if wallpaper == DRIPS { // blood that runs down from the top, each line as far as it got
+        let x: u64 = 10
+        let number: u64 = 1
+        while x < width {
+            let length = 40 + scattered(number, 100) * scattered(number + 50, 100) * height / 16000
+            let is_thin = scattered(number + 90, 3) == 0
+            add_shape(mut pieces, SOLID, x + if is_thin { 3 } else { 0 }, 0, if is_thin { 6 } else { 12 }, length, colour)
+            add_to_wallpaper(mut pieces, if is_thin { DRIP_END_THIN } else { DRIP_END }, x, length, colour)
+            x += 20 + scattered(number + 20, 44)
+            number += 1
+        }
+    }
+    pieces
+}
+
+/// Rows of one shape, with every other row half a step along.
+fn add_rows(mut pieces: Vec<Piece>, shape: u64, width: u64, height: u64, left: u64, top: u64, across: u64, down: u64, colour: u64) {
+    let y = top
     let is_shifted = false
     while y < height {
-        let x: u64 = if is_shifted { 6 + DROPS_ACROSS / 2 } else { 6 }
-        while x < machine(SCREEN_WIDTH) && drops.len() < MOST_DROPS {
-            add_shape(mut drops, DROP, x, y, SHAPE_WIDTH, SHAPE_HEIGHT, colour)
-            x += DROPS_ACROSS
-        }
-        y += DROPS_DOWN
+        let x = if is_shifted { left + across / 2 } else { left }
+        while x < width { add_to_wallpaper(mut pieces, shape, x, y, colour); x += across }
+        y += down
         is_shifted = !is_shifted
     }
-    drops
+}
+
+/// One thing in each box of `across` by `down` pixels, up to `right` and `low` from its corner.
+fn add_scattered(mut pieces: Vec<Piece>, wallpaper: u64, width: u64, height: u64, across: u64, down: u64, right: u64, low: u64, colour: u64) {
+    for row: u64 in 0..height / down + 1 {
+        for column: u64 in 0..width / across + 1 {
+            let number = row * 211 + column * 17 + 3
+            let x = column * across + scattered(number, right)
+            let y = row * down + scattered(number + 1000, low)
+            let which = scattered(number + 2000, 4)
+            let shape = if wallpaper == RIPPLES { RIPPLE } else if wallpaper == CELLS { CELL } else if wallpaper == SPLATTER { if which == 0 { NOTHING } else { SPLAT } }
+                else if which == 0 { DROP } else if which == 1 { SPECK } else { SMALL_DROP }
+            add_to_wallpaper(mut pieces, shape, x, y, colour)
+            if wallpaper == SPLATTER { // some of it went further
+                for i: u64 in 0..4 { add_to_wallpaper(mut pieces, if i == 0 { SMALL_DROP } else { SPECK }, column * across + scattered(number + 3000 + i * 7, across), row * down + scattered(number + 4000 + i * 7, down), colour) }
+            }
+        }
+    }
+}
+
+/// After how many lines a wallpaper starts again. Some never do.
+fn pattern_repeats(wallpaper: u64) -> u64 {
+    if wallpaper == DROPS { 2 * DROPS_DOWN } else if wallpaper == BIG_DROPS || wallpaper == HEARTS { 160 } else if wallpaper == HEARTBEAT { 240 } else if wallpaper == PLAIN_WALLPAPER { 1 } else { FOREVER }
 }
 
 /// The shape of a letter. There's nothing to draw for a space.
@@ -291,7 +404,7 @@ fn add_panel(mut pieces: Vec<Piece>, desktop: u64, is_empty: bool, is_login: boo
     if open != NO_MENU && menu_rows(desktop, open) > 0 { add_menu(mut pieces, desktop, open, look) }
 }
 
-/// The list under a word in the panel. For modes and resolutions, a dot marks the one in use.
+/// The list under a word in the panel, or where the mouse is. For modes and resolutions, a dot marks the one in use.
 fn add_menu(mut pieces: Vec<Piece>, desktop: u64, menu: u64, look: Look) needs { Cpu, Place } {
     let left = menu_left(desktop, menu)
     let top = menu_top(desktop, menu)
@@ -300,7 +413,7 @@ fn add_menu(mut pieces: Vec<Piece>, desktop: u64, menu: u64, look: Look) needs {
     let height = rows * MENU_ROW + 2 * MENU_MARGIN
     add_shadow(mut pieces, left, top, MENU_WIDTH, height, look.shadow)
     add_shape(mut pieces, SOLID, left, top, MENU_WIDTH, height, look.line)
-    let edge: u64 = if menu == POPUP_MENU { 1 } else { 0 } // the others hang from the panel's line
+    let edge: u64 = if menu == POPUP_MENU || menu == DESK_MENU { 1 } else { 0 } // the others hang from the panel's line
     add_shape(mut pieces, SOLID, left + 1, top + edge, MENU_WIDTH - 2, height - 1 - edge, look.paper)
     let under_pointer = menu_row_at(desktop, menu, Cpu.load64(desktop + POINTER_X), Cpu.load64(desktop + POINTER_Y))
     for row: u64 in 0..rows {
@@ -317,7 +430,7 @@ fn add_menu(mut pieces: Vec<Piece>, desktop: u64, menu: u64, look: Look) needs {
             RESOLUTIONS[row].width == machine(SCREEN_WIDTH) && RESOLUTIONS[row].height == machine(SCREEN_HEIGHT)
         }
         if in_use { add_shape(mut pieces, MARK, left + 15, y + (MENU_ROW - 8) / 2, 8, 8, if row == under_pointer { look.paper } else { look.accent }) }
-        let name = if menu == DROP_MENU { DROP_ROWS[row] } else if menu == MODE_MENU { MODE_NAMES[row] } else { RESOLUTION_NAMES[row] }
+        let name = if menu == DROP_MENU { DROP_ROWS[row] } else if menu == DESK_MENU { DESK_ROWS[row] } else if menu == MODE_MENU { MODE_NAMES[row] } else { RESOLUTION_NAMES[row] }
         let end = add_label(mut pieces, MENUS, left + if has_dots { 36 } else { WORD_MARGIN }, y + (MENU_ROW - LABEL_HEIGHT) / 2, name, name.len(), text)
         if menu == DROP_MENU && row == LOG_OUT_ROW {
             let record = login_record()
@@ -436,6 +549,7 @@ fn title_letter(t: u64, i: u64) -> u64 needs { Cpu } {
 /// How much of a pixel a shape covers, from 0 to 255.
 fn coverage(shape: u64, x: u64, y: u64) -> u64 needs { Cpu, Place } {
     if shape == SOLID { return 255 }
+    if shape >= FIRST_LARGE { return if x >= LARGE_SHAPE || y >= LARGE_SHAPE || machine(LARGE_SHAPES) == 0 { 0 } else { get8(large_shapes(), ((shape - FIRST_LARGE) * LARGE_SHAPE + y) * LARGE_SHAPE + x) } }
     if shape >= SHADOW_TOP_RIGHT { return shadow_coverage(shape, x, y) }
     if shape >= FIRST_LABEL { return get8(label_picture((shape - FIRST_LABEL) / LETTER_COUNT, (shape - FIRST_LABEL) % LETTER_COUNT), y * LABEL_WIDTH + x) }
     if shape >= FIRST_LETTER {
@@ -453,11 +567,15 @@ fn coverage(shape: u64, x: u64, y: u64) -> u64 needs { Cpu, Place } {
     }
 
     if shape == DROP { return drop_coverage(x, y, 24, 32, 91, 436) }
+    if shape == SMALL_DROP { return drop_coverage(x, y, 50, 20, 97, 398) }
     if shape == BIG_DROP { return drop_coverage(x, y, 8, 44, 83, 516) }
 
     if x >= BUTTON_SIZE || y >= BUTTON_SIZE { return 0 }
     if shape == CIRCLE { return disc_coverage(x, y, 48, 48) }
     if shape == CIRCLE_INSIDE { return disc_coverage(x, y, 48, 38) }
+    if shape == SPECK { return disc_coverage(x, y, 48, 12) }
+    if shape == DRIP_END { return disc_coverage(x, y + BUTTON_SIZE / 2, 48, 48) }
+    if shape == DRIP_END_THIN { return disc_coverage(x, y + BUTTON_SIZE / 2, 48, 24) }
     if shape == MARK { return disc_coverage(x, y, 32, 32) }
     if shape == HALF_CIRCLE { return disc_coverage(x, y, 48, 48) - if x < BUTTON_SIZE / 2 { 0 } else { disc_coverage(x, y, 48, 37) } }
 
@@ -498,6 +616,75 @@ fn fade(pixel: u64) -> u64 {
     let whole = SHADOW_FADE * 2
     let at = pixel * 2 + 1
     at * at * (3 * whole - 2 * at) * 255 / (whole * whole * whole)
+}
+
+fn large_shapes() -> Memory needs { Cpu, Place } { Memory { start: machine(LARGE_SHAPES), size: (SHAPE_COUNT - FIRST_LARGE) * LARGE_SHAPE * LARGE_SHAPE } }
+
+/// The large shapes take a while to work out, so that happens once. Without the memory for it, they don't show.
+fn start_large_shapes() needs { Cpu, Place } {
+    let memory = shared_memory(large_shapes().size)
+    if memory.size == 0 { return }
+    let at: u64 = 0
+    for shape: u64 in FIRST_LARGE..SHAPE_COUNT {
+        for y: u64 in 0..LARGE_SHAPE { for x: u64 in 0..LARGE_SHAPE { set8(memory, at, large_coverage(shape, x, y)); at += 1 } }
+    }
+    set_machine(LARGE_SHAPES, memory.start)
+}
+
+/// How much of a pixel a large shape covers. It counts points too, in eighths of a pixel from the top left corner.
+fn large_coverage(shape: u64, x: u64, y: u64) -> u64 {
+    if x >= LARGE_SHAPE || y >= LARGE_SHAPE { return 0 }
+    let inside: u64 = 0
+    for i: u64 in 0..4 {
+        for j: u64 in 0..4 { inside += large_strength(shape, (x * 8 + i * 2 + 1).to_f32(), (y * 8 + j * 2 + 1).to_f32()) }
+    }
+    inside / 16
+}
+
+fn squared(a: f32, b: f32) -> f32 { a * a + b * b }
+
+// Lines from one place to the next, in pixels.
+const BEAT_LINE: [(f32, f32); 12] = [(0.0, 30.0), (7.0, 30.0), (10.0, 26.0), (13.0, 30.0), (16.0, 30.0), (18.0, 34.0), (23.0, 5.0), (28.0, 44.0), (31.0, 30.0), (36.0, 30.0), (40.0, 25.0), (48.0, 30.0)]
+const VEIN_LINE: [(f32, f32); 9] = [(20.0, 0.0), (26.0, 6.0), (28.0, 12.0), (26.0, 18.0), (20.0, 24.0), (14.0, 30.0), (12.0, 36.0), (14.0, 42.0), (20.0, 48.0)]
+const BRANCH_LINE: [(f32, f32); 6] = [(28.0, 12.0), (34.0, 17.0), (37.0, 24.0), (41.0, 28.0), (42.0, 35.0), (46.0, 40.0)]
+const SPLAT_PARTS: [(f32, f32, f32); 11] = [(190.0, 195.0, 78.0), (122.0, 146.0, 38.0), (262.0, 142.0, 34.0), (272.0, 232.0, 44.0), (158.0, 272.0, 38.0), (100.0, 226.0, 26.0),
+    (56.0, 92.0, 14.0), (330.0, 78.0, 12.0), (342.0, 312.0, 15.0), (212.0, 352.0, 12.0), (40.0, 302.0, 9.0)] // discs: the middle and the radius
+
+/// How strong a large shape is at one point, up to 255.
+fn large_strength(shape: u64, x: f32, y: f32) -> u64 {
+    let from_middle = squared(x - 192.0, y - 192.0)
+    let is_in = if shape == LARGE_DROP {
+        squared(x - 192.0, y - 250.0) <= 110.0 * 110.0 || y >= 20.0 && y <= 197.0 && (if x > 192.0 { x - 192.0 } else { 192.0 - x }) <= (y - 20.0) * 0.545
+    } else if shape == RIPPLE { // rings, seen from the side
+        let d = squared(x - 192.0, (y - 192.0) * 1.8)
+        d <= 184.0 * 184.0 && d >= 172.0 * 172.0 || d <= 122.0 * 122.0 && d >= 109.0 * 109.0 || d <= 60.0 * 60.0 && d >= 46.0 * 46.0
+    } else if shape == CELL { // like red blood cells, thinner in the middle
+        if from_middle <= 72.0 * 72.0 { return 90 }
+        from_middle <= 160.0 * 160.0
+    } else if shape == HEART {
+        let a = (x - 192.0) / 130.0
+        let b = (212.0 - y) / 130.0
+        let c = a * a + b * b - 1.0
+        c * c * c <= a * a * b * b * b
+    } else if shape == SPLAT {
+        let found = false
+        for part in SPLAT_PARTS { if squared(x - part.0, y - part.1) <= part.2 * part.2 { found = true } }
+        found
+    } else if shape == BEAT { is_near(BEAT_LINE, x / 8.0, y / 8.0, 1.0) }
+    else { is_near(VEIN_LINE, x / 8.0, y / 8.0, 1.3) || shape == VEIN_THAT_SPLITS && is_near(BRANCH_LINE, x / 8.0, y / 8.0, 0.7) }
+    if is_in { 255 } else { 0 }
+}
+
+/// Whether a point is at most this far from a line through all of these.
+fn is_near(line: [(f32, f32)], x: f32, y: f32, distance: f32) -> bool {
+    for i: u64 in 0..line.len() - 1 {
+        let right = line[i + 1].0 - line[i].0
+        let down = line[i + 1].1 - line[i].1
+        let along = ((x - line[i].0) * right + (y - line[i].1) * down) / squared(right, down)
+        let at = if along < 0.0 { 0.0 } else if along > 1.0 { 1.0 } else { along }
+        if squared(x - line[i].0 - at * right, y - line[i].1 - at * down) <= distance * distance { return true }
+    }
+    false
 }
 
 /// A round drop with a point at the top. Like the circles, it counts points, in eighths of a pixel. The sides are straight from the

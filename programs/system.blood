@@ -88,6 +88,7 @@ const CALL_OVERVIEW: u64 = 48
 const CALL_LETTERS: u64 = 49
 const CALL_CHANGE_RIGHT: u64 = 50
 const CALL_SCREEN_TIME: u64 = 51
+const CALL_DISPLAY: u64 = 52
 const ASK_CLOCK: u64 = 0
 const ASK_TIME: u64 = 1
 const ASK_CORES: u64 = 2
@@ -381,6 +382,7 @@ const EVENT_BUTTON_UP: u64 = 5
 const EVENT_WHEEL: u64 = 6 // a and b are where, then how far the wheel turned down, up, right and left, in 120ths of a step: trackpads send small parts. g is the keys like Shift
 const EVENT_KEY: u64 = 7 // a is the key's USB number, or 0 if it came over the serial port, b the keys like Shift, c the letter or 0
 const EVENT_MOUSE_LEFT: u64 = 8
+const EVENT_SHOW_DISPLAY: u64 = 10 // only for System Settings: it should show the page Display
 const EVENT_MENU: u64 = 9 // somebody picked something in the window's menus: a is which menu, b which row, from 0
 
 struct WindowEvent { kind: u64, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64, g: u64 }

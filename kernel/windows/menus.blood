@@ -118,10 +118,9 @@ fn show_popup(number: u64, text: Vec<u8>) -> bool needs { Cpu, Place } {
         set64(w, W_MAY_POP, 0)
         for i: u64 in 0..text.len() { Cpu.store8(t + T_POPUP + i, text[i].to_u64()) }
         Cpu.store64(t + T_POPUP_SIZE, text.len())
-        let height = menus[0].rows.len() * MENU_ROW + 2 * MENU_MARGIN
-        let y = Cpu.load64(desktop + POINTER_Y)
-        Cpu.store64(t + T_POPUP_LEFT, smaller(Cpu.load64(desktop + POINTER_X), less(machine(SCREEN_WIDTH), MENU_WIDTH)))
-        Cpu.store64(t + T_POPUP_TOP, larger(if y + height > machine(SCREEN_HEIGHT) { less(y, height) } else { y }, PANEL_HEIGHT))
+        let place = menu_place(menus[0].rows.len())
+        Cpu.store64(t + T_POPUP_LEFT, place.0)
+        Cpu.store64(t + T_POPUP_TOP, place.1)
         Cpu.store64(desktop + MENU_OPEN, POPUP_MENU)
         changed()
     }

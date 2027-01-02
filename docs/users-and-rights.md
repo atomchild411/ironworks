@@ -276,7 +276,8 @@ Each step is useful by itself.
 
 1. **Grants for programs, with one user.** *Done.*
 2. **The `rights` command**, to see and change that list. *Done.*
-3. **The browser with no folder but its own**, then a worker for each page.
+3. **The browser with no folder but its own**, then a worker for each page. The folder is in the home of whoever runs it, and
+   keeps history, open pages, logins and settings. Until then, closing the browser forgets them.
 4. **A shell that is a program**, with `ls`, `edit` and the others as programs too. *Done.*
 5. **Users, and logging in**, starting with `supervisor` and `atom`. They get that shell, and not the kernel's prompt. Each program belongs to whoever started it, and so do the programs it starts.
    `logging-in.md` has the details. *Done.*

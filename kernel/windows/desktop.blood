@@ -55,7 +55,11 @@ const SAVER_START: u64 = 336 // when that started, on the processor's clock
 const LAST_USED: u64 = 344 // when somebody last used the keyboard or the mouse
 const SAVER_PICKED: u64 = 352 // after how many minutes, plus 1. 0 if nobody picked that
 const LOCK_PICKED: u64 = 360 // the same, for locking
-const DESKTOP_SIZE: u64 = 384 // boot/cpu.S has this number too
+const DESK_MENU_LEFT: u64 = 368 // where the desktop's own menu is
+const DESK_MENU_TOP: u64 = 376
+const WALLPAPER_PICKED: u64 = 384 // which pattern the desktop has, plus 1: see WALLPAPER_NAMES. 0 if nobody picked one
+const DISPLAY_PAGE_WANTED: u64 = 392 // 1 if System Settings should start with the page Display
+const DESKTOP_SIZE: u64 = 400 // boot/cpu.S has this number too
 
 const SERIAL_ON: u64 = 1
 const SERIAL_FOR_CRASH: u64 = 3 // the kernel has crashed, and says so there
@@ -67,13 +71,15 @@ const NO_MENU: u64 = 0
 const DISPLAY_MENU: u64 = 1
 const MODE_MENU: u64 = 2
 const DROP_MENU: u64 = 3
-const POPUP_MENU: u64 = 4 // where the mouse is, for a program: see menus.blood
-const FIRST_APP_MENU: u64 = 5 // the ones of the window in front
+const DESK_MENU: u64 = 4 // where the mouse is, after a right click beside the windows
+const POPUP_MENU: u64 = 5 // where the mouse is, for a program: see menus.blood
+const FIRST_APP_MENU: u64 = 6 // the ones of the window in front
 const DISPLAYS_FROM_RIGHT: u64 = 262
 const DISPLAY_WORD_WIDTH: u64 = 83
 const MODES_FROM_RIGHT: u64 = 346
 const MODE_WORD_WIDTH: u64 = 84
 const DROP_ROWS: [str; 7] = ["About Ironworks", "System Settings", "New Terminal", "Restart", "Shut Down", "Lock Screen", "Log Out "] // the last two are only there if people log in, and then comes their name
+const DESK_ROWS: [str; 3] = ["New Terminal", "Display Properties", "Lock Screen"] // the last is only there if people log in
 const DROP_LINES: [bool; 7] = [false, true, false, true, false, true, false] // whether there's a line above the row
 const LOCK_ROW: u64 = 5
 const LOG_OUT_ROW: u64 = 6
@@ -275,12 +281,14 @@ fn choose(menu: u64, row: u64) -> u64 needs { Cpu, Place } {
         if row == 0 { open_only_one(OPENS_ABOUT) } else if row == 1 { open_only_one(OPENS_SETTINGS) } else if row == 2 { open_window() }
         else if row == LOCK_ROW { lock_screen() } else { leave(if row == 3 { RESTART } else if row == 4 { SHUT_DOWN } else { LOG_OUT }) }
     }
+    if menu == DESK_MENU { if row == 0 { open_window() } else if row == 1 { open_display_page() } else { lock_screen() } }
     if menu >= POPUP_MENU { choose_in_app(menu, row) } else { 0 }
 }
 
 /// For these, `desktop` can be a copy.
 fn menu_left(desktop: u64, menu: u64) -> u64 needs { Cpu, Place } {
     if menu == DROP_MENU { return 0 }
+    if menu == DESK_MENU { return Cpu.load64(desktop + DESK_MENU_LEFT) }
     if menu == POPUP_MENU { return Cpu.load64(front_terminal(desktop) + T_POPUP_LEFT) }
     if menu >= FIRST_APP_MENU {
         let menus = menus_in_front(desktop)
@@ -295,11 +303,52 @@ fn front_terminal(desktop: u64) -> u64 needs { Cpu } {
     terminal_in(desktop, if count == 0 { 0 } else { window_at_place(desktop, count - 1) })
 }
 
-fn menu_top(desktop: u64, menu: u64) -> u64 needs { Cpu, Place } { if menu == POPUP_MENU { Cpu.load64(front_terminal(desktop) + T_POPUP_TOP) } else { PANEL_HEIGHT } }
+fn menu_top(desktop: u64, menu: u64) -> u64 needs { Cpu, Place } {
+    if menu == DESK_MENU { Cpu.load64(desktop + DESK_MENU_TOP) } else if menu == POPUP_MENU { Cpu.load64(front_terminal(desktop) + T_POPUP_TOP) } else { PANEL_HEIGHT }
+}
+
+/// Where a menu with this many rows goes if it opens where the mouse is. It stays on the screen.
+fn menu_place(rows: u64) -> (u64, u64) needs { Cpu, Place } {
+    let height = rows * MENU_ROW + 2 * MENU_MARGIN
+    let y = pointer_y()
+    (smaller(pointer_x(), less(machine(SCREEN_WIDTH), MENU_WIDTH)), larger(if y + height > machine(SCREEN_HEIGHT) { less(y, height) } else { y }, PANEL_HEIGHT))
+}
+
+/// Whether there's only desktop at this place.
+fn is_beside_windows(x: u64, y: u64) -> bool needs { Cpu, Place } {
+    let desktop = Place.screen().raw()
+    for place: u64 in 0..Cpu.load64(desktop + WINDOW_COUNT) {
+        let t = terminal_at(window_at_place(desktop, place))
+        if is_inside(x, y, Cpu.load64(t + T_X), Cpu.load64(t + T_Y), window_width(t), window_height(t)) { return false }
+    }
+    y >= PANEL_HEIGHT
+}
+
+fn open_desk_menu() needs { Cpu, Place } {
+    let desktop = Place.screen().raw()
+    let place = menu_place(menu_rows(desktop, DESK_MENU))
+    Cpu.store64(desktop + DESK_MENU_LEFT, place.0)
+    Cpu.store64(desktop + DESK_MENU_TOP, place.1)
+    Cpu.store64(desktop + MENU_OPEN, DESK_MENU)
+}
+
+/// Opens System Settings at the page Display. If it's open already, it gets told. Otherwise show_settings finds the note.
+fn open_display_page() needs { Cpu, Place } {
+    if !can_open() { return }
+    open_only_one(OPENS_SETTINGS)
+    let front = front_window()
+    if front == NO_WINDOW || Cpu.load64(terminal_at(front) + T_OPENS) != OPENS_SETTINGS { return } // there are too many windows
+    if Cpu.load64(terminal_at(front) + T_PICTURE) != 0 { add_event(front, [EVENT_SHOW_DISPLAY, 0, 0, 0, 0, 0, 0, 0]) } else { Cpu.store64(Place.screen().raw() + DISPLAY_PAGE_WANTED, 1) }
+}
+
+/// The caller holds the lock, for these two. `desktop` can be a copy.
+fn use_wallpaper(number: u64) needs { Cpu, Place } { Cpu.store64(Place.screen().raw() + WALLPAPER_PICKED, number + 1) }
+fn wallpaper_of(desktop: u64) -> u64 needs { Cpu } { less(Cpu.load64(desktop + WALLPAPER_PICKED), 1) }
 
 /// 0 for one that isn't there anymore.
 fn menu_rows(desktop: u64, menu: u64) -> u64 needs { Cpu, Place } {
     if menu >= POPUP_MENU { return app_rows(desktop, menu).len() }
+    if menu == DESK_MENU { return if login_state() == LOGIN_OFF { DESK_ROWS.len() - 1 } else { DESK_ROWS.len() } }
     if menu == DROP_MENU { if login_state() == LOGIN_OFF { LOCK_ROW } else { DROP_ROWS.len() } } else if menu == MODE_MENU { MODE_COUNT } else { RESOLUTIONS.len() }
 }
 
@@ -441,6 +490,7 @@ fn drag(x: u64, y: u64) needs { Cpu, Place } {
 fn start_desktop() needs { Cpu, Place } {
     start_pictures()
     start_history()
+    start_large_shapes()
     start_login()
     let t = terminal_at(0)
     place_window(t)
@@ -476,6 +526,7 @@ fn move_pointer(x: u64, y: u64, buttons: u64, wheel: Wheel) needs { Cpu, Place }
     if had_menu && y >= PANEL_HEIGHT && buttons & (7 - was) & 6 != 0 { Cpu.store64(desktop + MENU_OPEN, NO_MENU) } // the other buttons close it anywhere
     let free = !had_menu && !is_locked() && Cpu.load64(desktop + MENU_OPEN) == NO_MENU && Cpu.load64(desktop + DRAGGING) == DRAG_NOTHING && y >= PANEL_HEIGHT
     tell_picture(x, y, was, buttons, wheel, free)
+    if free && !pressed && buttons & 2 != 0 && was & 2 == 0 && can_open() && is_beside_windows(x, y) { open_desk_menu() }
     let arrows = if free { turn_wheel(x, y, wheel) } else { no_arrows() }
     changed()
     end_print(saved)
@@ -563,6 +614,13 @@ fn pick_mode(mode: u64) needs { Cpu, Place } {
     wake_pictures()
 }
 
+fn pick_wallpaper(number: u64) needs { Cpu, Place } {
+    let saved = begin_print()
+    use_wallpaper(number)
+    changed()
+    end_print(saved)
+}
+
 fn pick_resolution(number: u64) needs { Cpu, Place } {
     let saved = begin_print()
     use_resolution(number)
@@ -599,12 +657,12 @@ fn pick_serial(is_on: bool) needs { Cpu, Place } {
     receive_more_keys() // it stops when too many are waiting
 }
 
-/// What you picked, in one number: the mode, plus 256 times the resolution, plus 65536 times whether the serial port is on. From bit 24 and bit 36, when the screensaver and the lock start.
+/// What you picked, in one number: the mode, plus 256 times the resolution, plus 65536 times whether the serial port is on. From bit 24 and bit 36, when the screensaver and the lock start. From bit 48, the wallpaper.
 fn picked_settings() -> u64 needs { Cpu, Place } {
     let desktop = Place.screen().raw()
     let saved = begin_print()
     let picked = Cpu.load64(desktop + MODE_PICKED) + Cpu.load64(desktop + RESOLUTION_PICKED) * 256 + Cpu.load64(desktop + SERIAL_PICKED) * 65536 +
-        (Cpu.load64(desktop + SAVER_PICKED) << 24) + (Cpu.load64(desktop + LOCK_PICKED) << 36)
+        (Cpu.load64(desktop + SAVER_PICKED) << 24) + (Cpu.load64(desktop + LOCK_PICKED) << 36) + (Cpu.load64(desktop + WALLPAPER_PICKED) << 48)
     end_print(saved)
     picked
 }

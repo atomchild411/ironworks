@@ -80,6 +80,7 @@ const CALL_LETTERS: u64 = 49 // address and size of some room. It gets the lette
 const CALL_CHANGE_RIGHT: u64 = 50 // address of a path with a right after it, the size of each, 1 to give it or 0 to take it. Somebody has to agree: see change_rights.blood. The result is 1 if it's done
 
 const CALL_SCREEN_TIME: u64 = 51 // 0 for the screensaver or 1 for the lock, and after how many minutes it starts, 0 for never. Or FOREVER, to only ask. The result is what it is now
+const CALL_DISPLAY: u64 = 52 // what to pick: 0 a mode, 1 a resolution or 2 a wallpaper, then which, from 0. OVERVIEW_DISPLAY lists them
 
 const ASK_CLOCK: u64 = 0 // nanoseconds, from any moment. Only differences mean something
 const ASK_TIME: u64 = 1 // microseconds since 1970, or 0 if we don't know
@@ -151,6 +152,7 @@ fn answer_call(program: u64, number: u64, a: u64, b: u64, c: u64, d: u64) -> Ans
     if number == CALL_LETTERS { return letters_for_program(program, a, b) }
     if number == CALL_CHANGE_RIGHT { return change_right_for_program(program, a, b, c, d == 1) }
     if number == CALL_SCREEN_TIME { return screen_time_for_program(program, a, b) }
+    if number == CALL_DISPLAY { return display_for_program(program, a, b) }
     if number == CALL_SHOW_FORM { return show_form_for_program(program, a, b) }
     if number == 0 || number > CALL_PING || number == CALL_KEEP_GOING || number > CALL_DELETE && number < CALL_START_PROGRAM { return refuse(ANSWER_NO_SUCH_CALL) }
 

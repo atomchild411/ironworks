@@ -392,7 +392,7 @@ cpu_activity:       .skip 128
 
 // The desktop, then the terminals. See desktop.blood and terminal.blood in kernel/windows.
 .global cpu_screen
-cpu_screen:         .skip 384 + 8 * 47104
+cpu_screen:         .skip 400 + 8 * 47104
 .balign 64
 mmu_settings:       .skip 64
 
@@ -433,6 +433,7 @@ cpu_machine:
     .quad 0                         // no windows that programs draw in yet
     .quad 0                         // no older rows of terminals yet
     .quad 0                         // nobody has logged in yet
+    .quad 0                         // the wallpapers' shapes aren't ready yet
 
 // The list of environment variables: empty.
 .balign 8

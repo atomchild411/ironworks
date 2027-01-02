@@ -34,7 +34,7 @@ const LETTER_FLOATS: u64 = 24 // for each point, its place on the screen and in 
 const LETTERS_PER_TERMINAL: u64 = MOST_COLUMNS * MOST_ROWS
 const FIRST_PIECE: u64 = MOST_TERMINALS * LETTERS_PER_TERMINAL
 const MOST_PIECES: u64 = 1024
-const FIRST_DROP: u64 = FIRST_PIECE + MOST_PIECES // the desktop's pattern, which never changes
+const FIRST_DROP: u64 = FIRST_PIECE + MOST_PIECES // the desktop's pattern, which the card keeps until you pick another
 const LONGEST_LIST: u64 = 40000
 
 // For the pictures that programs draw: see kernel/windows/pictures.blood. Each terminal can have one.
@@ -49,6 +49,8 @@ const GPU_NEXT: u64 = 24 // when to show the next frame that stays
 const GPU_MUST_STAY: u64 = 32 // 1 if our memory has no picture yet, after the resolution changed
 const GPU_HAS_SAVER: u64 = 40 // 1 once the card has the shader of screensaver.blood
 const GPU_COVER: u64 = 48 // what hid the desktop in the last frame: see begin_frame
+const GPU_PATTERN: u64 = 56 // which pattern the card has, plus 1, or 0 for none
+const GPU_PATTERN_PIECES: u64 = 64
 const FRAMES_PER_SECOND: u64 = 60
 
 const LETTER_POINT_SHADER: str = "VERT\nDCL IN[0]\nDCL OUT[0], POSITION\nDCL OUT[1], GENERIC[0]\nDCL CONST[0]\nIMM[0] FLT32 { 0.0009765625, 1.0, 0.0, 0.0009765625 }\nMAD OUT[0].xy, IN[0].xyyy, CONST[0].xyyy, CONST[0].zwww\nMOV OUT[0].zw, IMM[0].zzzy\nMUL OUT[1], IN[0].zwzz, IMM[0].xwxx\nEND\n"
@@ -76,7 +78,6 @@ fn start_gpu_screen(card: u64) -> bool needs { Cpu, Place } {
         create_3d_resource(SCREEN_CONTEXT, LETTER_PICTURE, KIND_PICTURE, FORMAT_WITH_ALPHA, FOR_READING, LETTER_PICTURE_WIDTH, LETTER_PICTURE_HEIGHT) &&
         create_3d_resource(SCREEN_CONTEXT, LETTER_POINTS, KIND_BUFFER, 0x40, FOR_POINTS, points_size, 1) &&
         send_letter_picture() &&
-        send_pattern() &&
         run_3d(SCREEN_CONTEXT, set_up_letters())
     if !good { return false }
     set_machine(GPU_SCREEN, record)
@@ -186,13 +187,14 @@ fn send_letter_picture() -> bool needs { Cpu, Place } {
     run_3d(SCREEN_CONTEXT, list)
 }
 
-fn send_pattern() -> bool needs { Cpu, Place } {
+fn send_pattern(wallpaper: u64) -> bool needs { Cpu, Place } {
     let list: Vec<u64> = []
     let points: Vec<u64> = []
-    let drops = desktop_pattern(machine(SCREEN_HEIGHT), 0)
+    let drops = desktop_pattern(wallpaper, machine(SCREEN_HEIGHT), 0)
+    set64(record_at(machine(GPU_SCREEN)), GPU_PATTERN_PIECES, drops.len())
     let sent: u64 = 0
     for i: u64 in 0..drops.len() {
-        add_letter(mut points, drops[i].x, drops[i].y, drops[i].width, drops[i].height, DROP)
+        add_letter(mut points, drops[i].x, drops[i].y, drops[i].width, drops[i].height, drops[i].shape)
         if points.len() < LONGEST_LIST / 2 && i + 1 < drops.len() { continue }
         fill_points(mut list, FIRST_DROP + sent, points)
         if !run_3d(SCREEN_CONTEXT, list) { return false }
@@ -220,6 +222,11 @@ fn begin_frame(program: u64) -> Frame needs { Cpu, Place } {
     if get64(record_at(record), GPU_COVER) != cover { set64(record_at(record), GPU_COVER, cover); set64(record_at(record), GPU_MUST_STAY, 1) }
     if Cpu.load64(seen + SAVER_ON) == 1 { frame.good = draw_screensaver(seen); return frame }
     frame.good = send_text(seen, get64(record_at(record), GPU_DRAWN)) && send_pictures(seen) && frame.pieces.len() <= MOST_PIECES
+    let wallpaper = wallpaper_of(seen)
+    if frame.good && get64(record_at(record), GPU_PATTERN) != wallpaper + 1 {
+        frame.good = send_pattern(wallpaper)
+        set64(record_at(record), GPU_PATTERN, wallpaper + 1)
+    }
     if !frame.good { return frame }
 
     let list: Vec<u64> = []
@@ -229,7 +236,8 @@ fn begin_frame(program: u64) -> Frame needs { Cpu, Place } {
     fill_points(mut list, FIRST_PIECE, points)
     use_letters(mut list)
     add_3d(mut list, CLEAR, 0, [4, red_of(look.desk), green_of(look.desk), blue_of(look.desk), bits(1.0), 0, 0, 0])
-    draw_letters(mut list, FIRST_DROP, desktop_pattern(machine(SCREEN_HEIGHT), 0).len(), look.pattern, SOLID_ALL)
+    let pattern = get64(record_at(record), GPU_PATTERN_PIECES)
+    if pattern > 0 { draw_letters(mut list, FIRST_DROP, pattern, look.pattern, SOLID_ALL) }
     draw_pieces(mut list, seen, frame, 0, frame.split)
     frame.good = run_3d(SCREEN_CONTEXT, list)
     frame

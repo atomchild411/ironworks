@@ -13,13 +13,17 @@ struct Held { what: str, path: str, changes: bool }
 /// `time` is how long cores worked for it, and `age` how long ago it started, in nanoseconds.
 struct Running { number: str, parent: str, path: str, person: str, holds: Vec<Held>, time: u64, memory: u64, age: u64 }
 
+/// Something the screen can look like. `what` is mode, resolution or wallpaper, and `place` which of those it is.
+struct Choice { what: str, name: str, place: u64, in_use: bool }
+
 /// `saver` and `lock` are minutes until the screensaver starts and the screen locks. 0 is never, and FOREVER is that it can't.
-struct RightsFacts { problem: str, subjects: Vec<Subject>, running: Vec<Running>, saver: u64, lock: u64 }
+struct RightsFacts { display: Vec<Choice>, problem: str, subjects: Vec<Subject>, running: Vec<Running>, saver: u64, lock: u64 }
 
 const ROOM_FOR_FACTS: u64 = 1 << 20
 const OVERVIEW_RIGHTS: u64 = 0
 const OVERVIEW_RUNNING: u64 = 1
 const OVERVIEW_ACTIVITY: u64 = 2
+const OVERVIEW_DISPLAY: u64 = 3
 
 fn readable(data: Vec<u8>) -> str { std.text.from_utf8_lossy(data.view_of()) }
 
@@ -42,6 +46,18 @@ fn overview(what: u64) -> Vec<Vec<str>> needs { System } {
         if b == 10 { lines.push(fields); fields = [] }
     }
     lines
+}
+
+fn read_display(mut facts: RightsFacts) needs { System } {
+    facts.display = []
+    let before = ""
+    let place: u64 = 0
+    for line in overview(OVERVIEW_DISPLAY) {
+        if line.len() < 3 { continue }
+        place = if line[0] == before { place + 1 } else { 0 }
+        before = line[0].clone()
+        facts.display.push(Choice { what: line[0].clone(), name: line[1].clone(), place: place, in_use: line[2] == "yes" })
+    }
 }
 
 fn read_screen_times(mut facts: RightsFacts) needs { System } {
