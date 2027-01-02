@@ -31,6 +31,7 @@ find "$OUT/pkg" -name package.blood -exec perl -0pi -e 's/[ \t]*test_deps:\s*(\[
 patch -s -d "$OUT" -p1 < "$HERE/engine.patch"
 cp "$HERE/direct.blood" "$OUT/pkg/tls/awslc/"
 cp "$HERE/netio/tls.blood" "$HERE/netio/tabs.blood" "$OUT/pkg/netio/"
+cp "$HERE/window/page_films.blood" "$OUT/pkg/engine/web/"
 cp "$HERE/window/hooks.blood" "$OUT/pkg/engine/web/"
 cp "$HERE/window/kept.blood" "$OUT/pkg/paint/"
 rsync -a --delete "$SOURCE/std/" "$OUT/std/"
@@ -41,7 +42,11 @@ echo 'Package { name: "programs", caps: [.Env, .Fs, .Random, .Scheduler, .Clock,
 echo 'Workspace { members: ["std", "pkg/**", "browse", "programs"] }' > "$OUT/workspace.blood"
 
 for name in $WHICH; do
-    if [ $name = browser ]; then cp "$HERE/window/browser.blood" "$OUT/programs/main.blood"; else cp tools/secure/browse.blood "$OUT/programs/main.blood"; fi
+    rm -f "$OUT"/programs/{films,film_controls,film_view,film_parts,mp4,bits,aac,aac_tables}.blood "$OUT"/programs/h264*.blood
+    if [ $name = browser ]; then
+        cp "$HERE/window/browser.blood" "$OUT/programs/main.blood"
+        cp "$HERE"/window/{films,film_controls}.blood programs/{film_view,film_parts}.blood programs/video/*.blood "$OUT/programs/"
+    else cp tools/secure/browse.blood "$OUT/programs/main.blood"; fi
     (cd "$OUT" && "$HERE/../../toolchain/own/blood" build programs.main --emit staticlib --target aarch64-unknown-linux-musl -o "$OUT/$name.a")
     build/builder program "$UNIX/unix.ld" "$SECURE/$name.elf" "$UNIX/start.o" "$UNIX/memory.o" "$UNIX/unix.o" "$SECURE/c_functions.o" "$SECURE/tls_shim.o" \
         "$OUT/$name.a" "$AWSLC/lib/libanomaly_awslc_ssl.a" "$AWSLC/lib/libanomaly_awslc_crypto.a" program_main=program_$name

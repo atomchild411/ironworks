@@ -12,6 +12,7 @@ struct FilmView {
     top: u64
     across: u64
     down: u64
+    red_first: bool // for pages. Windows want blue first
     columns: Vec<u32> // the film's column, times 256, plus how much of the next one
 }
 
@@ -24,6 +25,10 @@ fn fit_film(mut v: FilmView, film_width: u64, film_height: u64) {
     if v.down == 0 { v.down = 1 }
     v.left = (v.width - v.across) / 2
     v.top = (v.height - v.down) / 2
+    place_columns(mut v, film_width)
+}
+
+fn place_columns(mut v: FilmView, film_width: u64) {
     v.columns = []
     for x in 0..v.across { v.columns.push(film_place(x, v.across, film_width).to_u32()) }
 }
@@ -93,7 +98,7 @@ fn draw_film_rows(v: FilmView, d: PictureDecoder, picture: u64, from: u64, until
             let r = to_pixel((base + w * rules[1]) >> 10).to_u64()
             let g = to_pixel((base - u * rules[2] - w * rules[3]) >> 10).to_u64()
             let e = to_pixel((base + u * rules[4]) >> 10).to_u64()
-            System.store32(to + x * 4, r << 16 | g << 8 | e)
+            System.store32(to + x * 4, if v.red_first { 0xff000000 | e << 16 | g << 8 | r } else { r << 16 | g << 8 | e })
         }
     }
 }

@@ -364,28 +364,200 @@ diff -ruN a/pkg/engine/web/form_states.blood b/pkg/engine/web/form_states.blood
      field_text(h, n).is_empty()
  }
  
+diff -ruN a/pkg/engine/web/gen_html.blood b/pkg/engine/web/gen_html.blood
+--- a/pkg/engine/web/gen_html.blood
++++ b/pkg/engine/web/gen_html.blood
+@@ -1760,8 +1760,8 @@
+             }
+             // HTMLMediaElement.buffered
+             1094 => {
+-                let _ = web.bind.this_ref(mut rt, a, web.CLS_HTML_MEDIA_ELEMENT, web.CLS_HTML_MEDIA_ELEMENT_END)?
+-                let r = web.HTMLMediaElement_buffered(mut rt)
++                let this = web.bind.this_node(mut rt, a, web.CLS_HTML_MEDIA_ELEMENT, web.CLS_HTML_MEDIA_ELEMENT_END)?
++                let r = web.HTMLMediaElement_buffered(mut rt, this)
+                 rt.ret = web.wrap_time_ranges(mut rt, r)
+             }
+             // HTMLMediaElement.load
+@@ -1778,8 +1778,8 @@
+             }
+             // HTMLMediaElement.seeking
+             1100 => {
+-                let _ = web.bind.this_ref(mut rt, a, web.CLS_HTML_MEDIA_ELEMENT, web.CLS_HTML_MEDIA_ELEMENT_END)?
+-                rt.ret = web.bind.boolean(web.HTMLMediaElement_seeking())
++                let this = web.bind.this_node(mut rt, a, web.CLS_HTML_MEDIA_ELEMENT, web.CLS_HTML_MEDIA_ELEMENT_END)?
++                rt.ret = web.bind.boolean(web.HTMLMediaElement_seeking(mut rt, this))
+             }
+             // HTMLMediaElement.currentTime
+             1102 => {
+@@ -1800,8 +1800,8 @@
+             }
+             // HTMLMediaElement.paused
+             1108 => {
+-                let _ = web.bind.this_ref(mut rt, a, web.CLS_HTML_MEDIA_ELEMENT, web.CLS_HTML_MEDIA_ELEMENT_END)?
+-                rt.ret = web.bind.boolean(web.HTMLMediaElement_paused())
++                let this = web.bind.this_node(mut rt, a, web.CLS_HTML_MEDIA_ELEMENT, web.CLS_HTML_MEDIA_ELEMENT_END)?
++                rt.ret = web.bind.boolean(web.HTMLMediaElement_paused(mut rt, this))
+             }
+             // HTMLMediaElement.defaultPlaybackRate
+             1110 => {
+@@ -1823,20 +1823,20 @@
+             1115 => html_1115(mut rt, a)?
+             // HTMLMediaElement.played
+             1116 => {
+-                let _ = web.bind.this_ref(mut rt, a, web.CLS_HTML_MEDIA_ELEMENT, web.CLS_HTML_MEDIA_ELEMENT_END)?
+-                let r = web.HTMLMediaElement_played(mut rt)
++                let this = web.bind.this_node(mut rt, a, web.CLS_HTML_MEDIA_ELEMENT, web.CLS_HTML_MEDIA_ELEMENT_END)?
++                let r = web.HTMLMediaElement_played(mut rt, this)
+                 rt.ret = web.wrap_time_ranges(mut rt, r)
+             }
+             // HTMLMediaElement.seekable
+             1118 => {
+-                let _ = web.bind.this_ref(mut rt, a, web.CLS_HTML_MEDIA_ELEMENT, web.CLS_HTML_MEDIA_ELEMENT_END)?
+-                let r = web.HTMLMediaElement_seekable(mut rt)
++                let this = web.bind.this_node(mut rt, a, web.CLS_HTML_MEDIA_ELEMENT, web.CLS_HTML_MEDIA_ELEMENT_END)?
++                let r = web.HTMLMediaElement_seekable(mut rt, this)
+                 rt.ret = web.wrap_time_ranges(mut rt, r)
+             }
+             // HTMLMediaElement.ended
+             1120 => {
+-                let _ = web.bind.this_ref(mut rt, a, web.CLS_HTML_MEDIA_ELEMENT, web.CLS_HTML_MEDIA_ELEMENT_END)?
+-                rt.ret = web.bind.boolean(web.HTMLMediaElement_ended())
++                let this = web.bind.this_node(mut rt, a, web.CLS_HTML_MEDIA_ELEMENT, web.CLS_HTML_MEDIA_ELEMENT_END)?
++                rt.ret = web.bind.boolean(web.HTMLMediaElement_ended(mut rt, this))
+             }
+             1126 => {
+                 try {
+@@ -1851,8 +1851,8 @@
+             }
+             // HTMLMediaElement.pause
+             1127 => {
+-                let _ = web.bind.this_ref(mut rt, a, web.CLS_HTML_MEDIA_ELEMENT, web.CLS_HTML_MEDIA_ELEMENT_END)?
+-                web.HTMLMediaElement_pause()
++                let this = web.bind.this_node(mut rt, a, web.CLS_HTML_MEDIA_ELEMENT, web.CLS_HTML_MEDIA_ELEMENT_END)?
++                web.HTMLMediaElement_pause(mut rt, this)
+                 rt.ret = js.UNDEFINED
+             }
+             // HTMLMediaElement.volume
+@@ -1872,18 +1872,18 @@
+             1141 => html_1141(mut rt, a)?
+             // HTMLVideoElement.videoWidth
+             1146 => {
+-                let _ = web.bind.this_ref(mut rt, a, web.CLS_HTML_VIDEO_ELEMENT, web.CLS_HTML_VIDEO_ELEMENT)?
+-                rt.ret = web.bind.uint(web.HTMLVideoElement_video_width())
++                let this = web.bind.this_node(mut rt, a, web.CLS_HTML_VIDEO_ELEMENT, web.CLS_HTML_VIDEO_ELEMENT)?
++                rt.ret = web.bind.uint(web.HTMLVideoElement_video_width(mut rt, this))
+             }
+             // HTMLVideoElement.videoHeight
+             1148 => {
+-                let _ = web.bind.this_ref(mut rt, a, web.CLS_HTML_VIDEO_ELEMENT, web.CLS_HTML_VIDEO_ELEMENT)?
+-                rt.ret = web.bind.uint(web.HTMLVideoElement_video_height())
++                let this = web.bind.this_node(mut rt, a, web.CLS_HTML_VIDEO_ELEMENT, web.CLS_HTML_VIDEO_ELEMENT)?
++                rt.ret = web.bind.uint(web.HTMLVideoElement_video_height(mut rt, this))
+             }
+             // HTMLVideoElement.getVideoPlaybackQuality
+             1154 => {
+-                let _ = web.bind.this_ref(mut rt, a, web.CLS_HTML_VIDEO_ELEMENT, web.CLS_HTML_VIDEO_ELEMENT)?
+-                let r = web.HTMLVideoElement_get_video_playback_quality(mut rt)
++                let this = web.bind.this_node(mut rt, a, web.CLS_HTML_VIDEO_ELEMENT, web.CLS_HTML_VIDEO_ELEMENT)?
++                let r = web.HTMLVideoElement_get_video_playback_quality(mut rt, this)
+                 rt.ret = web.wrap_video_playback_quality(mut rt, r)
+             }
+             // HTMLMeterElement.value
+@@ -3500,8 +3500,8 @@
+             2057 => html_2057(mut rt, a)?
+             // TimeRanges.length
+             2058 => {
+-                let _ = web.bind.this_ref(mut rt, a, web.CLS_TIME_RANGES, web.CLS_TIME_RANGES)?
+-                rt.ret = web.bind.uint(web.TimeRanges_length())
++                let this = web.bind.this_slot(mut rt, a, web.CLS_TIME_RANGES, web.CLS_TIME_RANGES)?
++                rt.ret = web.bind.uint(web.TimeRanges_length(rt, this))
+             }
+             2060 => html_2060(mut rt, a)?
+             2061 => html_2061(mut rt, a)?
+@@ -3577,13 +3577,13 @@
+             }
+             // VideoPlaybackQuality.droppedVideoFrames
+             2090 => {
+-                let _ = web.bind.this_ref(mut rt, a, web.CLS_VIDEO_PLAYBACK_QUALITY, web.CLS_VIDEO_PLAYBACK_QUALITY)?
+-                rt.ret = web.bind.uint(web.VideoPlaybackQuality_dropped_video_frames())
++                let this = web.bind.this_slot(mut rt, a, web.CLS_VIDEO_PLAYBACK_QUALITY, web.CLS_VIDEO_PLAYBACK_QUALITY)?
++                rt.ret = web.bind.uint(web.VideoPlaybackQuality_dropped_video_frames(rt, this))
+             }
+             // VideoPlaybackQuality.totalVideoFrames
+             2092 => {
+-                let _ = web.bind.this_ref(mut rt, a, web.CLS_VIDEO_PLAYBACK_QUALITY, web.CLS_VIDEO_PLAYBACK_QUALITY)?
+-                rt.ret = web.bind.uint(web.VideoPlaybackQuality_total_video_frames())
++                let this = web.bind.this_slot(mut rt, a, web.CLS_VIDEO_PLAYBACK_QUALITY, web.CLS_VIDEO_PLAYBACK_QUALITY)?
++                rt.ret = web.bind.uint(web.VideoPlaybackQuality_total_video_frames(rt, this))
+             }
+             // VideoPlaybackQuality.corruptedVideoFrames
+             2094 => {
+@@ -6721,8 +6721,8 @@
+ /// HTMLMediaElement.play
+ @inline(never)
+ priv fn html_1126_do(mut rt: js.Runtime, a: js.Args) fails { js.Throw } {
+-    let _ = web.bind.this_ref(mut rt, a, web.CLS_HTML_MEDIA_ELEMENT, web.CLS_HTML_MEDIA_ELEMENT_END)?
+-    rt.ret = web.HTMLMediaElement_play(mut rt)?
++    let this = web.bind.this_node(mut rt, a, web.CLS_HTML_MEDIA_ELEMENT, web.CLS_HTML_MEDIA_ELEMENT_END)?
++    rt.ret = web.HTMLMediaElement_play(mut rt, this)
+ }
+ 
+ /// set HTMLMediaElement.volume
+@@ -8869,21 +8869,21 @@
+ /// TimeRanges.start
+ @inline(never)
+ priv fn html_2060(mut rt: js.Runtime, a: js.Args) fails { js.Throw } {
+-    let _ = web.bind.this_ref(mut rt, a, web.CLS_TIME_RANGES, web.CLS_TIME_RANGES)?
++    let this = web.bind.this_slot(mut rt, a, web.CLS_TIME_RANGES, web.CLS_TIME_RANGES)?
+     web.bind.need(mut rt, a, 1, "TimeRanges.start")?
+     let v0 = web.bind.arg(rt, a, 0)
+     let x0: u32 = web.bind.to_u32(mut rt, v0)?
+-    rt.ret = web.bind.number(web.TimeRanges_start(mut rt, x0)?)
++    rt.ret = web.bind.number(web.TimeRanges_start(mut rt, this, x0)?)
+ }
+ 
+ /// TimeRanges.end
+ @inline(never)
+ priv fn html_2061(mut rt: js.Runtime, a: js.Args) fails { js.Throw } {
+-    let _ = web.bind.this_ref(mut rt, a, web.CLS_TIME_RANGES, web.CLS_TIME_RANGES)?
++    let this = web.bind.this_slot(mut rt, a, web.CLS_TIME_RANGES, web.CLS_TIME_RANGES)?
+     web.bind.need(mut rt, a, 1, "TimeRanges.end")?
+     let v0 = web.bind.arg(rt, a, 0)
+     let x0: u32 = web.bind.to_u32(mut rt, v0)?
+-    rt.ret = web.bind.number(web.TimeRanges_end(mut rt, x0)?)
++    rt.ret = web.bind.number(web.TimeRanges_end(mut rt, this, x0)?)
+ }
+ 
+ /// ViewTransition.updateCallbackDone
 diff -ruN a/pkg/engine/web/host.blood b/pkg/engine/web/host.blood
 --- a/pkg/engine/web/host.blood
 +++ b/pkg/engine/web/host.blood
-@@ -342,6 +342,11 @@
+@@ -342,6 +342,13 @@
      pub scroll: base.Point = base.Point { x: 0.0, y: 0.0 }
      /// Counts style passes, and the one whose images were last looked for.
      pub style_pass: u64 = 0
 +    /// How many of those were for animations, and the nodes those changed since the last picture.
 +    pub motion_passes: u64 = 0
 +    pub moved_nodes: Vec<u32> = []
++    pub films_version: u64 = std.u64.MAX
++    pub film_changed: bool = false
 +    /// For a frame: what its picture shows.
 +    pub drawn_stamp: u64 = 0
      /// Continuous document versions already checked by a synchronous
      /// style read without any effective tree change.
      priv inert_start: u64 = 0
-@@ -508,6 +513,11 @@
+@@ -508,6 +515,16 @@
      pub css_pictures: bool = false
      pub pictures: paint.Images
      pub paint_cache: paint.Cache
 +    /// The last picture of the page: see hooks.blood.
 +    pub kept: paint.Kept = paint.Kept.new()
 +    pub redrawn_frames: Vec<u32> = []
++    /// See page_films.blood.
++    pub film_orders: Vec<FilmOrder> = []
++    pub films_open: Vec<u64> = []
++    pub film_count: u64 = 0
++    pub film_edition: u64 = 0
 +    /// Counts pictures that came or changed.
 +    pub picture_edition: u64 = 0
      pub db: fonts.FontDb
@@ -484,7 +656,63 @@ diff -ruN a/pkg/engine/web/html_interactive.blood b/pkg/engine/web/html_interact
 diff -ruN a/pkg/engine/web/html_media.blood b/pkg/engine/web/html_media.blood
 --- a/pkg/engine/web/html_media.blood
 +++ b/pkg/engine/web/html_media.blood
-@@ -73,7 +73,7 @@
+@@ -1,7 +1,6 @@
+-/// Explicit load() can read PCM WAV metadata. No decoder or playback is available.
++/// The parts of media elements that need no decoder. The rest is in page_films.blood.
+ namespace web
+ 
+-pub struct TimeRanges {}
+ pub struct MediaError {}
+ 
+ pub fn Audio_new(mut d: dom.Document, src: Option<str>) -> base.NodeId {
+@@ -16,41 +15,13 @@
+     let i = media_ix(mut rt.host, this)
+     rt.host.html_api.media[i].url.clone()
+ }
+-pub fn HTMLMediaElement_ready_state(mut rt: js.Runtime, this: base.NodeId) -> u16 {
+-    let i = media_ix(mut rt.host, this)
+-    if rt.host.html_api.media[i].duration.is_finite() { 1 } else { 0 }
+-}
+ pub fn HTMLMediaElement_network_state(rt: js.Runtime, this: base.NodeId) -> u16 { media_network_state(rt.host, this) }
+ priv fn media_network_state(h: Host, this: base.NodeId) -> u16 {
+     if h.html_api.media_ix.get_view(html_key(h, this)) is .Some(i) { return h.html_api.media[i].network }
+     0
+ }
+-pub fn HTMLMediaElement_error(mut rt: js.Runtime, this: base.NodeId) -> Handle {
+-    if media_network_state(rt.host, this) == 3 { add_media_error(mut rt, MediaError {}) } else { NO_HANDLE }
+-}
+ pub fn MediaError_code() -> u16 { 4 }
+ pub fn MediaError_message() -> str { "No supported media decoder" }
+-pub fn HTMLMediaElement_seeking() -> bool { false }
+-pub fn HTMLMediaElement_ended() -> bool { false }
+-pub fn HTMLMediaElement_paused() -> bool { true }
+-pub fn HTMLMediaElement_duration(mut rt: js.Runtime, this: base.NodeId) -> f64 {
+-    let i = media_ix(mut rt.host, this)
+-    rt.host.html_api.media[i].duration
+-}
+-pub fn HTMLMediaElement_pause() {}
+-pub fn HTMLMediaElement_play(mut rt: js.Runtime) -> js.Value fails { js.Throw } { fail html_error(mut rt, "NotSupportedError") }
+-pub fn HTMLMediaElement_load(mut rt: js.Runtime, this: base.NodeId) {
+-    HTMLMediaElement_set_current_time(mut rt, this, 0.0)
+-    media_request(mut rt.host, this)
+-}
+-pub fn HTMLVideoElement_video_width() -> u32 { 0 }
+-pub fn HTMLVideoElement_video_height() -> u32 { 0 }
+-pub fn HTMLMediaElement_buffered(mut rt: js.Runtime) -> Handle { add_time_ranges(mut rt, TimeRanges {}) }
+-pub fn HTMLMediaElement_played(mut rt: js.Runtime) -> Handle { add_time_ranges(mut rt, TimeRanges {}) }
+-pub fn HTMLMediaElement_seekable(mut rt: js.Runtime) -> Handle { add_time_ranges(mut rt, TimeRanges {}) }
+-pub fn TimeRanges_length() -> u32 { 0 }
+-pub fn TimeRanges_start(mut rt: js.Runtime, i: u32) -> f64 fails { js.Throw } { let _ = i; fail html_error(mut rt, "IndexSizeError") }
+-pub fn TimeRanges_end(mut rt: js.Runtime, i: u32) -> f64 fails { js.Throw } { let _ = i; fail html_error(mut rt, "IndexSizeError") }
+ 
+ pub struct HtmlMedia {
+     pub volume: f64 = 1.0
+@@ -70,13 +41,15 @@
+     pub network: u16 = 0
+     pub url: str = ""
+     pub duration: f64 = std.f64.NAN
++    pub doc: u32 = 0
++    pub film: PageFilm = PageFilm {}
  }
  priv fn media_ix(mut h: Host, n: base.NodeId) -> u32 {
      let key = html_key(h, n)
@@ -492,7 +720,158 @@ diff -ruN a/pkg/engine/web/html_media.blood b/pkg/engine/web/html_media.blood
 +    if h.html_api.media_ix.get_view(key) is .Some(i) { return i }
      let i = h.html_api.media.len().to_u32()
      h.html_api.media_ix.insert(key, i)
-     h.html_api.media.push(HtmlMedia { node: n, muted: has_html(h.doc, n, "muted") })
+-    h.html_api.media.push(HtmlMedia { node: n, muted: has_html(h.doc, n, "muted") })
++    h.html_api.media.push(HtmlMedia { node: n, doc: h.at, muted: has_html(h.doc, n, "muted") })
+     i
+ }
+ pub fn HTMLMediaElement_volume(mut rt: js.Runtime, this: base.NodeId) -> f64 {
+@@ -102,15 +75,6 @@
+         let _ = html_event(mut rt, this, "volumechange", false, false)
+     }
+ }
+-pub fn HTMLMediaElement_fast_seek(mut rt: js.Runtime, this: base.NodeId, time: f64) { HTMLMediaElement_set_current_time(mut rt, this, time) }
+-pub fn HTMLMediaElement_current_time(mut rt: js.Runtime, this: base.NodeId) -> f64 {
+-    let i = media_ix(mut rt.host, this)
+-    rt.host.html_api.media[i].time
+-}
+-pub fn HTMLMediaElement_set_current_time(mut rt: js.Runtime, this: base.NodeId, value: f64) {
+-    let i = media_ix(mut rt.host, this)
+-    rt.host.html_api.media[i].time = value
+-}
+ pub fn HTMLMediaElement_playback_rate(mut rt: js.Runtime, this: base.NodeId) -> f64 {
+     let i = media_ix(mut rt.host, this)
+     rt.host.html_api.media[i].rate
+@@ -154,14 +118,6 @@
+     v
+ }
+ 
+-pub struct VideoPlaybackQuality { pub created: f64 = 0.0 }
+-pub fn HTMLVideoElement_get_video_playback_quality(mut rt: js.Runtime) -> Handle {
+-    let created = Performance_now(rt)
+-    add_video_playback_quality(mut rt, VideoPlaybackQuality { created })
+-}
+-pub fn VideoPlaybackQuality_creation_time(rt: js.Runtime, this: Handle) -> f64 { rt.host.slots.video_playback_quality.at[this.ix].created }
+-pub fn VideoPlaybackQuality_dropped_video_frames() -> u32 { 0 }
+-pub fn VideoPlaybackQuality_total_video_frames() -> u32 { 0 }
+ pub fn VideoPlaybackQuality_corrupted_video_frames() -> u32 { 0 }
+ 
+ pub struct TextTrack {
+@@ -296,30 +252,6 @@
+     .Some(WavMetadata { duration: data_size.to_f64() / byte_rate.to_f64(), channels, sample_rate: rate })
+ }
+ 
+-priv fn media_request(mut h: Host, n: base.NodeId) {
+-    let i = media_ix(mut h, n)
+-    h.html_api.media[i].generation += 1
+-    let generation = h.html_api.media[i].generation
+-    h.html_api.media[i].duration = std.f64.NAN
+-    h.html_api.media[i].url = ""
+-    h.html_api.media[i].network = 0
+-    // Snapshot only direct source children, in reverse so pop() tries
+-    // them in document order. A present src always takes precedence.
+-    let candidates: Vec<(base.NodeId, str)> = []
+-    if h.doc.has_attr(n, base.atom.SRC) {
+-        candidates.push((n, base.own(attr_or_empty(h.doc, n, base.atom.SRC))))
+-    } else {
+-        let child = h.doc.at(n).last
+-        while child.is_some() {
+-            if h.doc.is_element(child, base.atom.SOURCE) {
+-                candidates.push((child, base.own(attr_or_empty(h.doc, child, base.atom.SRC))))
+-            }
+-            child = h.doc.at(child).prev
+-        }
+-    }
+-    h.html_api.media[i].candidates = move candidates
+-    if !h.html_api.media[i].candidates.is_empty() { next_media_source(mut h, i, generation) }
+-}
+ 
+ priv fn source_failed(mut h: Host, i: u32, generation: u64, source: base.NodeId) {
+     if h.o.scripts && source != h.html_api.media[i].node {
+@@ -327,43 +259,4 @@
+     }
+ }
+ 
+-priv fn next_media_source(mut h: Host, i: u32, generation: u64) {
+-    let n = h.html_api.media[i].node
+-    while !h.html_api.media[i].candidates.is_empty() {
+-        let (source, src) = h.html_api.media[i].candidates.pop() ?? (n, "")
+-        if src.is_empty() { source_failed(mut h, i, generation, source); continue }
+-        let .Some(url) = h.resolve(src) else { source_failed(mut h, i, generation, source); continue }
+-        h.html_api.media[i].candidate = source
+-        h.html_api.media[i].url = url.clone()
+-        h.html_api.media[i].network = 2
+-        let cors = h.doc.has_attr(n, base.atom.CROSSORIGIN)
+-        let credentials = lower(attr_or_empty(h.doc, n, base.atom.CROSSORIGIN)) == "use-credentials"
+-        let id = h.request(net.Request {
+-            url, dest: .Media, mode: if cors { .Cors } else { .NoCors },
+-            credentials: if !cors || credentials { .Include } else { .SameOrigin },
+-            referrer: h.doc.url.clone()
+-        }, .Media { ix: i, generation })
+-        data_request(mut h, id)
+-        return
+-    }
+-    h.html_api.media[i].network = 3
+-    if h.o.scripts { h.view.scripts.media_events.push((i, generation, n, "error")) }
+-}
+ 
+-priv fn media_arrived(mut h: Host, i: u32, generation: u64, bytes: Option<Vec<u8>>) {
+-    if i >= h.html_api.media.len() || h.html_api.media[i].generation != generation { return }
+-    let n = h.html_api.media[i].node
+-    if bytes is .Some(data) && pcm_wav_metadata(data) is .Some(info) {
+-        h.html_api.media[i].duration = info.duration
+-        h.html_api.media[i].network = 1
+-        if h.o.scripts {
+-            h.view.scripts.media_events.push((i, generation, n, "durationchange"))
+-            h.view.scripts.media_events.push((i, generation, n, "loadedmetadata"))
+-        }
+-        h.html_api.media[i].candidates.clear()
+-    } else {
+-        let source = h.html_api.media[i].candidate
+-        source_failed(mut h, i, generation, source)
+-        next_media_source(mut h, i, generation)
+-    }
+-}
+diff -ruN a/pkg/engine/web/html_media_types.blood b/pkg/engine/web/html_media_types.blood
+--- a/pkg/engine/web/html_media_types.blood
++++ b/pkg/engine/web/html_media_types.blood
+@@ -1,15 +1,11 @@
+-/// Which media types a page is told it can use. Nothing is decoded here: an element stays where it is before its first
+-/// data arrives, and its poster shows. Pages ask this question to choose between a player and a message that the browser
+-/// is too old, so the answers are the ones that lead them to the player.
++/// Which media types a page is told it can use: what films.blood can play. Pages choose what to send by these answers.
+ namespace web
+ 
+ pub fn HTMLMediaElement_can_play_type(t: str) -> str {
+     let semi = t.find(";") ?? t.len()
+     let kind = t[..semi].trim().lower()
+     let bare = match kind {
+-        "video/mp4" | "video/x-m4v" | "video/3gpp" | "audio/mp4" | "audio/x-m4a" | "video/webm" | "audio/webm" | "video/x-matroska" |
+-        "video/ogg" | "audio/ogg" | "application/ogg" | "audio/wav" | "audio/x-wav" | "application/x-mpegurl" | "application/vnd.apple.mpegurl" => "maybe"
+-        "audio/mpeg" | "audio/mp3" | "audio/aac" | "audio/flac" => "probably"
++        "video/mp4" | "video/x-m4v" | "audio/mp4" | "audio/x-m4a" => "maybe"
+         _ => return ""
+     }
+     let list = media_codecs(t[semi..])
+@@ -19,16 +15,12 @@
+         let c = item.trim().lower()
+         let family = c[..c.find(".") ?? c.len()]
+         let good = match kind {
+-            "video/mp4" | "video/x-m4v" | "video/3gpp" | "audio/mp4" | "audio/x-m4a" => family is "avc1" | "avc3" | "mp4a" | "av01" | "vp09" | "flac" | "opus" | "mp3"
+-            "video/webm" | "audio/webm" | "video/x-matroska" => family is "vp8" | "vp9" | "vp09" | "av01" | "vorbis" | "opus"
+-            "video/ogg" | "audio/ogg" | "application/ogg" => family is "vorbis" | "opus" | "flac"
+-            "audio/mpeg" | "audio/mp3" => family is "mp3" | "mp4a"
+-            "audio/wav" | "audio/x-wav" => family == "1"
+-            _ => false
++            "audio/mp4" | "audio/x-m4a" => family == "mp4a"
++            _ => family is "avc1" | "mp4a"
+         }
+         if !good { return "" }
+         // A family without its profile leaves the question open.
+-        if c == family && family is "avc1" | "avc3" | "mp4a" | "av01" | "vp09" { answer = "maybe" }
++        if c == family && family is "avc1" | "mp4a" { answer = "maybe" }
+     }
+     answer
+ }
 diff -ruN a/pkg/engine/web/html_selection.blood b/pkg/engine/web/html_selection.blood
 --- a/pkg/engine/web/html_selection.blood
 +++ b/pkg/engine/web/html_selection.blood
@@ -649,7 +1028,26 @@ diff -ruN a/pkg/engine/web/loader_events.blood b/pkg/engine/web/loader_events.bl
      }
  }
  
-@@ -473,14 +473,14 @@
+@@ -307,8 +307,7 @@
+         }
+         .Script(ix) => script_response(mut h, ix, status, kind, bytes, p.head)
+         .Media { ix, generation } => {
+-            let wav = status >= 200 && status < 300 && (essence(kind) is "audio/wav" | "audio/x-wav" | "audio/wave")
+-            media_arrived(mut h, ix, generation, if wav { .Some(move bytes) } else { .None })
++            media_arrived(mut h, ix, generation, status, p.head, .Some(move bytes))
+         }
+         .Bound { .. } => {}
+     }
+@@ -396,7 +395,7 @@
+         }
+         .Media { ix, generation } => {
+             csp_redirect_note(mut h, "media-src", base.NO_NODE, blocked_url.clone())
+-            media_arrived(mut h, ix, generation, .None)
++            media_arrived(mut h, ix, generation, 0, .None, .None)
+         }
+         .Bound { .. } => {}
+     }
+@@ -473,14 +472,14 @@
      let body = std.mem.replace(mut h.view.body, std.bytes.Bytes.new())
      match h.view.shape {
          .Svg | .Xml => {
@@ -666,7 +1064,7 @@ diff -ruN a/pkg/engine/web/loader_events.blood b/pkg/engine/web/loader_events.bl
                  end_input(mut h)
                  return
              }
-@@ -495,13 +495,13 @@
+@@ -495,13 +494,13 @@
                  // conflicting charset parameter or a legacy parent.
                  h.doc.encoding = "UTF-8"
                  h.doc.encoding_named = true
@@ -715,10 +1113,37 @@ diff -ruN a/pkg/engine/web/loader_images.blood b/pkg/engine/web/loader_images.bl
          return
      }
      let k = h.pictures.items.len().to_u32()
+diff -ruN a/pkg/engine/web/nav_media.blood b/pkg/engine/web/nav_media.blood
+--- a/pkg/engine/web/nav_media.blood
++++ b/pkg/engine/web/nav_media.blood
+@@ -78,10 +78,13 @@
+     if video is .None && audio is .None { fail rt.type_error("The configuration dictionary has neither |video| nor |audio| specified and needs at least one of them.") }
+     if video is .Some(v) && !media_type("video", v.content_type) { fail rt.type_error("The video configuration dictionary is not valid.") }
+     if audio is .Some(a) && !media_type("audio", a.content_type) { fail rt.type_error("The audio configuration dictionary is not valid.") }
++    let works = decoding
++    if video is .Some(v) && HTMLMediaElement_can_play_type(v.content_type) == "" { works = false }
++    if audio is .Some(a) && HTMLMediaElement_can_play_type(a.content_type) == "" { works = false }
+     let o = rt.new_object()
+     win_put(mut rt, o, "powerEfficient", js.FALSE)
+-    win_put(mut rt, o, "smooth", js.FALSE)
+-    win_put(mut rt, o, "supported", js.FALSE)
++    win_put(mut rt, o, "smooth", if works { js.TRUE } else { js.FALSE })
++    win_put(mut rt, o, "supported", if works { js.TRUE } else { js.FALSE })
+     if decoding { win_put(mut rt, o, "keySystemAccess", js.NULL) }
+     o
+ }
 diff -ruN a/pkg/engine/web/page_render.blood b/pkg/engine/web/page_render.blood
 --- a/pkg/engine/web/page_render.blood
 +++ b/pkg/engine/web/page_render.blood
-@@ -636,7 +636,7 @@
+@@ -335,6 +335,7 @@
+     }
+     h.view.frames.for_each { node, _ => out.insert(node, layout.Replaced { w: 300.0, h: 150.0, ratio: 0.0 }) }
+     cv_sizes(h, mut out)
++    film_sizes(h, mut out)
+     out
+ }
+ 
+@@ -636,7 +637,7 @@
      let density: Map<u32,f32> = Map.new()
      h.view.images.for_each { node, use =>
          if h.pictures.by_url.get_view(h.images[use.ix].name()) is .Some(at) {
@@ -727,7 +1152,15 @@ diff -ruN a/pkg/engine/web/page_render.blood b/pkg/engine/web/page_render.blood
              if use.density != 1.0 { density.insert(node,use.density) }
          }
      }
-@@ -671,6 +671,7 @@
+@@ -649,6 +650,7 @@
+     h.view.frame_pictures.for_each { node, at => shown.push((node, at)) }
+     for i in 0..shown.len() { h.pictures.by_node.insert(shown[i].0, shown[i].1) }
+     cv_pictures(mut h)
++    film_pictures(mut h)
+     h.clock.mark("image map")
+ }
+ 
+@@ -671,6 +673,7 @@
              continue
          }
          if !sad { h.layout_for("frame") }
@@ -735,7 +1168,7 @@ diff -ruN a/pkg/engine/web/page_render.blood b/pkg/engine/web/page_render.blood
          let area = base.Rect { x: 0.0, y: 0.0, w: h.view.size.w, h: h.view.size.h }
          // Scroll offsets belong to the frame's own document.
          area.x = h.view.scroll.x
-@@ -682,6 +683,7 @@
+@@ -682,6 +685,7 @@
          }
          let map = if sad { failure_picture(area.w, area.h, h.o.scale) } else { h.paint(area, base.TRANSPARENT) }
          h.enter(me)
@@ -743,7 +1176,7 @@ diff -ruN a/pkg/engine/web/page_render.blood b/pkg/engine/web/page_render.blood
          if h.view.frame_pictures.lookup(todo[i].0) is .Some(at) {
              h.pictures.items[at] = .Pixels(move map)
          } else {
-@@ -725,6 +727,7 @@
+@@ -725,6 +729,7 @@
      h.pictures = paint.Images.new()
      h.canvases = CanvasBook {}
      h.paint_cache = paint.Cache.new()
@@ -751,7 +1184,7 @@ diff -ruN a/pkg/engine/web/page_render.blood b/pkg/engine/web/page_render.blood
      h.quiet_since = now()
      h.quiet_two_since = h.quiet_since
      h.parked.clear()
-@@ -757,6 +760,7 @@
+@@ -757,6 +762,7 @@
  pub fn Host.repaint_for_fonts(mut h: Host) -> bool {
      if !h.load_missing_fonts() { return false }
      h.paint_cache = paint.Cache.new()
@@ -759,7 +1192,7 @@ diff -ruN a/pkg/engine/web/page_render.blood b/pkg/engine/web/page_render.blood
      true
  }
  
-@@ -768,6 +772,9 @@
+@@ -768,6 +774,9 @@
      let w = std.num.max(std.f32.ceil(clip.w * scale - 0.01).to_u32(), 1)
      let rows = std.num.max(std.f32.ceil(clip.h * scale - 0.01).to_u32(), 1)
      if rows <= 131072 && w.to_u64() * rows.to_u64() <= 67108864 {

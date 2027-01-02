@@ -1,0 +1,135 @@
+/// What `movie` and the browser share to play films: times, and the sound.
+namespace programs
+
+const A_SECOND: i64 = 1000000000
+
+/// The sound that's being played. `stream` is 0 when there's none.
+struct FilmSound {
+    stream: u64
+    track: MovieTrack
+    decoder: Vec<SoundDecoder> // one, or none
+    next: u64 // which packet
+    from: i64 // when the first sound in this stream is, in the film
+    written: u64 // bytes
+    skip: u64 // moments to leave out at the start
+    place: u64 // between the last moment and the next, in parts of 48000
+    last: (f32, f32)
+    ready: Vec<u32> // pairs that weren't written yet
+    volume: f32
+}
+
+/// Where a moment of a track is in the film, in nanoseconds.
+fn film_time(t: MovieTrack, moment: i64) -> i64 {
+    let at = moment - t.start
+    let units = t.units.to_i64()
+    let seconds = at / units
+    if seconds > 1000000 || seconds < -1000000 { return 0 }
+    seconds * A_SECOND + at % units * A_SECOND / units
+}
+
+const FORMAT_H264: u64 = 0x61766331 // avc1
+
+fn format_name(format: u64) -> str {
+    if format == 0x68766331 || format == 0x68657631 { "H.265" } else if format == 0x61763031 { "AV1" } else if format == 0x76703039 { "VP9" } else { "something else" }
+}
+
+/// How far pictures are from the order they're shown in.
+fn order_depth(frames: Vec<MovieFrame>) -> u64 {
+    let places: Vec<(i64, u64)> = []
+    for i in 0..frames.len() { places.push((frames[i].shown, i)) }
+    places.sort()
+    let most: u64 = 0
+    for i in 0..places.len() { if places[i].1 > i && places[i].1 - i > most { most = places[i].1 - i } }
+    smaller(most, 16)
+}
+
+// ---- Sound ----
+
+/// Gets ready to play from this moment of the film. Returns why it can't, or nothing.
+fn start_sound(mut s: FilmSound, terminal: u64, from: i64) -> str needs { System } {
+    if s.track.kind == 0 { return "" }
+    let .Some(decoder) = new_sound_decoder(s.track.setup) else { return "its sound isn't AAC, or it's an unusual kind" }
+    s.decoder = [decoder]
+    let problem = System.call(CALL_START_SOUND, terminal, 0, 0, 0)
+    if problem != 0 { return if problem == NOT_ALLOWED { "you and the program both need the right `sound`" } else { "this machine can't play any" } }
+    s.stream = System.result()
+    s.next = 0
+    while s.next + 1 < s.track.frames.len() && film_time(s.track, s.track.frames[s.next + 1].time.to_i64()) <= from { s.next += 1 }
+    s.written = 0
+    s.place = 0
+    s.last = (0.0, 0.0)
+    s.ready = []
+    s.skip = 0
+    if s.track.frames.len() == 0 { return "" }
+    let first = film_time(s.track, s.track.frames[s.next].time.to_i64())
+    s.from = if first > from { first } else { from }
+    if first < from { s.skip = ((from - first) / 1000).to_u64() * s.decoder[0].rate / 1000000 }
+    ""
+}
+
+fn close_sound(mut s: FilmSound) needs { System } {
+    if s.stream != 0 { let _ = close_handle(s.stream) }
+    s.stream = 0
+}
+
+fn sound_left(s: FilmSound) -> u64 needs { System } { if System.call(CALL_SOUND_LEFT, s.stream, 0, 0, 0) == 0 { System.result() } else { 0 } }
+
+/// Adds a packet as pairs of 16 bits at 48,000 a second. Between two moments it draws a straight line.
+fn add_sound(mut s: FilmSound, sound: Vec<f32>, channels: u64, rate: u64) {
+    for i in 0..PACKET {
+        if s.skip > 0 { s.skip -= 1; continue }
+        let now = two_sides(sound, channels, i)
+        while s.place < 48000 {
+            let part = s.place.to_f32() / 48000.0
+            s.ready.push(sound_number((s.last.0 + (now.0 - s.last.0) * part) * s.volume) | sound_number((s.last.1 + (now.1 - s.last.1) * part) * s.volume) << 16)
+            s.place += rate
+        }
+        s.place -= 48000
+        s.last = now
+    }
+}
+
+/// From any number of channels to two. In AAC the middle one comes first, then left and right, then the ones behind you.
+fn two_sides(sound: Vec<f32>, channels: u64, i: u64) -> (f32, f32) {
+    if channels == 1 { return (sound[i], sound[i]) }
+    if channels == 2 { return (sound[i], sound[PACKET + i]) }
+    let middle = sound[i] * 0.707
+    let left = sound[PACKET + i] + middle
+    let right = sound[2 * PACKET + i] + middle
+    if channels > 4 { left += sound[3 * PACKET + i] * 0.707; right += sound[4 * PACKET + i] * 0.707 }
+    (left * 0.5, right * 0.5)
+}
+
+fn sound_number(v: f32) -> u32 {
+    let n = (v * 32767.0).to_i32()
+    ((if n > 32767 { 32767i32 } else if n < -32767 { -32767 } else { n }) & 0xffff).to_u32()
+}
+
+/// Gives the machine what's ready. It waits if there's too much already.
+fn write_sound(mut s: FilmSound) needs { System } {
+    let size = s.ready.len() * 4
+    if size == 0 { return }
+    let memory = allocate(size, HEADER, false)
+    if memory == 0 { return }
+    for i in 0..s.ready.len() { System.store32(memory + i * 4, s.ready[i].to_u64()) }
+    s.ready = []
+    let done: u64 = 0
+    while done < size {
+        if System.call(CALL_WRITE, s.stream, memory + done, size - done, 0) != 0 { close_sound(mut s); break }
+        done += System.result()
+    }
+    s.written += done
+    release(memory)
+}
+
+/// Which moment of the film you hear now.
+fn heard_at(s: FilmSound, left: u64) -> i64 {
+    let played = s.written - smaller(left, s.written)
+    s.from + (played / 4).to_i64() * 20833 + (played / 12).to_i64()
+}
+
+fn no_sound(track: MovieTrack) -> FilmSound {
+    FilmSound { stream: 0, track: track.clone(), decoder: [], next: 0, from: 0, written: 0, skip: 0, place: 0, last: (0.0, 0.0), ready: [], volume: 1.0 }
+}
+
+fn no_track() -> MovieTrack { MovieTrack { kind: 0, format: 0, units: 1, width: 0, height: 0, start: 0, setup: [], frames: [] } }

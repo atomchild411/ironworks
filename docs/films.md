@@ -1,6 +1,8 @@
 # Films
 
-`movie holiday.mp4` plays a film in the window. All of it is written in Blood: there's no FFmpeg and nothing else from outside.
+`movie holiday.mp4` plays a film in the window, and the browser plays the ones on web pages. All of it is written in Blood: there's no FFmpeg and nothing else from outside.
+
+## In a window: `movie`
 
 | To | Do this |
 |---|---|
@@ -10,6 +12,19 @@
 | Fill the screen | Click the circle next to the red one, or pick View, Fill Screen |
 | Stop | Press Escape |
 
+## On web pages
+
+Films and sound on a page play if the page has them as plain MP4 files. If the page asks for controls, the browser draws its own: play, where you
+are, how much is here already, and sound on or off. Click the picture to pause. Many pages draw controls themselves, and those work too.
+
+Nothing with sound starts by itself. It has to wait until you've clicked something on the page. Silent films may start, but only while you can see them.
+
+The browser fetches a film in pieces of 512 KB, and only a few ahead of where you are. It starts once the film is nearly in view. If a server can't
+send pieces, the whole film has to come at once, and then it can be at most 48 MB.
+
+**YouTube, Vimeo and most large sites don't work yet.** Their scripts put the film together from many small parts, which needs something the
+browser doesn't have (Media Source Extensions). Live streams need it too. WAV and MP3 on pages don't play either. Pages that ask are told so.
+
 ## What it can play
 
 MP4 files with H.264 pictures and AAC sound. That's what phones, cameras and most websites make.
@@ -18,7 +33,7 @@ It can't play these yet, and says so: H.265, VP9 and AV1, interlaced films, more
 know subtitles. Of sound stored as HE-AAC you hear only the lower half, which is duller. MP4 files made for streaming, in many small parts, don't
 work either.
 
-It may jump to a place a little before or after the one you picked. Pictures are built from the ones before them, so it has to start at one that
+`movie` may jump to a place a little before or after the one you picked. Pictures are built from the ones before them, so it has to start at one that
 stands alone.
 
 ## How it works
@@ -44,6 +59,23 @@ The sound is the clock. A gap in sound is easier to notice than a late picture, 
 The decoders only compute. They can't open files or reach the network, and `movie` only has the rights `window`, `sound` and `names:read`. A
 film comes from anywhere, so every number in it is checked. What's damaged looks or sounds wrong for a moment, and then it goes on.
 
+### In the browser
+
+The page and the decoders are on different threads, so a page doesn't have to wait for its film. They send each other messages:
+
+| File | What it does |
+|---|---|
+| `tools/browser/window/page_films.blood` | The page's side: what scripts can ask, fetching the pieces, and showing the pictures |
+| `tools/browser/window/films.blood` | The other side: keeps the pieces, decodes, plays the sound, and sends pictures when it's time for them |
+| `tools/browser/window/film_controls.blood` | The controls |
+| `programs/film_parts.blood` | Times and sound, for both programs |
+
+The page fetches the pieces itself, by the same rules as everything else on it.
+
+Pictures arrive up to three ahead, each with the moment it's due, and the page shows it then. At first the next one was only sent once the last was on
+the screen. That news had to wait until the decoder was done with another picture, so 44% of them came too late in a 1080p film, with most of the
+processor idle. Now none do.
+
 ## How it was checked
 
 The pictures have to match FFmpeg's exactly, pixel by pixel. They did for 20 films with different features, 1,280 pictures in all. Sound matches as
@@ -51,3 +83,9 @@ well as rounding allows. 900 films that were damaged on purpose didn't crash it.
 
 In Parallels with 8 cores, about 1 in 80 pictures of a 1080p film with 30 a second was left out, and 1 in 50 with 60 a second. With only one core
 it was 1 in 6, and more than a third. Smaller films don't need more than one core.
+
+The browser was tried in Parallels with 720p on 1 core, 1080p on 4, and 1080p with 60 pictures a second on 8. It left none out. The controls, pages that
+control a film with scripts, and films that are broken, missing, slow, or stop arriving were tried in QEMU, and so was the plain screen without a
+graphics card.
+
+An address that is a film itself, such as `example.com/holiday.mp4`, doesn't open yet. It has to be on a page.

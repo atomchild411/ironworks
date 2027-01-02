@@ -24,6 +24,7 @@ pub fn Page.looks(mut p: Page) -> u64 {
         h.push_u64_le(moving)
         if moving > 0 { h.push_u64_le(std.perf.now_ns()) }
     }
+    h.push_u64_le(p.host.film_edition)
     p.host.enter(back)
     std.bytes.load_u64_le(std.hash.blake3(h), 0)
 }
@@ -171,8 +172,9 @@ fn frame_is_same(mut h: Host) -> bool {
     b.push_u32_le(h.view.scroll.y.to_bits())
     for x in h.view.tree.boxes { b.push_u32_le(x.scroll_x.to_bits()); b.push_u32_le(x.scroll_y.to_bits()) }
     let s = std.bytes.load_u64_le(std.hash.blake3(b), 0)
-    let same = s == h.view.drawn_stamp && h.view.moved_nodes.is_empty() && h.view.frames.is_empty() && canvases_of(h).is_empty()
+    let same = s == h.view.drawn_stamp && !h.view.film_changed && h.view.moved_nodes.is_empty() && h.view.frames.is_empty() && canvases_of(h).is_empty()
     h.view.drawn_stamp = s
+    h.view.film_changed = false
     h.view.moved_nodes.clear()
     same
 }

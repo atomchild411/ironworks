@@ -60,6 +60,10 @@ struct Ui {
     scrolled_at: u64, wheel_at: u64,
     bar_changed: bool,
     shown: u64, // what Page.looks said of the picture in the window
+    controls: Vec<web.FilmControls>, // on the films that are in view
+    controls_shown: u64, // what they looked like
+    moved_at: u64, // when the mouse last moved
+    film_orders: Vec<web.FilmOrder>, // from tabs that closed
     is_over: bool,
 }
 const NOTHING: u64 = 0
@@ -68,7 +72,7 @@ const THE_BAR: u64 = 2
 
 fn color_from(rgb: u64) -> base.Color { base.Color { r: (rgb >> 16 & 255).to_u8(), g: (rgb >> 8 & 255).to_u8(), b: (rgb & 255).to_u8(), a: 255 } }
 
-fn between(a: base.Color, b: base.Color) -> base.Color { base.Color { r: mean(a.r, b.r), g: mean(a.g, b.g), b: mean(a.b, b.b), a: 255 } }
+fn mix_colors(a: base.Color, b: base.Color) -> base.Color { base.Color { r: mean(a.r, b.r), g: mean(a.g, b.g), b: mean(a.b, b.b), a: 255 } }
 fn mean(a: u8, b: u8) -> u8 { ((a.to_u64() + b.to_u64() * 2) / 3).to_u8() }
 
 fn look_from(e: WindowEvent) -> Look {
@@ -143,8 +147,8 @@ fn draw_bar(mut ui: Ui, page: web.Page) -> raster.Bitmap {
     let c = raster.Canvas.new(ui.width.to_u32(), BAR.to_u32())
     c.fill_rect(base.Rect { x: 0.0, y: 0.0, w: width, h: BAR }, ui.look.paper)
     let (places, at) = page.places()
-    draw_arrow(mut c, 24.0, true, if at > 0 { ui.look.ink } else { between(ui.look.dim, ui.look.paper) })
-    draw_arrow(mut c, 58.0, false, if at + 1 < places.len() { ui.look.ink } else { between(ui.look.dim, ui.look.paper) })
+    draw_arrow(mut c, 24.0, true, if at > 0 { ui.look.ink } else { mix_colors(ui.look.dim, ui.look.paper) })
+    draw_arrow(mut c, 58.0, false, if at + 1 < places.len() { ui.look.ink } else { mix_colors(ui.look.dim, ui.look.paper) })
     draw_reload(mut c, 92.0, page.is_loading(), ui.look.ink)
 
     let box = base.Rect { x: ADDRESS_LEFT, y: 7.0, w: std.f32.max(width - ADDRESS_LEFT - 10.0, 20.0), h: BAR - 14.0 }
@@ -182,7 +186,7 @@ fn draw_cross(mut c: raster.Canvas, x: f32, y: f32, s: f32, color: base.Color) {
 fn draw_tabs(mut ui: Ui) -> raster.Bitmap {
     let all = ui.width.to_f32()
     let c = raster.Canvas.new(ui.width.to_u32(), TAB_BAR.to_u32())
-    let behind = between(between(ui.look.line, ui.look.paper), ui.look.paper)
+    let behind = mix_colors(mix_colors(ui.look.line, ui.look.paper), ui.look.paper)
     c.fill_rect(base.Rect { x: 0.0, y: 0.0, w: all, h: TAB_BAR }, behind)
     c.fill_rect(base.Rect { x: 0.0, y: TAB_BAR - 1.0, w: all, h: 1.0 }, ui.look.line)
     let width = tab_width(ui)
@@ -244,6 +248,7 @@ fn close_tab(mut ui: Ui, mut pages: Vec<web.Page>, mut free: Vec<net.Handle>, at
     let after = Vec.new_linear<web.Page>()
     while pages.len_linear() > at + 1 { if move (try pages.pop_linear()) is .Ok(p) { after.push_linear(move p) } }
     if move (try pages.pop_linear()) is .Ok(p) {
+        Vec.drain_with(p.close_films(), { move o => ui.film_orders.push(move o) })
         let io = web.Page.release_io(move p)
         net.end_tab(mut io)
         free.push_linear(move io)
@@ -359,12 +364,16 @@ fn redraw(mut ui: Ui, mut page: web.Page) needs { System } {
         if ui.tabs.len() > 1 { show_bitmap(draw_tabs(mut ui), BAR.to_u64()) }
     }
     let looks = page.looks()
-    if looks == ui.shown { return }
+    ui.controls = page.film_controls()
+    let controls = controls_looks(ui, ui.controls)
+    if looks == ui.shown && controls == ui.controls_shown { return }
+    ui.controls_shown = controls
     match move (try page.screenshot(web.ShotOptions {})) {
-        .Ok(b) => show_bitmap(b, ui.top.to_u64())
+        .Ok(b) => { let all = ui.controls.clone(); show_bitmap(draw_controls(mut ui, move b, all), ui.top.to_u64()) }
         .Err(_) => ()
     }
     point_again(mut ui, mut page)
+    page.films_drawn()
     ui.shown = page.looks() // drawing works out styles, which also counts as a change
 }
 
@@ -489,6 +498,7 @@ fn handle_mouse(mut ui: Ui, mut page: web.Page, e: WindowEvent) needs { System }
     let x = e.a.to_f32()
     let y = e.b.to_f32()
     let in_bar = y < ui.top
+    if x != ui.mouse_x || y != ui.mouse_y { ui.moved_at = std.perf.now_ns() }
     ui.mouse_x = x
     ui.mouse_y = y
     if e.kind == EVENT_BUTTON_DOWN {
@@ -500,6 +510,7 @@ fn handle_mouse(mut ui: Ui, mut page: web.Page, e: WindowEvent) needs { System }
         ui.pressed_in = if in_bar { THE_BAR } else { THE_PAGE }
         if in_bar { if e.e == 1 { click_bar(mut ui, mut page, x) }; return }
         if ui.is_typing { ui.is_typing = false; ui.bar_changed = true }
+        if e.e == 1 && press_controls(mut ui, mut page, x, y) { ui.pressed_in = THE_BAR; return }
     }
     if e.kind == EVENT_BUTTON_UP && ui.pressed_in == THE_BAR { ui.pressed_in = NOTHING; return }
     if in_bar && ui.pressed_in != THE_PAGE {
@@ -793,7 +804,7 @@ fn open_popups(mut ui: Ui, mut pages: Vec<web.Page>, mut free: Vec<net.Handle>) 
     if !open_tab(mut ui, mut pages, mut free, other.url, other.alone) { go(mut ui, mut pages[at], other.url) }
 }
 
-fn run_window(mut ui: Ui, mut pages: Vec<web.Page>, mut free: Vec<net.Handle>, first: str) needs { System } {
+fn run_window(mut ui: Ui, mut pages: Vec<web.Page>, mut free: Vec<net.Handle>, orders: std.sync.Channel<web.FilmOrder>, news: std.sync.Channel<web.FilmNews>, first: str) needs { System } {
     if !open_tab(mut ui, mut pages, mut free, if first == "" { "" } else { address_from(first) }, false) { return }
     let was_loading = true
     let was_tab: u64 = 0
@@ -811,6 +822,7 @@ fn run_window(mut ui: Ui, mut pages: Vec<web.Page>, mut free: Vec<net.Handle>, f
         if pages[at].take_failure() is .Some(why) { let address = pages[at].loaded().url; show_failure(mut pages[at], address, why) }
         open_popups(mut ui, mut pages, mut free)
         let behind = work_behind(mut ui, mut pages)
+        let has_film = pass_films(mut ui, mut pages, orders, news)
         at = ui.tab
         let loading = pages[at].is_loading()
         if loading != was_loading || at != was_tab { was_loading = loading; was_tab = at; ui.bar_changed = true }
@@ -822,18 +834,48 @@ fn run_window(mut ui: Ui, mut pages: Vec<web.Page>, mut free: Vec<net.Handle>, f
         }
         now = std.perf.now_ns()
         let most = if is_gliding { MILLISECOND } else if pages[at].host.active > 0 || loading { 4 * MILLISECOND } else { 50 * MILLISECOND }
+        if has_film && most > 3 * MILLISECOND { most = 3 * MILLISECOND }
         if behind < now + most { most = if behind > now + MILLISECOND { behind - now } else { MILLISECOND } }
         wait = if wake == 0 { 0 } else if wake <= now { MILLISECOND } else if wake - now < most { wake - now } else { most }
     }
 }
 
-fn open_window(move handles: Vec<net.Handle>, first: str) -> bool needs { System } {
+/// Between the pages and the thread that plays their films. True while one plays.
+fn pass_films(mut ui: Ui, mut pages: Vec<web.Page>, orders: std.sync.Channel<web.FilmOrder>, news: std.sync.Channel<web.FilmNews>) -> bool {
+    while move (news.try_recv()) is .Ok(n) {
+        let film = web.film_in(n)
+        for i: u64 in 0..ui.tabs.len() { if pages[i].has_film(film) { pages[i].take_film_news(move n); break } }
+    }
+    let is_playing = false
+    Vec.drain_with(std.mem.take(mut ui.film_orders), { move o => { let _ = orders.send(move o) } })
+    for i: u64 in 0..ui.tabs.len() {
+        pages[i].tend_films(i == ui.tab)
+        Vec.drain_with(pages[i].take_film_orders(), { move o => { let _ = orders.send(move o) } })
+        if pages[i].has_film_playing() { is_playing = true }
+    }
+    is_playing
+}
+
+fn run_with_films(mut ui: Ui, mut pages: Vec<web.Page>, mut free: Vec<net.Handle>, first: str) needs { System, std.tasks.Tasks } {
+    let orders: std.sync.Channel<web.FilmOrder> = std.sync.Channel.unbounded()
+    let news: std.sync.Channel<web.FilmNews> = std.sync.Channel.unbounded()
+    scope {
+        let t = fork { run_films(orders, news) }
+        run_window(mut ui, mut pages, mut free, orders, news, first)
+        std.sync.Channel.close(orders)
+        std.tasks.Task.join_ok(move t)
+    }
+    orders.release()
+    news.release()
+}
+
+fn open_window(move handles: Vec<net.Handle>, first: str) -> bool needs { System, std.tasks.Tasks } {
         let free = move handles
         let ui = Ui {
             tabs: [], tab: 0, top: BAR, touched: std.perf.now_ns(), popup_link: "",
             width: 800, height: 600, look: Look { paper: base.WHITE, ink: base.BLACK, dim: base.BLACK, line: base.BLACK, accent: base.BLACK, on_accent: base.WHITE, is_dark: false },
             fonts: fonts.FontDb.new(), zoom: 1.0, is_typing: false, is_all_chosen: false, address: "", caret: 0, title: "", menus: "", is_hand: false, mouse_x: -1.0, mouse_y: -1.0, pressed_in: NOTHING,
-            clicks: 0, last_click: 0, last_x: 0.0, last_y: 0.0, left_x: 0.0, left_y: 0.0, owed_x: 0.0, owed_y: 0.0, speed_x: 0.0, speed_y: 0.0, is_trackpad: false, hurry: 60.0, scrolled_at: 0, wheel_at: 0, bar_changed: true, shown: 0, is_over: false,
+            clicks: 0, last_click: 0, last_x: 0.0, last_y: 0.0, left_x: 0.0, left_y: 0.0, owed_x: 0.0, owed_y: 0.0, speed_x: 0.0, speed_y: 0.0, is_trackpad: false, hurry: 60.0, scrolled_at: 0, wheel_at: 0, bar_changed: true, shown: 0, controls: [], controls_shown: 0, moved_at: 0, film_orders: [], is_over: false,
         }
         set_window_title(THE_TERMINAL, "Browser")
         for e in next_window_events(THE_TERMINAL, 1000 * MILLISECOND) { // the size and colours come first
@@ -841,7 +883,7 @@ fn open_window(move handles: Vec<net.Handle>, first: str) -> bool needs { System
             if e.kind == EVENT_LOOK_CHANGED { ui.look = look_from(e) }
         }
         let pages = Vec.new_linear<web.Page>()
-        run_window(mut ui, mut pages, mut free, first)
+        run_with_films(mut ui, mut pages, mut free, first)
         Vec.drain_with(move pages, { move p => web.Page.release_io(move p).leave() })
         Vec.drain_with(move free, { move h => h.leave() })
         true

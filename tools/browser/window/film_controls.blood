@@ -1,0 +1,142 @@
+/// The controls on films that ask for them: play, where it is, how long it takes, and sound on or off.
+///
+/// They're drawn on the picture of the page right before it's shown, so the page can't change them or see them.
+namespace programs
+
+const CONTROLS_HEIGHT: f32 = 36.0
+const CONTROLS_SHOW: u64 = 2500 * MILLISECOND // after the mouse moved
+const TIME_WIDTH: f32 = 96.0
+
+/// Whether its controls are in view now: always for sound, and for a film that's paused. Otherwise while you move the mouse on it.
+fn shows_controls(ui: Ui, c: web.FilmControls) -> bool {
+    c.is_audio || c.is_paused || is_on_film(ui, c) && std.perf.now_ns() - ui.moved_at < CONTROLS_SHOW
+}
+
+fn is_on_film(ui: Ui, c: web.FilmControls) -> bool {
+    let x = ui.mouse_x / ui.zoom
+    let y = (ui.mouse_y - ui.top) / ui.zoom
+    ui.mouse_x >= 0.0 && ui.mouse_y >= ui.top && x >= c.rect.x && y >= c.rect.y && x < c.rect.x + c.rect.w && y < c.rect.y + c.rect.h
+}
+
+/// The strip at the bottom, in the window's pixels below the bar.
+fn controls_strip(ui: Ui, c: web.FilmControls) -> base.Rect {
+    let w = c.rect.w * ui.zoom
+    let h = c.rect.h * ui.zoom
+    let t = if c.is_audio { h } else { std.f32.min(CONTROLS_HEIGHT, h) }
+    base.Rect { x: c.rect.x * ui.zoom, y: c.rect.y * ui.zoom + h - t, w, h: t }
+}
+
+/// Where the line is, from left to right.
+fn controls_line(s: base.Rect) -> (f32, f32) {
+    let right = s.x + s.w - 40.0
+    (s.x + 42.0, if s.w > 260.0 { right - TIME_WIDTH } else { right })
+}
+
+fn place_on_line(f: web.FilmControls, t: f64, width: f32) -> f32 { if f.length > 0.0 { width * std.f32.min((t / f.length).to_f32(), 1.0) } else { 0.0 } }
+
+fn clock_words(t: f64) -> str {
+    let s = if t > 0.0 && t < 360000.0 { (t + 0.05).to_u64() } else { 0 }
+    let m = s / 60
+    let end = "${if s % 60 < 10 { "0" } else { "" }}${s % 60}"
+    if m < 60 { "$m:$end" } else { "${m / 60}:${if m % 60 < 10 { "0" } else { "" }}${m % 60}:$end" }
+}
+
+/// Changes when the controls would look different.
+fn controls_looks(ui: Ui, all: Vec<web.FilmControls>) -> u64 {
+    let b = std.bytes.Bytes.new()
+    for c in all {
+        if !shows_controls(ui, c) { continue }
+        b.push_u32_le(c.index)
+        b.push_u64_le(if c.length > 0.0 { (c.time * 4.0).to_u64() } else { 0 })
+        b.push_u64_le(c.until.to_u64())
+        b.push_u64_le((if c.is_paused { 1u64 } else { 0 }) | (if c.is_quiet { 2 } else { 0 }) | (if c.is_waiting { 4 } else { 0 }) | (if c.has_failed { 8 } else { 0 }) | (if c.is_new { 16 } else { 0 }))
+    }
+    std.hash.fnv1a(b.view_of())
+}
+
+fn draw_controls(mut ui: Ui, move b: raster.Bitmap, all: Vec<web.FilmControls>) -> raster.Bitmap {
+    if !all.any({ c => shows_controls(ui, c) }) { return b }
+    let c = raster.Canvas.over(move b)
+    for f in all {
+        if !shows_controls(ui, f) { continue }
+        let s = controls_strip(ui, f)
+        let white = base.Color { r: 255, g: 255, b: 255, a: 255 }
+        let ink = if f.is_audio { ui.look.ink } else { white }
+        c.save()
+        c.clip_rect(base.Rect { x: f.rect.x * ui.zoom, y: f.rect.y * ui.zoom, w: f.rect.w * ui.zoom, h: f.rect.h * ui.zoom })
+        c.fill_rect(s, if f.is_audio { ui.look.paper } else { base.Color { r: 0, g: 0, b: 0, a: 150 } })
+        let y = s.y + s.h / 2.0
+        let x = s.x + 21.0
+        if f.has_failed {
+            draw_words(mut ui, mut c, "This can't be played here.", s.x + 14.0, y + 5.0, ink)
+            c.restore()
+            continue
+        }
+        draw_play(mut c, x, y, 7.0, f.is_paused, ink)
+        let (left, right) = controls_line(s)
+        if right > left {
+            let faint = base.Color { r: ink.r, g: ink.g, b: ink.b, a: 70 }
+            let here = base.Color { r: ink.r, g: ink.g, b: ink.b, a: 130 }
+            let at = place_on_line(f, f.time, right - left)
+            c.fill_rect(base.Rect { x: left, y: y - 1.5, w: right - left, h: 3.0 }, faint)
+            if f.until > f.time { c.fill_rect(base.Rect { x: left + at, y: y - 1.5, w: std.f32.max(place_on_line(f, f.until, right - left) - at, 0.0), h: 3.0 }, here) }
+            c.fill_rect(base.Rect { x: left, y: y - 1.5, w: at, h: 3.0 }, if f.is_audio { ui.look.accent } else { ink })
+            draw_dot(mut c, left + at, y, 5.0, if f.is_audio { ui.look.accent } else { ink })
+        }
+        if s.w > 260.0 { draw_words(mut ui, mut c, if f.length > 0.0 { "${clock_words(f.time)} / ${clock_words(f.length)}" } else { "" }, right + 14.0, y + 5.0, ink) }
+        draw_speaker(mut c, s.x + s.w - 20.0, y, f.is_quiet, ink)
+        if !f.is_audio && f.is_new && f.is_paused && f.rect.h * ui.zoom > 110.0 {
+            let mx = s.x + s.w / 2.0
+            let my = f.rect.y * ui.zoom + f.rect.h * ui.zoom / 2.0
+            draw_dot(mut c, mx, my, 30.0, base.Color { r: 0, g: 0, b: 0, a: 150 })
+            draw_play(mut c, mx + 1.0, my, 13.0, true, white)
+        }
+        c.restore()
+    }
+    c.finish()
+}
+
+fn draw_play(mut c: raster.Canvas, x: f32, y: f32, s: f32, is_paused: bool, color: base.Color) {
+    if is_paused { c.fill(shape_of([(x - s * 0.7, y - s), (x + s, y), (x - s * 0.7, y + s)]), .NonZero, .Solid(color), .SrcOver); return }
+    c.fill_rect(base.Rect { x: x - s * 0.8, y: y - s, w: s * 0.55, h: s * 2.0 }, color)
+    c.fill_rect(base.Rect { x: x + s * 0.25, y: y - s, w: s * 0.55, h: s * 2.0 }, color)
+}
+
+fn draw_dot(mut c: raster.Canvas, x: f32, y: f32, r: f32, color: base.Color) {
+    let ring: Vec<(f32, f32)> = []
+    for i in 0..40 { let a = i.to_f32() * 0.15708; ring.push((x + r * std.f32.cos(a), y + r * std.f32.sin(a))) }
+    c.fill(shape_of(ring), .NonZero, .Solid(color), .SrcOver)
+}
+
+/// A speaker, with waves or a cross.
+fn draw_speaker(mut c: raster.Canvas, x: f32, y: f32, is_quiet: bool, color: base.Color) {
+    c.fill(shape_of([(x - 9.0, y - 3.0), (x - 5.5, y - 3.0), (x - 1.0, y - 7.0), (x - 1.0, y + 7.0), (x - 5.5, y + 3.0), (x - 9.0, y + 3.0)]), .NonZero, .Solid(color), .SrcOver)
+    if is_quiet { draw_cross(mut c, x + 5.5, y, 3.0, color); return }
+    for r in [4.0f32, 7.5] {
+        let wave: Vec<(f32, f32)> = []
+        for i in 0..9 { let a = -0.8 + i.to_f32() * 0.2; wave.push((x + r * std.f32.cos(a), y + r * std.f32.sin(a))) }
+        for i in 0..9 { let a = 0.8 - i.to_f32() * 0.2; wave.push((x + (r + 1.4) * std.f32.cos(a), y + (r + 1.4) * std.f32.sin(a))) }
+        c.fill(shape_of(wave), .NonZero, .Solid(color), .SrcOver)
+    }
+}
+
+/// A button went down. True if the controls took it, so the page doesn't hear of it.
+fn press_controls(mut ui: Ui, mut page: web.Page, x: f32, y: f32) -> bool {
+    for f in ui.controls {
+        if !is_on_film(ui, f) || f.has_failed { continue }
+        let s = controls_strip(ui, f)
+        let down = y - ui.top
+        if down < s.y {
+            page.press_film(f.index, .Play)
+            return false // the page may want to know
+        }
+        let (left, right) = controls_line(s)
+        if x < left - 8.0 { page.press_film(f.index, .Play) }
+        else if x > s.x + s.w - 38.0 { page.press_film(f.index, .Quiet) }
+        else if x <= right + 8.0 && right > left && f.length > 0.0 {
+            page.press_film(f.index, .GoTo(std.f32.min(std.f32.max((x - left) / (right - left), 0.0), 1.0).to_f64() * f.length))
+        }
+        return true
+    }
+    false
+}
