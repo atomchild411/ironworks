@@ -22,16 +22,20 @@ Nothing with sound starts by itself. It has to wait until you've clicked somethi
 The browser fetches a film in pieces of 512 KB, and only a few ahead of where you are. It starts once the film is nearly in view. If a server can't
 send pieces, the whole film has to come at once, and then it can be at most 48 MB.
 
-**YouTube, Vimeo and most large sites don't work yet.** Their scripts put the film together from many small parts, which needs something the
-browser doesn't have (Media Source Extensions). Live streams need it too. WAV and MP3 on pages don't play either. Pages that ask are told so.
+**YouTube works**, on its own site and inside other pages. Its scripts put a film together from many small parts, and change to a sharper or smaller
+one while it plays (Media Source Extensions). Other sites that do it this way may work too, if they have H.264 pictures and AAC sound. Parts of one film can take
+up to 96 MB, and what you've seen already goes first.
+
+**Vimeo doesn't work yet.** Its films and scripts are on servers that only know TLS 1.2, and Ironworks only speaks TLS 1.3. Protected films, as on Netflix, won't
+work. WAV and MP3 on pages don't play either. Pages that ask are told so.
 
 ## What it can play
 
 MP4 files with H.264 pictures and AAC sound. That's what phones, cameras and most websites make.
 
 It can't play these yet, and says so: H.265, VP9 and AV1, interlaced films, more than 8 bits for each colour, and protected films. It doesn't
-know subtitles. Of sound stored as HE-AAC you hear only the lower half, which is duller. MP4 files made for streaming, in many small parts, don't
-work either.
+know subtitles. Of sound stored as HE-AAC you hear only the lower half, which is duller. `movie` can't play MP4 files made for streaming, in many small parts.
+The browser can, but only if a script hands them over.
 
 `movie` may jump to a place a little before or after the one you picked. Pictures are built from the ones before them, so it has to start at one that
 stands alone.
@@ -43,6 +47,7 @@ stands alone.
 | `programs/movie.blood` | The program: reads the file, keeps pictures and sound together, and listens to you |
 | `programs/film_view.blood` | Turns a picture into pixels, as large as it fits. Several cores share the work |
 | `programs/video/mp4.blood` | Finds the pictures and the sound in the file |
+| `programs/video/mp4_parts.blood` | The same for films that come in many small parts |
 | `programs/video/aac.blood` | Decodes sound |
 | `programs/video/h264.blood` | Decodes pictures: which ones to keep, and in which order |
 | `programs/video/h264_headers.blood` | The descriptions in front |
@@ -68,9 +73,18 @@ The page and the decoders are on different threads, so a page doesn't have to wa
 | `tools/browser/window/page_films.blood` | The page's side: what scripts can ask, fetching the pieces, and showing the pictures |
 | `tools/browser/window/films.blood` | The other side: keeps the pieces, decodes, plays the sound, and sends pictures when it's time for them |
 | `tools/browser/window/film_controls.blood` | The controls |
+| `tools/browser/window/media_source.blood` | What scripts use to hand over a film in parts. Only remembers what they can ask for |
+| `tools/browser/window/fed_films.blood` | Takes in the parts, keeps them in order, and finds what comes next |
 | `programs/film_parts.blood` | Times and sound, for both programs |
 
 The page fetches the pieces itself, by the same rules as everything else on it.
+
+Scripts can hand over any moment of a film in any order, take parts away, and go on in another size. So what comes next is looked up again every time.
+Another size needs a new decoder, which starts once every picture from the old one was shown. Gaps of up to a tenth of a second are played over.
+
+`media_source.idl` describes what scripts see. The engine's generator makes `gen_media_source.blood` and its tables from it, and they're in `engine.patch`.
+While a script runs, the engine hands it the page's state field by field: see `host_lend.blood`. A new field of `Host` has to be on that list, or what
+scripts change in it is lost.
 
 Pictures arrive up to three ahead, each with the moment it's due, and the page shows it then. At first the next one was only sent once the last was on
 the screen. That news had to wait until the decoder was done with another picture, so 44% of them came too late in a 1080p film, with most of the
@@ -87,5 +101,9 @@ it was 1 in 6, and more than a third. Smaller films don't need more than one cor
 The browser was tried in Parallels with 720p on 1 core, 1080p on 4, and 1080p with 60 pictures a second on 8. It left none out. The controls, pages that
 control a film with scripts, and films that are broken, missing, slow, or stop arriving were tried in QEMU, and so was the plain screen without a
 graphics card.
+
+Films in parts were compared with what Chromium says for the same pages: what's there, gaps, parts out of order or taken away, other sizes in the middle, and running
+dry. The reader gives the same frames whether a film comes whole or 13 bytes at a time, and 9,000 damaged films didn't crash it. YouTube's player was
+measured in Parallels: with 4 and 8 cores 3 pictures were left out, all at the start, and with one core 32 while the page loaded.
 
 An address that is a film itself, such as `example.com/holiday.mp4`, doesn't open yet. It has to be on a page.

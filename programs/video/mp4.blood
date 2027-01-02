@@ -9,8 +9,9 @@ const IS_SOUND: u64 = 2
 const MOST_FRAMES: u64 = 4000000 // more than a day of film
 
 /// A frame, or a piece of sound: where it is in the file, when it's decoded, and when it's shown, in the track's own units.
+/// Only films in fragments use the last two: how long it lasts, and which description its decoder needs.
 @derive(Copy)
-struct MovieFrame { at: u64, size: u64, time: u64, shown: i64, is_whole: bool }
+struct MovieFrame { at: u64, size: u64, time: u64, shown: i64, is_whole: bool, length: i64, setup: u64 }
 
 /// `setup` is what the decoder has to know first, and `units` how many units of time are in a second.
 struct MovieTrack {
@@ -220,7 +221,7 @@ fn list_frames(data: [u8], from: u64, end: u64, file_size: u64) -> Vec<MovieFram
         for _ in 0..if in_piece < count - frames.len() { in_piece } else { count - frames.len() } {
             let size = if same_size != 0 { same_size } else { big_number(data, sizes.start + 12 + frames.len() * 4, 4) }
             if at > file_size || size > file_size - at { return frames }
-            frames.push(MovieFrame { at, size, time: 0, shown: 0, is_whole: true })
+            frames.push(MovieFrame { at, size, time: 0, shown: 0, is_whole: true, length: 0, setup: 0 })
             at += size
         }
         place += 1

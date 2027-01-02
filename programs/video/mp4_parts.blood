@@ -1,0 +1,289 @@
+/// Reads films that come in fragments, which is how sites stream them.
+///
+/// First comes a box called moov that describes the tracks but has no frames. Then come pairs: a moof that says how long and how large
+/// some frames are, and an mdat with the frames. Nobody promises that they arrive in one go, so this takes any number of bytes at a time,
+/// and gives out each frame once it's all there. The bytes come from outside, so every number is checked.
+namespace programs
+
+const MOST_HEADS: u64 = 8 << 20 // bytes in a moov or moof
+const MOST_IN_FRAGMENT: u64 = 20000
+const MOST_IN_FRAME: u64 = 16 << 20
+const BOX_MOOF: u64 = 0x6d6f6f66
+const BOX_TRAF: u64 = 0x74726166
+const BOX_TFHD: u64 = 0x74666864
+const BOX_TFDT: u64 = 0x74666474
+const BOX_TRUN: u64 = 0x7472756e
+const BOX_MVEX: u64 = 0x6d766578
+const BOX_TREX: u64 = 0x74726578
+const BOX_TKHD: u64 = 0x746b6864
+const BOX_MVHD: u64 = 0x6d766864
+const BOX_MEHD: u64 = 0x6d656864
+
+/// What a track's frames are like when a fragment doesn't say.
+struct FeedTrack {
+    id: u64
+    kind: u64
+    units: u64
+    length: u64
+    size: u64
+    flags: u64
+    next: i64 // when the next fragment starts, in the track's units
+}
+
+/// A frame that's still to come: where it is in the stream, and its times in nanoseconds.
+@derive(Copy)
+struct FeedPlace { at: u64, size: u64, kind: u64, time: i64, shown: i64, length: i64, is_whole: bool }
+
+struct FeedFrame { kind: u64, time: i64, shown: i64, length: i64, is_whole: bool, data: Vec<u8> }
+
+struct Feed {
+    rest: Vec<u8> // what wasn't used yet
+    at: u64 // where that starts in the stream
+    used: u64 // how much of it is done with
+    box_end: u64 // where the box ends that it's inside of, or 0
+    places: Vec<FeedPlace>
+    next: u64 // which of them comes next
+    tracks: Vec<FeedTrack>
+    depth: u64 // how far pictures in this fragment are from the order they're shown in
+}
+
+enum FeedStep {
+    Nothing
+    /// The tracks, and how long it is in seconds, or 0.
+    Start { tracks: Vec<MovieTrack>, length: f64 }
+    Frames(Vec<FeedFrame>)
+    Damaged
+}
+
+fn new_feed() -> Feed { Feed { rest: [], at: 0, used: 0, box_end: 0, places: [], next: 0, tracks: [], depth: 0 } }
+
+fn add_to_feed(mut f: Feed, bytes: Vec<u8>) {
+    let rest = f.rest[f.used..].to_vec()
+    rest.push_bytes(bytes)
+    f.at += f.used
+    f.used = 0
+    f.rest = rest
+}
+
+/// Forgets what's half done. The next bytes start a new box.
+fn reset_feed(mut f: Feed) {
+    f.at += f.rest.len()
+    f.rest = []
+    f.used = 0
+    f.box_end = 0
+    f.places = []
+    f.next = 0
+}
+
+/// Does the next thing that's possible with what's here.
+fn step_feed(mut f: Feed) -> FeedStep {
+    while true {
+        if f.box_end != 0 {
+            let frames = frames_here(mut f)
+            if frames.len() > 0 { return .Frames(move frames) }
+            if f.box_end != 0 { return .Nothing }
+        }
+        let have = f.rest.len() - f.used
+        if have < 8 { return .Nothing }
+        let size = big_number(f.rest, f.used, 4)
+        let name = big_number(f.rest, f.used + 4, 4)
+        let head: u64 = 8
+        if size == 1 {
+            if have < 16 { return .Nothing }
+            size = big_number(f.rest, f.used + 8, 8)
+            head = 16
+        }
+        for i in 4..8 { let c = f.rest[f.used + i]; if c < 32 || c > 126 { return .Damaged } }
+        if size < head || size > 1 << 32 { return .Damaged }
+        if name != BOX_MOOV && name != BOX_MOOF {
+            f.box_end = f.at + f.used + size
+            f.used += head
+            continue
+        }
+        if size > MOST_HEADS { return .Damaged }
+        if have < size { return .Nothing }
+        let data = f.rest[f.used + head..f.used + size].to_vec()
+        let start = f.at + f.used
+        f.used += size
+        f.places = []
+        f.next = 0
+        if name == BOX_MOOF { if !read_fragment(mut f, data, start) { return .Damaged }; continue }
+        let tracks = read_start(mut f, data)
+        if tracks.len() == 0 { return .Damaged }
+        return .Start { tracks: move tracks, length: start_length(data) }
+    }
+    .Nothing
+}
+
+/// The frames of this box that are all here. Steps over what's left of it if there are none.
+fn frames_here(mut f: Feed) -> Vec<FeedFrame> {
+    let out: Vec<FeedFrame> = []
+    let have = f.at + f.rest.len()
+    let end = if have < f.box_end { have } else { f.box_end }
+    while f.next < f.places.len() {
+        let p = f.places[f.next]
+        if p.at < f.at || p.at + p.size > f.box_end && p.at < f.box_end { f.next += 1; continue } // it says something impossible
+        if p.at + p.size > end { break }
+        let from = p.at - f.at
+        out.push(FeedFrame { kind: p.kind, time: p.time, shown: p.shown, length: p.length, is_whole: p.is_whole, data: f.rest[from..from + p.size].to_vec() })
+        f.next += 1
+    }
+    // Keeps the start of one that's half here. Two tracks can take turns, so a later one may start before this.
+    let keep = end
+    for i in f.next..f.places.len() { if f.places[i].at < keep { keep = f.places[i].at } }
+    if end == f.box_end { keep = end; f.box_end = 0 }
+    if keep > f.at + f.used { f.used = keep - f.at }
+    out
+}
+
+fn read_start(mut f: Feed, data: [u8]) -> Vec<MovieTrack> {
+    let out: Vec<MovieTrack> = []
+    f.tracks = []
+    let at: u64 = 0
+    for _ in 0..64 {
+        let found = movie_box(data, at, data.len())
+        if found.end == 0 { break }
+        at = found.end
+        if found.name != BOX_TRAK { continue }
+        let track = read_track(data, found.start, found.end, 0)
+        let head = find_box(data, found.start, found.end, BOX_TKHD)
+        if track.kind == 0 || head.end == 0 { continue }
+        let id = big_number(data, head.start + if big_number(data, head.start, 1) == 1 { 20 } else { 12 }, 4)
+        f.tracks.push(FeedTrack { id, kind: track.kind, units: track.units, length: 0, size: 0, flags: 0, next: 0 })
+        out.push(move track)
+    }
+    let more = find_box(data, 0, data.len(), BOX_MVEX)
+    at = more.start
+    for _ in 0..64 {
+        let found = movie_box(data, at, more.end)
+        if found.end == 0 { break }
+        at = found.end
+        if found.name != BOX_TREX { continue }
+        for i in 0..f.tracks.len() {
+            if f.tracks[i].id != big_number(data, found.start + 4, 4) { continue }
+            f.tracks[i].length = big_number(data, found.start + 12, 4)
+            f.tracks[i].size = big_number(data, found.start + 16, 4)
+            f.tracks[i].flags = big_number(data, found.start + 20, 4)
+        }
+    }
+    out
+}
+
+/// How long the whole film is going to be, in seconds, or 0 if it doesn't say.
+fn start_length(data: [u8]) -> f64 {
+    let head = find_box(data, 0, data.len(), BOX_MVHD)
+    if head.end == 0 { return 0.0 }
+    let is_long = big_number(data, head.start, 1) == 1
+    let units = big_number(data, head.start + if is_long { 20 } else { 12 }, 4)
+    let length = if is_long { big_number(data, head.start + 24, 8) } else { big_number(data, head.start + 16, 4) }
+    let more = find_box(data, 0, data.len(), BOX_MVEX)
+    let other = find_box(data, more.start, more.end, BOX_MEHD)
+    if other.end != 0 { length = if big_number(data, other.start, 1) == 1 { big_number(data, other.start + 4, 8) } else { big_number(data, other.start + 4, 4) } }
+    if units == 0 || length >= 1 << 52 || !is_long && length == 0xffffffff { return 0.0 }
+    length.to_f64() / units.to_f64()
+}
+
+/// Writes down where the frames of a fragment are going to be. False if it can't be right.
+fn read_fragment(mut f: Feed, data: [u8], start: u64) -> bool {
+    if f.tracks.len() == 0 { return false }
+    let at: u64 = 0
+    for _ in 0..64 {
+        let found = movie_box(data, at, data.len())
+        if found.end == 0 { break }
+        at = found.end
+        if found.name == BOX_TRAF { if !read_track_part(mut f, data, found.start, found.end, start) { return false } }
+    }
+    let order: Vec<(i64, u64)> = []
+    let furthest: i64 = 0
+    for i in 0..f.places.len() {
+        let p = f.places[i]
+        if p.kind != IS_PICTURE { continue }
+        order.push((p.shown, order.len()))
+        if p.length > 0 && (p.shown - p.time) / p.length > furthest { furthest = (p.shown - p.time) / p.length }
+    }
+    let count = order.len()
+    order.sort()
+    f.depth = 0
+    for i in 0..count { if order[i].1 > i && order[i].1 - i > f.depth { f.depth = order[i].1 - i } }
+    if count < 8 && furthest > 0 { f.depth = if furthest < 8 { furthest.to_u64() } else { 8 } } // too few to see it, so this guesses high
+    if f.depth > 16 { f.depth = 16 }
+    true
+}
+
+fn read_track_part(mut f: Feed, data: [u8], from: u64, end: u64, start: u64) -> bool {
+    let head = find_box(data, from, end, BOX_TFHD)
+    if head.end == 0 { return false }
+    let id = big_number(data, head.start + 4, 4)
+    let which = f.tracks.len()
+    for i in 0..f.tracks.len() { if f.tracks[i].id == id { which = i } }
+    if which == f.tracks.len() { return true } // one that wasn't announced
+    let flags = big_number(data, head.start, 4) & 0xffffff
+    let length = f.tracks[which].length
+    let size = f.tracks[which].size
+    let kind_flags = f.tracks[which].flags
+    let at = head.start + 8
+    if flags & 1 != 0 { at += 8 } // a place in a whole file, which this isn't
+    if flags & 2 != 0 { at += 4 }
+    if flags & 8 != 0 { length = big_number(data, at, 4); at += 4 }
+    if flags & 16 != 0 { size = big_number(data, at, 4); at += 4 }
+    if flags & 32 != 0 { kind_flags = big_number(data, at, 4); at += 4 }
+    if at > head.end { return false }
+
+    let units = f.tracks[which].units
+    let kind = f.tracks[which].kind
+    let time = f.tracks[which].next
+    let clock = find_box(data, from, end, BOX_TFDT)
+    if clock.end != 0 {
+        let t = if big_number(data, clock.start, 1) == 1 { big_number(data, clock.start + 4, 8) } else { big_number(data, clock.start + 4, 4) }
+        if t >= 1 << 56 { return false }
+        time = t.to_i64()
+    }
+    let place = start
+    let b = from
+    while true {
+        let run = movie_box(data, b, end)
+        if run.end == 0 { break }
+        b = run.end
+        if run.name != BOX_TRUN { continue }
+        let has = big_number(data, run.start, 4) & 0xffffff
+        let count = big_number(data, run.start + 4, 4)
+        at = run.start + 8
+        if has & 1 != 0 { let off = signed_number(data, at); if off < 0 { return false }; place = start + off.to_u64(); at += 4 }
+        let first = kind_flags
+        if has & 4 != 0 { first = big_number(data, at, 4); at += 4 }
+        let each: u64 = (if has & 0x100 != 0 { 4u64 } else { 0 }) + (if has & 0x200 != 0 { 4u64 } else { 0 }) + (if has & 0x400 != 0 { 4u64 } else { 0 }) + (if has & 0x800 != 0 { 4u64 } else { 0 })
+        if at > run.end || count > MOST_IN_FRAGMENT || f.places.len() + count > MOST_IN_FRAGMENT || count * each > run.end - at { return false }
+        for i in 0..count {
+            let long = length
+            let large = size
+            let about = if i == 0 { first } else { kind_flags }
+            let later: i64 = 0
+            if has & 0x100 != 0 { long = big_number(data, at, 4); at += 4 }
+            if has & 0x200 != 0 { large = big_number(data, at, 4); at += 4 }
+            if has & 0x400 != 0 { about = big_number(data, at, 4); at += 4 }
+            if has & 0x800 != 0 { later = signed_number(data, at); at += 4 }
+            if large > MOST_IN_FRAME || place < start || place > start + (1 << 32) { return false }
+            let t = in_nanoseconds(time, units)
+            f.places.push(FeedPlace {
+                at: place, size: large, kind, time: t, shown: in_nanoseconds(time + later, units), length: in_nanoseconds(time + long.to_i64(), units) - t,
+                is_whole: kind != IS_PICTURE || about & 0x10000 == 0,
+            })
+            place += large
+            time += long.to_i64()
+        }
+    }
+    f.tracks[which].next = time
+    true
+}
+
+fn signed_number(data: [u8], at: u64) -> i64 {
+    let n = big_number(data, at, 4).to_i64()
+    if n >= 0x80000000 { n - 0x100000000 } else { n }
+}
+
+fn in_nanoseconds(moment: i64, units: u64) -> i64 {
+    let u = units.to_i64()
+    let seconds = moment / u
+    if seconds > 4000000000 || seconds < -4000000000 { return 0 }
+    seconds * 1000000000 + moment % u * 1000000000 / u
+}

@@ -318,8 +318,8 @@ To surf the web in a window:
 
 Click links, scroll, fill in forms, and make the window any size. Anything you type at the top that isn't an address is looked up with
 DuckDuckGo. Ctrl-L goes to the address, Alt-Left and Alt-Right go back and forward, Ctrl-R loads the page again, Ctrl-Plus and Ctrl-Minus
-make everything bigger or smaller, and Ctrl-Q closes it. It runs scripts and follows the desktop's light or dark mode. It plays films and sound on
-pages that have them as MP4 files: see [docs/films.md](docs/films.md). It can't do these yet: play films from YouTube and live streams, save a
+make everything bigger or smaller, and Ctrl-Q closes it. It runs scripts and follows the desktop's light or dark mode. It plays YouTube, and
+films and sound that pages have as MP4 files: see [docs/films.md](docs/films.md). It can't do these yet: play films from Vimeo, save a
 download, copy and paste, show Chinese, Japanese, Arabic or emoji, or open sites that don't know TLS 1.3. It forgets cookies when you close it.
 
 Ctrl-T opens a tab, and Ctrl-W closes it. To open a link in a tab, click it with the middle button or with Ctrl held, or click it with the
@@ -637,7 +637,7 @@ programs, which use handles instead. `docs/userland.md` has the plan for what co
 
 ## Limits
 
-- The browser can't play YouTube, Vimeo and other films that are sent in many small parts. Plain MP4 files work.
+- The browser plays YouTube and plain MP4 files, but not Vimeo: its servers only know TLS 1.2.
 - Wait for every thread you start, once. Until then its memory can't be used again.
 - The functions marked `signal_safe` have no crash recovery: a failed check in one stops the machine with a CPU fault.
 - A thread that crashes loses about 2 MB of memory until Ironworks restarts, because Blood's runtime doesn't give it back.

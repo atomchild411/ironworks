@@ -55,6 +55,18 @@ struct Reel {
     redraw: bool
     late: u64 // pictures that were left out, because it was time for the next already
     told_at: u64
+    // Only for films that a script hands over. See fed_films.blood.
+    is_fed: bool
+    feeds: Vec<ReelFeed>
+    setups: Vec<FeedSetup>
+    decoder_setup: u64
+    sound_setup: u64
+    names: u64 // of frames, so that each has another
+    is_all: bool // nothing more is coming
+    last_time: i64 // of the frame that was decoded last
+    last_length: i64
+    has_switched: bool // the decoder is new, but the picture on the screen isn't
+    lacks_sound: bool
 }
 
 fn new_reel(film: u64) -> Reel {
@@ -64,6 +76,8 @@ fn new_reel(film: u64) -> Reel {
         is_playing: false, is_running: false, is_seeking: false, from: 0, sound: no_sound(no_track()), can_sound: true,
         view: FilmView { pixels: 0, width: 0, height: 0, left: 0, top: 0, across: 0, down: 0, red_first: true, columns: [] },
         size: (0, 0), is_seen: false, out: 0, redraw: false, late: 0, told_at: 0,
+        is_fed: false, feeds: [], setups: [], decoder_setup: NO_SETUP, sound_setup: NO_SETUP, names: 0, is_all: false, last_time: NOWHERE, last_length: 0,
+        has_switched: false, lacks_sound: false,
     }
 }
 
@@ -77,7 +91,7 @@ fn run_films(orders: std.sync.Channel<web.FilmOrder>, news: std.sync.Channel<web
             let order: Option<web.FilmOrder> = if first && wait > 0 { match move (orders.recv_timeout(wait)) { .Ok(o) => .Some(o), _ => .None } } else { match move (orders.try_recv()) { .Ok(o) => .Some(o), _ => .None } }
             first = false
             let .Some(o) = move order else { break }
-            take_order(mut reels, move o)
+            take_order(mut reels, move o, news)
         }
         wait = IDLE
         for i in 0..reels.len() {
@@ -89,9 +103,25 @@ fn run_films(orders: std.sync.Channel<web.FilmOrder>, news: std.sync.Channel<web
     for i in 0..reels.len() { end_reel(mut reels[i]) }
 }
 
-fn take_order(mut reels: Vec<Reel>, move o: web.FilmOrder) needs { System } {
+fn take_order(mut reels: Vec<Reel>, move o: web.FilmOrder, news: std.sync.Channel<web.FilmNews>) needs { System } {
     match o {
         .Open(film) => reels.push(new_reel(film))
+        .OpenFed(film) => reels.push(new_fed_reel(film))
+        .AddFeed { film, feed } => { if reel_of(reels, film) is .Some(i) { add_feed(mut reels[i], feed) } }
+        .DropFeed { film, feed } => { if reel_of(reels, film) is .Some(i) { drop_feed(mut reels[i], feed); open_fed(mut reels[i], news) } }
+        .Feed { film, feed, serial, bytes, how } => { if reel_of(reels, film) is .Some(i) { feed_reel(mut reels[i], news, feed, serial, bytes, how) } }
+        .ResetFeed { film, feed } => {
+            let .Some(i) = reel_of(reels, film) else { return }
+            if feed_of(reels[i], feed) is .Some(k) { reset_feed(mut reels[i].feeds[k].feed); reels[i].feeds[k].needs_whole = true }
+        }
+        .Cut { film, feed, serial, from, until } => {
+            let .Some(i) = reel_of(reels, film) else { return }
+            let .Some(k) = feed_of(reels[i], feed) else { return }
+            if until > from { cut_feed(mut reels[i], k, from, until) } else { drop_played(mut reels[i], k) }
+            tell_feed(reels[i], k, news, serial, "", 0.0)
+        }
+        .AllFed { film, is_all } => { if reel_of(reels, film) is .Some(i) { reels[i].is_all = is_all } }
+        .Length { film, length } => { if reel_of(reels, film) is .Some(i) { reels[i].length = if length >= 0.0 && length < 4000000000.0 { (length * 1000000000.0).to_i64() } else { NEVER } } }
         .Close(film) => {
             let .Some(i) = reel_of(reels, film) else { return }
             end_reel(mut reels[i])
@@ -156,6 +186,7 @@ fn take_data(mut r: Reel, at: u64, total: u64, bytes: Vec<u8>) {
 
 /// A part of the file, if it's here. If not, that's what to ask for next.
 fn take_part(mut r: Reel, at: u64, size: u64) -> Option<Vec<u8>> {
+    if r.is_fed { return .Some(r.pieces.get_cloned(at) ?? []) }
     let out: Vec<u8> = []
     if size == 0 || at >= r.total || size > r.total - at { return .Some(out) }
     let first = at / FILM_PART
@@ -177,7 +208,7 @@ fn reading_at(r: Reel) -> u64 {
 
 /// What's needed comes first, and then what comes after it, while it's playing.
 fn ask_for_more(mut r: Reel, news: std.sync.Channel<web.FilmNews>) needs { System } {
-    if r.is_asked || r.is_over { return }
+    if r.is_asked || r.is_over || r.is_fed { return }
     let want = r.missing
     if want.is_none() && r.is_open && r.is_playing && !r.is_whole {
         let here = reading_at(r) / FILM_PART
@@ -260,15 +291,24 @@ fn seconds(t: i64) -> f64 { t.to_f64() / 1000000000.0 }
 fn run_reel(mut r: Reel, news: std.sync.Channel<web.FilmNews>) -> u64 needs { System, std.tasks.Tasks } {
     r.missing = .None
     if r.is_over { return IDLE }
+    if !r.is_open && r.is_fed { return IDLE }
     if !r.is_open { open_reel(mut r, news); return if r.is_open { 0 } else { 20000000 } }
     // Nobody sees or hears it, so it can wait.
     let is_active = r.is_playing && (r.is_seen || r.sound.stream != 0 || r.sound.volume > 0.0 && r.can_sound)
     let has_pictures = r.decoder.len() > 0
-    let has_more = r.next < r.track.frames.len()
+    let state: FedState = if !has_pictures { .Over } else if r.is_fed { find_picture(mut r) } else if r.next < r.track.frames.len() { .Here } else { .Over }
+    // Another size needs another decoder, and that has to wait until everything from this one was shown.
+    let is_changing = r.is_fed && state is .Here && r.track.frames[r.next].setup != r.decoder_setup
+    if is_changing && (r.waiting.len() == 0 || r.is_seeking) {
+        if !change_decoder(mut r, news, r.track.frames[r.next].setup) { return IDLE }
+        is_changing = false
+    }
+    if r.is_fed && state is .Missing { r.missing = .Some(0) }
+    let has_more = !is_changing && !(state is .Over)
     // A film that's paused shows its first picture, but there's no need to decode more.
-    let wants_more = has_more && r.waiting.len() < r.order_depth + 4 && (is_active || r.is_seen && r.shown.is_none())
+    let wants_more = has_more && state is .Here && r.waiting.len() < r.order_depth + 4 && (is_active || (r.is_seen || r.is_fed && r.is_seeking) && r.shown.is_none())
     let did_some = wants_more && decode_for(mut r)
-    has_more = r.next < r.track.frames.len()
+    if !r.is_fed { has_more = r.next < r.track.frames.len() }
     if is_active { start_running(mut r, news, has_more); if r.is_running { play_sound(mut r) } } else { r.is_running = false }
     move_clock(mut r)
     show_next(mut r, news, has_more)
@@ -277,7 +317,7 @@ fn run_reel(mut r: Reel, news: std.sync.Channel<web.FilmNews>) -> u64 needs { Sy
     if r.is_playing && now > r.told_at + TELL_TIME { r.told_at = now; let _ = news.send(.Time { film: r.film, time: seconds(time_now(r)), until: seconds(here_until(r)), late: r.late.to_u32() }) }
     if !is_active { return if did_some || r.redraw && r.out < MOST_OUT { 0 } else if r.missing.is_some() || r.out > 0 { 10000000 } else { IDLE } }
 
-    let sound_over = r.sound.stream == 0 || r.sound.next >= r.sound.track.frames.len() && sound_left(r.sound) == 0
+    let sound_over = r.sound.stream == 0 || !r.lacks_sound && r.sound.next >= r.sound.track.frames.len() && sound_left(r.sound) == 0
     let is_done = if has_pictures { !has_more && r.waiting.len() == 0 && r.clock >= r.length } else { r.clock >= r.length }
     if r.is_running && is_done && sound_over {
         r.is_playing = false
@@ -288,7 +328,7 @@ fn run_reel(mut r: Reel, news: std.sync.Channel<web.FilmNews>) -> u64 needs { Sy
         return IDLE
     }
     // It ran dry.
-    if r.is_running && r.missing.is_some() && (if has_pictures { r.waiting.len() <= r.order_depth } else { sound_left(r.sound) == 0 }) {
+    if r.is_running && r.is_fed && r.lacks_sound && sound_left(r.sound) == 0 || r.is_running && r.missing.is_some() && (if has_pictures { r.waiting.len() <= r.order_depth } else { sound_left(r.sound) == 0 }) {
         r.is_running = false
         let _ = news.send(.Stalled(r.film))
     }
@@ -304,7 +344,7 @@ fn time_now(r: Reel) -> i64 { if r.clock < 0 { 0 } else if r.clock > r.length { 
 
 /// How far it can play with what's here.
 fn here_until(r: Reel) -> i64 {
-    if r.is_whole { return r.length }
+    if r.is_whole || r.is_fed { return r.length }
     let k = reading_at(r) / FILM_PART
     while r.pieces.contains(k) { k += 1 }
     if k * FILM_PART >= r.total { return r.length }
@@ -321,6 +361,8 @@ fn here_until(r: Reel) -> i64 {
 /// Decodes a picture. False if it isn't here yet.
 fn decode_for(mut r: Reel) -> bool needs { System } {
     let f = r.track.frames[r.next]
+    r.last_time = f.time.to_i64()
+    r.last_length = f.length
     if f.size > 32 << 20 { r.next += 1; return true }
     let .Some(data) = take_part(mut r, f.at, f.size) else { return false }
     r.next += 1
@@ -346,10 +388,14 @@ fn decode_for(mut r: Reel) -> bool needs { System } {
 fn start_running(mut r: Reel, news: std.sync.Channel<web.FilmNews>, has_more: bool) needs { System } {
     if r.is_running { return }
     if r.decoder.len() > 0 {
-        if r.is_seen && r.shown.is_none() || r.waiting.len() < r.order_depth + 2 && has_more { return }
-    } else {
+        if r.is_seen && r.shown.is_none() && !r.has_switched || r.waiting.len() < r.order_depth + 2 && has_more { return }
+    } else if !r.is_fed {
         let n = r.sound.next
         if n < r.sound.track.frames.len() { let f = r.sound.track.frames[n]; if take_part(mut r, f.at, f.size).is_none() { return } }
+    }
+    if r.is_fed {
+        r.lacks_sound = r.can_sound && r.sound.volume > 0.0 && find_sound(mut r) is .Missing
+        if r.lacks_sound && (r.sound.stream == 0 || sound_left(r.sound) == 0) { return }
     }
     r.is_running = true
     r.clock_set = ask_machine(ASK_CLOCK)
@@ -361,10 +407,17 @@ fn play_sound(mut r: Reel) needs { System } {
     if !r.can_sound { return }
     if r.sound.stream == 0 {
         if r.sound.volume <= 0.0 || r.clock >= r.length { return }
-        if start_sound(mut r.sound, THE_TERMINAL, r.clock) != "" { r.can_sound = false; return }
+        if !r.is_fed && start_sound(mut r.sound, THE_TERMINAL, r.clock) != "" { r.can_sound = false; return }
     }
     for _ in 0..16 {
-        if sound_left(r.sound) > SOUND_AHEAD || r.sound.next >= r.sound.track.frames.len() { return }
+        if r.sound.stream != 0 && sound_left(r.sound) > SOUND_AHEAD { return }
+        if r.is_fed {
+            let state = find_sound(mut r)
+            r.lacks_sound = state is .Missing
+            if !(state is .Here) { return }
+            if !ready_sound(mut r) { r.can_sound = false; return }
+        }
+        if r.sound.next >= r.sound.track.frames.len() { return }
         let f = r.sound.track.frames[r.sound.next]
         let .Some(data) = take_part(mut r, f.at, smaller(f.size, 65536)) else { return }
         r.sound.next += 1
@@ -384,7 +437,7 @@ fn move_clock(mut r: Reel) needs { System } {
     r.clock_set = now
     if !r.is_running || r.sound.stream == 0 { return }
     let left = sound_left(r.sound)
-    if left == 0 && r.sound.next >= r.sound.track.frames.len() { return } // the sound is over, so the machine's clock goes on
+    if left == 0 && !r.lacks_sound && r.sound.next >= r.sound.track.frames.len() { return } // the sound is over, so the machine's clock goes on
     let off = heard_at(r.sound, left) - r.clock
     if off > 60000000 || off < -60000000 { r.clock += off } else { r.clock += off / 16 }
 }
@@ -392,11 +445,11 @@ fn move_clock(mut r: Reel) needs { System } {
 /// Sends the next picture a little before it's time for it, so the page can show it in time even while this decodes. Lets go of the ones before it.
 fn show_next(mut r: Reel, news: std.sync.Channel<web.FilmNews>, has_more: bool) needs { System, std.tasks.Tasks } {
     if r.decoder.len() == 0 {
-        if r.is_seeking { r.is_seeking = false; let _ = news.send(.Sought { film: r.film, time: seconds(time_now(r)) }) }
+        if r.is_seeking && !(r.is_fed && r.can_sound && find_sound(mut r) is .Missing) { r.is_seeking = false; let _ = news.send(.Sought { film: r.film, time: seconds(time_now(r)) }) }
         return
     }
     let is_new = false
-    let at_once = r.shown.is_none() // even while it's paused
+    let at_once = r.shown.is_none() && !(r.has_switched && r.is_running) // even while it's paused
     while r.waiting.len() > 0 && (!has_more || r.waiting.len() > r.order_depth) {
         let first = r.waiting[0]
         if !at_once {
@@ -406,6 +459,7 @@ fn show_next(mut r: Reel, news: std.sync.Channel<web.FilmNews>, has_more: bool) 
         if r.shown is .Some(old) { r.decoder[0].kept[old].waiting = false }
         r.shown = .Some(first.1)
         r.shown_at = first.0
+        r.has_switched = false
         let rest: Vec<(i64, u64)> = []
         for i in 1..r.waiting.len() { rest.push(r.waiting[i]) }
         r.waiting = rest
@@ -463,6 +517,14 @@ fn move_reel(mut r: Reel, to: f64) needs { System } {
     let n = r.sound.track.frames.len()
     r.sound.next = 0
     while r.sound.next + 1 < n && film_time(r.sound.track, r.sound.track.frames[r.sound.next + 1].time.to_i64()) <= target { r.sound.next += 1 }
+    if r.is_fed {
+        r.last_time = NOWHERE
+        if r.decoder.len() > 0 { for k in 0..r.decoder[0].kept.len() { r.decoder[0].kept[k].waiting = false } }
+        r.waiting = []
+        r.shown = .None
+        r.has_switched = false
+        return
+    }
     if r.decoder.len() == 0 { return }
     let found: u64 = 0
     for i in 0..r.track.frames.len() {

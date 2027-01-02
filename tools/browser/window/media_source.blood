@@ -1,0 +1,446 @@
+/// `MediaSource`: films that a script hands over in parts, as YouTube and Vimeo do.
+///
+/// Nothing is kept here but what scripts can ask for. What they hand over goes on as orders, and fed_films.blood answers with what's
+/// there then. Until that answer comes, a buffer is `updating`. Events wait in a list, because most happen while no script runs.
+namespace web
+
+/// How much one buffer can hold. A page that wants more has to take something away first.
+pub const MOST_FED: u64 = 96 << 20
+const MOST_FEEDS: u64 = 8 // in one film
+const NO_SOURCE: u32 = 0xffffffff
+const A_SECOND: f64 = 1000000000.0
+
+/// How a part is put in. Times are in nanoseconds.
+@derive(Copy)
+pub struct FeedRules { pub offset: i64, pub from: i64, pub until: i64, pub in_a_row: bool }
+
+pub struct FilmSource {
+    pub film: u64 = 0 // that it's attached to, or 0
+    pub media: u32 = 0
+    pub state: u8 = 0 // closed, open, ended
+    pub duration: f64 = std.f64.NAN
+    pub root: js.Root
+    pub doc: u32 = 0
+    pub feeds: Vec<FilmFeed> = []
+}
+
+pub struct FilmFeed {
+    pub root: js.Root
+    pub is_gone: bool = false
+    pub is_updating: bool = false
+    pub serial: u64 = 0 // an answer to an older order doesn't count
+    pub has_start: bool = false
+    pub parts: Vec<(f64, f64)> = []
+    pub size: u64 = 0
+    pub offset: f64 = 0.0
+    pub from: f64 = 0.0
+    pub until: f64 = std.f64.INFINITY
+    pub in_a_row: bool = false
+}
+
+/// `once` means nothing else needs the target, so it can go afterwards.
+pub struct FedEvent { pub doc: u32, pub target: js.Root, pub name: str, pub once: bool }
+
+/// The objects only know which one they are.
+pub struct MediaSource { pub source: u32 = NO_SOURCE, pub list: js.Value = js.UNDEFINED }
+pub struct SourceBuffer { pub source: u32 = NO_SOURCE, pub feed: u32 = 0 }
+pub struct SourceBufferList { pub source: u32 = NO_SOURCE }
+pub fn MediaSource.trace(m: MediaSource, mut t: Trace) { t.value(m.list) }
+
+fn fed_event(mut h: Host, source: u32, feed: Option<u32>, name: str) {
+    let s: view FilmSource = h.html_api.sources[source]
+    let target = if feed is .Some(k) { s.feeds[k].root } else { s.root }
+    let doc = s.doc
+    h.html_api.fed_events.push(FedEvent { doc, target, name: name.clone(), once: false })
+}
+
+pub fn Page.has_fed_events(p: Page) -> bool { let d = p.host.at; p.host.html_api.fed_events.any({ e => e.doc == d }) }
+
+/// Calls the page's listeners.
+fn films_turn(mut rt: js.Runtime) {
+    let here = rt.host.at
+    let all = std.mem.take(mut rt.host.html_api.fed_events)
+    let later: Vec<FedEvent> = []
+    let now: Vec<FedEvent> = []
+    Vec.drain_with(move all, { move e => if e.doc == here { now.push(move e) } else { later.push(move e) } })
+    rt.host.html_api.fed_events = move later
+    for e in now {
+        let target = unwrap(rt, rt.rooted(e.target))
+        if !target.is_none() { let _ = fire_event(mut rt, target, e.name, false, false, false) }
+        if e.once { rt.unroot(e.target) }
+    }
+}
+
+// ---- Being attached to a film on the page ----
+
+/// The one that an address made by `createObjectURL` stands for.
+fn handed_source(h: Host, url: str) -> Option<u32> {
+    if !url.starts_with("blob:") { return .None }
+    h.html_api.source_urls.lookup(strip_fragment(url))
+}
+
+/// False if it's in use already.
+fn attach_source(mut h: Host, i: u32, source: u32) -> bool {
+    if h.html_api.sources[source].state != 0 || h.html_api.sources[source].doc != h.at { return false }
+    h.film_count += 1
+    let film = h.io.next_id >> 48 << 48 | h.film_count
+    h.html_api.sources[source].film = film
+    h.html_api.sources[source].media = i
+    h.html_api.sources[source].state = 1
+    h.html_api.media[i].film.film = film
+    h.html_api.media[i].film.source_number = .Some(source)
+    h.film_orders.push(.OpenFed(film))
+    fed_event(mut h, source, .None, "sourceopen")
+    true
+}
+
+fn detach_source(mut h: Host, i: u32) {
+    let .Some(source) = h.html_api.media[i].film.source_number else { return }
+    h.html_api.media[i].film.source_number = .None
+    if source.to_u64() >= h.html_api.sources.len() || h.html_api.sources[source].film != h.html_api.media[i].film.film { return }
+    h.html_api.sources[source].film = 0
+    h.html_api.sources[source].state = 0
+    h.html_api.sources[source].duration = std.f64.NAN
+    let doc = h.html_api.sources[source].doc
+    for k in 0..h.html_api.sources[source].feeds.len() {
+        if h.html_api.sources[source].feeds[k].is_gone { continue }
+        h.html_api.sources[source].feeds[k].is_gone = true
+        h.html_api.sources[source].feeds[k].is_updating = false
+        h.html_api.sources[source].feeds[k].parts = []
+        // Nothing happens on it anymore.
+        let root = h.html_api.sources[source].feeds[k].root
+        h.html_api.fed_events.push(FedEvent { doc, target: root, name: "", once: true })
+    }
+    fed_event(mut h, source, .None, "sourceclose")
+}
+
+/// The film answered an order.
+fn hear_fed(mut h: Host, i: u32, feed: u32, serial: u64, problem: str, has_start: bool, length: f64, move parts: Vec<(f64, f64)>, size: u64) {
+    let .Some(source) = h.html_api.media[i].film.source_number else { return }
+    if feed.to_u64() >= h.html_api.sources[source].feeds.len() || h.html_api.sources[source].feeds[feed].is_gone { return }
+    h.html_api.sources[source].feeds[feed].parts = move parts
+    h.html_api.sources[source].feeds[feed].size = size
+    h.html_api.sources[source].feeds[feed].has_start = has_start
+    if has_start && std.f64.is_nan(h.html_api.sources[source].duration) { set_source_length(mut h, source, if length > 0.0 { length } else { std.f64.INFINITY }) }
+    let end = last_moment(h, source)
+    if end > h.html_api.sources[source].duration { set_source_length(mut h, source, end) }
+    if !h.html_api.media[i].film.is_seeking && has_length(h, i) && fed_ahead(h, i) > 0.0 { first_data(mut h, i) }
+    if serial != 0 && serial == h.html_api.sources[source].feeds[feed].serial && h.html_api.sources[source].feeds[feed].is_updating {
+        h.html_api.sources[source].feeds[feed].is_updating = false
+        fed_event(mut h, source, .Some(feed), if problem == "" { "update" } else { "error" })
+        fed_event(mut h, source, .Some(feed), "updateend")
+    }
+    if problem != "" {
+        h.note("A film can't be played: $problem.")
+        fail_source(mut h, source)
+    } else if !h.html_api.media[i].film.is_paused || h.html_api.media[i].film.is_seeking { film_event(mut h, i, "progress") }
+}
+
+fn fail_source(mut h: Host, source: u32) {
+    let i = h.html_api.sources[source].media
+    h.html_api.sources[source].state = 2
+    fed_event(mut h, source, .None, "sourceended")
+    h.html_api.media[i].film.has_failed = true
+    pause_film(mut h, i)
+    film_event(mut h, i, "error")
+}
+
+fn set_source_length(mut h: Host, source: u32, length: f64) {
+    if h.html_api.sources[source].duration == length { return }
+    h.html_api.sources[source].duration = length
+    let film = h.html_api.sources[source].film
+    if film == 0 { return }
+    h.film_orders.push(.Length { film, length })
+    let i = h.html_api.sources[source].media
+    if !has_length(h, i) { return } // it hears of it once it's ready
+    h.html_api.media[i].duration = length
+    film_event(mut h, i, "durationchange")
+    if h.html_api.media[i].time > length { seek_film(mut h, i, length) }
+}
+
+fn last_moment(h: Host, source: u32) -> f64 {
+    let end: f64 = 0.0
+    for f in h.html_api.sources[source].feeds { if !f.is_gone && f.parts.len() > 0 && f.parts[f.parts.len() - 1].1 > end { end = f.parts[f.parts.len() - 1].1 } }
+    end
+}
+
+/// What's in both lists.
+pub fn common_parts(a: Vec<(f64, f64)>, b: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
+    let out: Vec<(f64, f64)> = []
+    let i: u64 = 0
+    let k: u64 = 0
+    while i < a.len() && k < b.len() {
+        let from = if a[i].0 > b[k].0 { a[i].0 } else { b[k].0 }
+        let until = if a[i].1 < b[k].1 { a[i].1 } else { b[k].1 }
+        if until > from { out.push((from, until)) }
+        if a[i].1 < b[k].1 { i += 1 } else { k += 1 }
+    }
+    out
+}
+
+/// What can be played: where every buffer has something.
+fn fed_parts(h: Host, source: u32) -> Vec<(f64, f64)> {
+    let out: Vec<(f64, f64)> = []
+    let is_first = true
+    let end = last_moment(h, source)
+    for f in h.html_api.sources[source].feeds {
+        if f.is_gone { continue }
+        let parts = f.parts.clone()
+        // Pictures and sound seldom end at the same moment.
+        if h.html_api.sources[source].state == 2 && parts.len() > 0 { let last = parts.len() - 1; parts[last] = (parts[last].0, end) }
+        out = if is_first { parts } else { common_parts(out, parts) }
+        is_first = false
+    }
+    out
+}
+
+/// How many seconds from now can be played without a break.
+fn fed_ahead(h: Host, i: u32) -> f64 {
+    let .Some(source) = h.html_api.media[i].film.source_number else { return 0.0 }
+    let now = h.html_api.media[i].time
+    for p in fed_parts(h, source) { if p.0 <= now + 0.3 && p.1 > now { return p.1 - now } }
+    0.0
+}
+
+// ---- What scripts ask ----
+
+fn add_film_source(mut rt: js.Runtime, root: js.Root) -> u32 {
+    let doc = rt.host.at
+    rt.host.html_api.sources.push(FilmSource { root, doc })
+    rt.host.html_api.sources.len().to_u32() - 1
+}
+
+pub fn MediaSource_new(mut rt: js.Runtime) -> Handle {
+    let h = add_media_source(mut rt, MediaSource {})
+    let v = wrap_media_source(mut rt, h)
+    // It stays until the page goes, because a film can be attached to it at any time. It's small.
+    let root = rt.root(v)
+    let source = add_film_source(mut rt, root)
+    let l = add_source_buffer_list(mut rt, SourceBufferList { source })
+    let list = wrap_source_buffer_list(mut rt, l)
+    rt.host.slots.media_source.at[h.ix].source = source
+    rt.host.slots.media_source.at[h.ix].list = list
+    h
+}
+
+pub fn MediaSource_is_type_supported(t: str) -> bool { can_feed(t) }
+
+/// Only what fed_films.blood can play. Sites choose what to send by this.
+fn can_feed(t: str) -> bool {
+    let semi = t.find(";") ?? return false
+    if HTMLMediaElement_can_play_type(t) == "" { return false }
+    let list = media_codecs(t[semi..])
+    if list.is_empty() { return false }
+    for item in list.split(",") {
+        let c = item.trim().lower()
+        // H.264 in the profiles with 8 bits for each colour, and ordinary AAC. Of HE-AAC it can only play half.
+        if c.starts_with("avc1.") { if c.len() < 11 || !(c[5..7] is "42" | "4d" | "58" | "64") { return false } }
+        else if c != "mp4a.40.2" { return false }
+    }
+    true
+}
+
+fn source_ix(rt: js.Runtime, this: Handle) -> u32 { rt.host.slots.media_source.at[this.ix].source }
+
+pub fn MediaSource_source_buffers(mut rt: js.Runtime, this: Handle) -> Handle { Handle { ix: unwrap(rt, rt.host.slots.media_source.at[this.ix].list).ix } }
+pub fn MediaSource_active_source_buffers(mut rt: js.Runtime, this: Handle) -> Handle { Handle { ix: unwrap(rt, rt.host.slots.media_source.at[this.ix].list).ix } }
+pub fn MediaSource_ready_state(rt: js.Runtime, this: Handle) -> ReadyState {
+    match rt.host.html_api.sources[source_ix(rt, this)].state { 0 => .Closed, 1 => .Open, _ => .Ended }
+}
+pub fn MediaSource_duration(rt: js.Runtime, this: Handle) -> f64 { rt.host.html_api.sources[source_ix(rt, this)].duration }
+
+fn is_source_busy(h: Host, source: u32) -> bool { h.html_api.sources[source].feeds.any({ f => !f.is_gone && f.is_updating }) }
+
+pub fn MediaSource_set_duration(mut rt: js.Runtime, this: Handle, value: f64) fails { js.Throw } {
+    let source = source_ix(rt, this)
+    if value < 0.0 || std.f64.is_nan(value) { fail rt.type_error("The duration has to be 0 or more") }
+    if rt.host.html_api.sources[source].state != 1 || is_source_busy(rt.host, source) || value < last_moment(rt.host, source) - 0.001 { fail html_error(mut rt, "InvalidStateError") }
+    set_source_length(mut rt.host, source, value)
+}
+
+pub fn MediaSource_add_source_buffer(mut rt: js.Runtime, this: Handle, kind: str) -> Handle fails { js.Throw } {
+    let source = source_ix(rt, this)
+    if kind == "" { fail rt.type_error("The type is empty") }
+    if !can_feed(kind) { fail html_error(mut rt, "NotSupportedError") }
+    if rt.host.html_api.sources[source].state != 1 { fail html_error(mut rt, "InvalidStateError") }
+    if rt.host.html_api.sources[source].feeds.count({ f => !f.is_gone }) >= MOST_FEEDS { fail html_error(mut rt, "QuotaExceededError") }
+    let feed = rt.host.html_api.sources[source].feeds.len().to_u32()
+    let h = add_source_buffer(mut rt, SourceBuffer { source, feed })
+    let v = wrap_source_buffer(mut rt, h)
+    let root = rt.root(v)
+    rt.host.html_api.sources[source].feeds.push(FilmFeed { root })
+    let film = rt.host.html_api.sources[source].film
+    rt.host.film_orders.push(.AddFeed { film, feed })
+    list_event(mut rt, this, "addsourcebuffer")
+    h
+}
+
+fn list_event(mut rt: js.Runtime, this: Handle, name: str) {
+    let list = rt.host.slots.media_source.at[this.ix].list
+    let target = rt.root(list)
+    let doc = rt.host.at
+    rt.host.html_api.fed_events.push(FedEvent { doc, target, name: name.clone(), once: true })
+}
+
+pub fn MediaSource_remove_source_buffer(mut rt: js.Runtime, this: Handle, buffer: Handle) fails { js.Throw } {
+    let source = source_ix(rt, this)
+    let b = buffer_ix(rt, buffer)
+    if b.0 != source || rt.host.html_api.sources[source].feeds[b.1].is_gone { fail html_error(mut rt, "NotFoundError") }
+    stop_updating(mut rt.host, source, b.1)
+    rt.host.html_api.sources[source].feeds[b.1].is_gone = true
+    rt.host.html_api.sources[source].feeds[b.1].parts = []
+    let film = rt.host.html_api.sources[source].film
+    rt.host.film_orders.push(.DropFeed { film, feed: b.1 })
+    let doc = rt.host.at
+    let root = rt.host.html_api.sources[source].feeds[b.1].root
+    rt.host.html_api.fed_events.push(FedEvent { doc, target: root, name: "", once: true })
+    list_event(mut rt, this, "removesourcebuffer")
+}
+
+pub fn MediaSource_end_of_stream(mut rt: js.Runtime, this: Handle, error: Option<EndOfStreamError>) fails { js.Throw } {
+    let source = source_ix(rt, this)
+    if rt.host.html_api.sources[source].state != 1 || is_source_busy(rt.host, source) { fail html_error(mut rt, "InvalidStateError") }
+    if error is .Some(_) { fail_source(mut rt.host, source); return }
+    rt.host.html_api.sources[source].state = 2
+    fed_event(mut rt.host, source, .None, "sourceended")
+    let end = last_moment(rt.host, source)
+    if end > 0.0 { set_source_length(mut rt.host, source, end) }
+    let film = rt.host.html_api.sources[source].film
+    rt.host.film_orders.push(.AllFed { film, is_all: true })
+}
+
+pub fn MediaSource_set_live_seekable_range(mut rt: js.Runtime, this: Handle, start: f64, end: f64) fails { js.Throw } {
+    if start < 0.0 || start > end { fail rt.type_error("The range is wrong") }
+    if rt.host.html_api.sources[source_ix(rt, this)].state != 1 { fail html_error(mut rt, "InvalidStateError") }
+}
+pub fn MediaSource_clear_live_seekable_range(mut rt: js.Runtime, this: Handle) fails { js.Throw } {
+    if rt.host.html_api.sources[source_ix(rt, this)].state != 1 { fail html_error(mut rt, "InvalidStateError") }
+}
+
+pub fn SourceBufferList_length(rt: js.Runtime, this: Handle) -> u32 {
+    rt.host.html_api.sources[rt.host.slots.source_buffer_list.at[this.ix].source].feeds.count({ f => !f.is_gone }).to_u32()
+}
+pub fn SourceBufferList_indexed_get(mut rt: js.Runtime, this: Handle, index: u32) -> Handle {
+    let source = rt.host.slots.source_buffer_list.at[this.ix].source
+    let left = index
+    for k in 0..rt.host.html_api.sources[source].feeds.len() {
+        if rt.host.html_api.sources[source].feeds[k].is_gone { continue }
+        if left == 0 { return Handle { ix: unwrap(rt, rt.rooted(rt.host.html_api.sources[source].feeds[k].root)).ix } }
+        left -= 1
+    }
+    NO_HANDLE
+}
+
+fn buffer_ix(rt: js.Runtime, this: Handle) -> (u32, u32) { let b = rt.host.slots.source_buffer.at[this.ix]; (b.source, b.feed) }
+
+/// For what can't be done while it's updating, or once it was removed.
+fn free_buffer(mut rt: js.Runtime, this: Handle) -> (u32, u32) fails { js.Throw } {
+    let b = buffer_ix(rt, this)
+    if rt.host.html_api.sources[b.0].feeds[b.1].is_gone || rt.host.html_api.sources[b.0].feeds[b.1].is_updating { fail html_error(mut rt, "InvalidStateError") }
+    b
+}
+
+pub fn SourceBuffer_mode(rt: js.Runtime, this: Handle) -> AppendMode { let b = buffer_ix(rt, this); if rt.host.html_api.sources[b.0].feeds[b.1].in_a_row { .Sequence } else { .Segments } }
+pub fn SourceBuffer_set_mode(mut rt: js.Runtime, this: Handle, value: AppendMode) fails { js.Throw } {
+    let b = free_buffer(mut rt, this)?
+    rt.host.html_api.sources[b.0].feeds[b.1].in_a_row = value is .Sequence
+}
+pub fn SourceBuffer_updating(rt: js.Runtime, this: Handle) -> bool { let b = buffer_ix(rt, this); rt.host.html_api.sources[b.0].feeds[b.1].is_updating }
+pub fn SourceBuffer_buffered(mut rt: js.Runtime, this: Handle) -> Handle fails { js.Throw } {
+    let b = buffer_ix(rt, this)
+    if rt.host.html_api.sources[b.0].feeds[b.1].is_gone { fail html_error(mut rt, "InvalidStateError") }
+    let parts = rt.host.html_api.sources[b.0].feeds[b.1].parts.clone()
+    add_time_ranges(mut rt, TimeRanges { parts })
+}
+pub fn SourceBuffer_timestamp_offset(rt: js.Runtime, this: Handle) -> f64 { let b = buffer_ix(rt, this); rt.host.html_api.sources[b.0].feeds[b.1].offset }
+pub fn SourceBuffer_set_timestamp_offset(mut rt: js.Runtime, this: Handle, value: f64) fails { js.Throw } {
+    let b = free_buffer(mut rt, this)?
+    open_again(mut rt.host, b.0)
+    rt.host.html_api.sources[b.0].feeds[b.1].offset = value
+}
+pub fn SourceBuffer_append_window_start(rt: js.Runtime, this: Handle) -> f64 { let b = buffer_ix(rt, this); rt.host.html_api.sources[b.0].feeds[b.1].from }
+pub fn SourceBuffer_set_append_window_start(mut rt: js.Runtime, this: Handle, value: f64) fails { js.Throw } {
+    let b = free_buffer(mut rt, this)?
+    if value < 0.0 || value >= rt.host.html_api.sources[b.0].feeds[b.1].until { fail rt.type_error("It has to start before it ends") }
+    rt.host.html_api.sources[b.0].feeds[b.1].from = value
+}
+pub fn SourceBuffer_append_window_end(rt: js.Runtime, this: Handle) -> f64 { let b = buffer_ix(rt, this); rt.host.html_api.sources[b.0].feeds[b.1].until }
+pub fn SourceBuffer_set_append_window_end(mut rt: js.Runtime, this: Handle, value: f64) fails { js.Throw } {
+    let b = free_buffer(mut rt, this)?
+    if std.f64.is_nan(value) || value <= rt.host.html_api.sources[b.0].feeds[b.1].from { fail rt.type_error("It has to end after it starts") }
+    rt.host.html_api.sources[b.0].feeds[b.1].until = value
+}
+
+/// Handing over more after the end means that it wasn't the end.
+fn open_again(mut h: Host, source: u32) {
+    if h.html_api.sources[source].state != 2 { return }
+    h.html_api.sources[source].state = 1
+    let film = h.html_api.sources[source].film
+    h.film_orders.push(.AllFed { film, is_all: false })
+    fed_event(mut h, source, .None, "sourceopen")
+}
+
+fn start_updating(mut h: Host, source: u32, feed: u32) -> u64 {
+    h.fed_count += 1
+    h.html_api.sources[source].feeds[feed].serial = h.fed_count
+    h.html_api.sources[source].feeds[feed].is_updating = true
+    fed_event(mut h, source, .Some(feed), "updatestart")
+    h.fed_count
+}
+
+fn stop_updating(mut h: Host, source: u32, feed: u32) {
+    if !h.html_api.sources[source].feeds[feed].is_updating { return }
+    h.html_api.sources[source].feeds[feed].is_updating = false
+    fed_event(mut h, source, .Some(feed), "abort")
+    fed_event(mut h, source, .Some(feed), "updateend")
+}
+
+/// Seconds as nanoseconds.
+fn fed_time(t: f64) -> i64 { if t >= 4000000000.0 { 4000000000000000000 } else if t <= -4000000000.0 { -4000000000000000000 } else { (t * A_SECOND).to_i64() } }
+
+pub fn SourceBuffer_append_buffer(mut rt: js.Runtime, this: Handle, data: js.Value) fails { js.Throw } {
+    let b = free_buffer(mut rt, this)?
+    let bytes = source_bytes(mut rt, data)?
+    let film = rt.host.html_api.sources[b.0].film
+    if film == 0 || rt.host.html_api.media[rt.host.html_api.sources[b.0].media].film.has_failed { fail html_error(mut rt, "InvalidStateError") }
+    if rt.host.html_api.sources[b.0].feeds[b.1].size + bytes.len() > MOST_FED {
+        // What was played already may be able to go, for when the page tries again.
+        rt.host.film_orders.push(.Cut { film, feed: b.1, serial: 0, from: 0, until: 0 })
+        fail html_error(mut rt, "QuotaExceededError")
+    }
+    open_again(mut rt.host, b.0)
+    let serial = start_updating(mut rt.host, b.0, b.1)
+    let f: view FilmFeed = rt.host.html_api.sources[b.0].feeds[b.1]
+    let how = FeedRules { offset: fed_time(f.offset), from: fed_time(f.from), until: fed_time(f.until), in_a_row: f.in_a_row }
+    rt.host.film_orders.push(.Feed { film, feed: b.1, serial, bytes: move bytes, how })
+}
+
+pub fn SourceBuffer_abort(mut rt: js.Runtime, this: Handle) fails { js.Throw } {
+    let b = buffer_ix(rt, this)
+    if rt.host.html_api.sources[b.0].feeds[b.1].is_gone || rt.host.html_api.sources[b.0].state != 1 { fail html_error(mut rt, "InvalidStateError") }
+    stop_updating(mut rt.host, b.0, b.1)
+    rt.host.html_api.sources[b.0].feeds[b.1].from = 0.0
+    rt.host.html_api.sources[b.0].feeds[b.1].until = std.f64.INFINITY
+    let film = rt.host.html_api.sources[b.0].film
+    rt.host.film_orders.push(.ResetFeed { film, feed: b.1 })
+}
+
+pub fn SourceBuffer_change_type(mut rt: js.Runtime, this: Handle, kind: str) fails { js.Throw } {
+    if kind == "" { fail rt.type_error("The type is empty") }
+    let b = free_buffer(mut rt, this)?
+    if !can_feed(kind) { fail html_error(mut rt, "NotSupportedError") }
+    open_again(mut rt.host, b.0)
+    let film = rt.host.html_api.sources[b.0].film
+    rt.host.film_orders.push(.ResetFeed { film, feed: b.1 })
+}
+
+pub fn SourceBuffer_remove(mut rt: js.Runtime, this: Handle, start: f64, end: f64) fails { js.Throw } {
+    let b = free_buffer(mut rt, this)?
+    let length = rt.host.html_api.sources[b.0].duration
+    if std.f64.is_nan(length) || start < 0.0 || start > length || std.f64.is_nan(end) || end <= start { fail rt.type_error("The range is wrong") }
+    open_again(mut rt.host, b.0)
+    let serial = start_updating(mut rt.host, b.0, b.1)
+    let film = rt.host.html_api.sources[b.0].film
+    let until = fed_time(end)
+    rt.host.film_orders.push(.Cut { film, feed: b.1, serial, from: fed_time(start), until: if until > fed_time(start) { until } else { fed_time(start) + 1 } })
+}

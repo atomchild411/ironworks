@@ -1,0 +1,386 @@
+/// Films that a page's script hands over in parts, which is how YouTube and Vimeo play theirs. films.blood plays them.
+///
+/// A script fills one or two feeds, often one with the pictures and one with the sound. It can hand over any moment of the film in any
+/// order, take parts away, or go on in another size. So there can be gaps, and what comes next is looked up again every time.
+/// All times are in nanoseconds. Nothing here trusts the script: what it hands over may be damaged, endless or nonsense.
+namespace programs
+
+const MOST_PICTURES_FED: u64 = web.MOST_FED
+const KEEP_BEHIND: i64 = 10000000000 // what was played longer ago goes first when there's a lot
+const SMALL_GAP: i64 = 100000000 // it plays over these
+const LATE_START: i64 = 300000000 // films don't always start at exactly 0
+const NEVER: i64 = 4000000000000000000
+const NO_SETUP: u64 = 999999
+const NOWHERE: i64 = -4000000000000000000
+
+struct ReelFeed {
+    number: u32
+    feed: Feed
+    has_start: bool
+    has_pictures: bool
+    has_sound: bool
+    pictures: u64 // which description they need, or NO_SETUP
+    sounds: u64
+    needs_whole: bool // other pictures can't be decoded before one that stands alone
+    last_end: i64
+    row_offset: i64
+}
+
+/// What a decoder has to know, and how far its pictures are from the order they're shown in.
+struct FeedSetup { kind: u64, bytes: Vec<u8>, depth: u64 }
+
+enum FedState { Here, Missing, Over }
+
+fn new_fed_reel(film: u64) -> Reel {
+    let r = new_reel(film)
+    r.is_fed = true
+    r.is_asked = false
+    r.length = NEVER
+    r.last_shown = NEVER
+    r.track.units = 1000000000
+    r.sound.track.units = 1000000000
+    r
+}
+
+fn add_feed(mut r: Reel, number: u32) {
+    r.feeds.push(ReelFeed { number, feed: new_feed(), has_start: false, has_pictures: false, has_sound: false, pictures: NO_SETUP, sounds: NO_SETUP, needs_whole: true, last_end: -1, row_offset: 0 })
+}
+
+fn feed_of(r: Reel, number: u32) -> Option<u64> {
+    for i in 0..r.feeds.len() { if r.feeds[i].number == number { return .Some(i) } }
+    .None
+}
+
+fn drop_feed(mut r: Reel, number: u32) needs { System } {
+    let .Some(i) = feed_of(r, number) else { return }
+    cut_feed(mut r, i, -NEVER, NEVER)
+    if r.feeds[i].has_sound { close_sound(mut r.sound); r.sound.track.kind = 0 }
+    let _ = try r.feeds.remove(i)
+}
+
+/// Takes in more bytes, and tells the page what's there now.
+fn feed_reel(mut r: Reel, news: std.sync.Channel<web.FilmNews>, number: u32, serial: u64, bytes: Vec<u8>, how: web.FeedRules) needs { System } {
+    let .Some(i) = feed_of(r, number) else { return }
+    let problem = ""
+    let length: f64 = 0.0
+    add_to_feed(mut r.feeds[i].feed, bytes)
+    while true {
+        match move (step_feed(mut r.feeds[i].feed)) {
+            .Nothing => break
+            .Damaged => { problem = "what a script handed over is damaged"; break }
+            .Start { tracks, length: l } => { length = l; problem = start_feed(mut r, i, tracks); if problem != "" { break } }
+            .Frames(frames) => take_frames(mut r, i, move frames, how)
+        }
+    }
+    if problem != "" { reset_feed(mut r.feeds[i].feed) }
+    if fed_size(r, i) > MOST_PICTURES_FED / 2 { drop_played(mut r, i) }
+    tell_feed(r, i, news, serial, problem, length)
+    if problem == "" { open_fed(mut r, news) }
+}
+
+fn tell_feed(r: Reel, i: u64, news: std.sync.Channel<web.FilmNews>, serial: u64, problem: str, length: f64) needs { System } {
+    let parts: Vec<(f64, f64)> = if r.feeds[i].has_pictures { parts_here(r.track.frames) } else { parts_here(r.sound.track.frames) }
+    if r.feeds[i].has_pictures && r.feeds[i].has_sound { parts = web.common_parts(parts, parts_here(r.sound.track.frames)) }
+    let _ = news.send(.Fed { film: r.film, feed: r.feeds[i].number, serial, problem: problem.clone(), has_start: r.feeds[i].has_start, length, parts: move parts, size: fed_size(r, i) })
+}
+
+fn fed_size(r: Reel, i: u64) -> u64 {
+    let n = r.feeds[i].feed.rest.len()
+    if r.feeds[i].has_pictures { for f in r.track.frames { n += f.size } }
+    if r.feeds[i].has_sound { for f in r.sound.track.frames { n += f.size } }
+    n
+}
+
+/// The moments that are here without a gap, in seconds.
+fn parts_here(frames: Vec<MovieFrame>) -> Vec<(f64, f64)> {
+    let out: Vec<(f64, f64)> = []
+    if frames.len() == 0 { return out }
+    let low = NEVER
+    let high = -NEVER
+    for i in 0..frames.len() {
+        let f = frames[i]
+        if i > 0 && !follows(frames[i - 1], f) { out.push((seconds(low), seconds(high))); low = NEVER; high = -NEVER }
+        if f.shown < low { low = f.shown }
+        if f.shown + f.length > high { high = f.shown + f.length }
+    }
+    out.push((seconds(low), seconds(high)))
+    out
+}
+
+fn follows(a: MovieFrame, b: MovieFrame) -> bool { b.time.to_i64() - a.time.to_i64() - a.length <= SMALL_GAP }
+
+// ---- Taking it in ----
+
+fn start_feed(mut r: Reel, i: u64, tracks: Vec<MovieTrack>) -> str {
+    let other = ""
+    r.feeds[i].pictures = NO_SETUP
+    r.feeds[i].sounds = NO_SETUP
+    for t in tracks {
+        if t.kind == IS_PICTURE && r.feeds[i].pictures == NO_SETUP {
+            if t.format != FORMAT_H264 { other = "its pictures are stored as ${format_name(t.format)}"; continue }
+            let (_, problem) = new_picture_decoder(t.setup, 0)
+            if problem != "" { return problem }
+            r.feeds[i].pictures = setup_for(mut r, IS_PICTURE, t.setup, 0)
+            r.feeds[i].has_pictures = true
+        }
+        if t.kind == IS_SOUND && r.feeds[i].sounds == NO_SETUP && new_sound_decoder(t.setup).is_some() {
+            r.feeds[i].sounds = setup_for(mut r, IS_SOUND, t.setup, 0)
+            r.feeds[i].has_sound = true
+            r.sound.track.kind = IS_SOUND
+        }
+    }
+    if r.feeds[i].pictures == NO_SETUP && r.feeds[i].sounds == NO_SETUP { return if other != "" { other } else { "there are no pictures or sound it can play" } }
+    r.feeds[i].has_start = true
+    r.feeds[i].needs_whole = true
+    ""
+}
+
+fn setup_for(mut r: Reel, kind: u64, bytes: Vec<u8>, depth: u64) -> u64 {
+    for i in 0..r.setups.len() { if r.setups[i].kind == kind && r.setups[i].depth >= depth && r.setups[i].bytes == bytes { return i } }
+    r.setups.push(FeedSetup { kind, bytes: bytes.clone(), depth })
+    r.setups.len() - 1
+}
+
+fn take_frames(mut r: Reel, i: u64, move frames: Vec<FeedFrame>, how: web.FeedRules) {
+    let pictures: Vec<MovieFrame> = []
+    let sounds: Vec<MovieFrame> = []
+    let setup = r.feeds[i].pictures
+    if setup != NO_SETUP {
+        let bytes = r.setups[setup].bytes.clone()
+        setup = setup_for(mut r, IS_PICTURE, bytes, r.feeds[i].feed.depth)
+        r.feeds[i].pictures = setup
+    }
+    let all = frames.len()
+    for k in 0..all {
+        let f = frames[k]
+        let is_picture = f.kind == IS_PICTURE
+        if (if is_picture { setup } else { r.feeds[i].sounds }) == NO_SETUP { continue }
+        // In a row, each part goes behind the one before, whatever its own times say.
+        if how.in_a_row && (r.feeds[i].last_end < 0 || f.time + r.feeds[i].row_offset < r.feeds[i].last_end - SMALL_GAP || f.time + r.feeds[i].row_offset > r.feeds[i].last_end + SMALL_GAP) && (is_picture || !r.feeds[i].has_pictures) {
+            r.feeds[i].row_offset = (if r.feeds[i].last_end < 0 { how.offset } else { r.feeds[i].last_end }) - f.time
+        }
+        let offset = if how.in_a_row { r.feeds[i].row_offset } else { how.offset }
+        let time = f.time + offset
+        let shown = f.shown + offset
+        if is_picture || !r.feeds[i].has_pictures { r.feeds[i].last_end = time + f.length }
+        if is_picture { if f.is_whole { r.feeds[i].needs_whole = false } else if r.feeds[i].needs_whole { continue } }
+        if shown < how.from || shown >= how.until || time < -1000000000 { if is_picture { r.feeds[i].needs_whole = true }; continue }
+        r.names += 1
+        let m = MovieFrame { at: r.names, size: f.data.len(), time: if time > 0 { time.to_u64() } else { 0 }, shown, is_whole: f.is_whole, length: f.length, setup: if is_picture { setup } else { r.feeds[i].sounds } }
+        r.pieces.insert(r.names, f.data.clone())
+        if is_picture { pictures.push(m) } else { sounds.push(m) }
+    }
+    place_frames(mut r, IS_PICTURE, pictures)
+    place_frames(mut r, IS_SOUND, sounds)
+}
+
+/// Puts new frames where they belong. They replace what was there, and the pictures that built on that.
+fn place_frames(mut r: Reel, kind: u64, new: Vec<MovieFrame>) {
+    let from: u64 = 0
+    while from < new.len() {
+        // As long as they go on without a break.
+        let end = from + 1
+        while end < new.len() && new[end].time >= new[end - 1].time && follows(new[end - 1], new[end]) { end += 1 }
+        let start = new[from].time
+        let stop = new[end - 1].time + new[end - 1].length.to_u64()
+        let old = if kind == IS_PICTURE { r.track.frames.clone() } else { r.sound.track.frames.clone() }
+        let all: Vec<MovieFrame> = []
+        let gone: Vec<u64> = []
+        let is_in = false
+        let was_cut = false
+        for f in old {
+            if f.time + 1000 >= start && !is_in { is_in = true; for k in from..end { all.push(new[k]) } }
+            if is_in && f.time + 1000 < stop { gone.push(f.at); was_cut = true; continue }
+            if is_in && was_cut && kind == IS_PICTURE && !f.is_whole { gone.push(f.at); continue }
+            if is_in { was_cut = false }
+            all.push(f)
+        }
+        if !is_in { for k in from..end { all.push(new[k]) } }
+        for at in gone { let _ = r.pieces.remove(at) }
+        if kind == IS_PICTURE { r.track.frames = all } else { r.sound.track.frames = all }
+        from = end
+    }
+}
+
+/// Takes away what shows between two moments, and the pictures that need it.
+fn cut_feed(mut r: Reel, i: u64, from: i64, until: i64) {
+    for kind in [IS_PICTURE, IS_SOUND] {
+        if !(if kind == IS_PICTURE { r.feeds[i].has_pictures } else { r.feeds[i].has_sound }) { continue }
+        let old = if kind == IS_PICTURE { r.track.frames.clone() } else { r.sound.track.frames.clone() }
+        let all: Vec<MovieFrame> = []
+        let was_cut = false
+        for f in old {
+            let goes = f.shown >= from && f.shown < until || was_cut && kind == IS_PICTURE && !f.is_whole
+            was_cut = goes
+            if goes { let _ = r.pieces.remove(f.at) } else { all.push(f) }
+        }
+        if kind == IS_PICTURE { r.track.frames = all } else { r.sound.track.frames = all }
+    }
+}
+
+fn drop_played(mut r: Reel, i: u64) {
+    let limit = r.clock - KEEP_BEHIND
+    if r.feeds[i].has_pictures {
+        // Only up to a picture that stands alone, so that the rest can still be played.
+        let found = -NEVER
+        for f in r.track.frames { if f.is_whole && f.shown <= limit { found = f.shown } }
+        limit = found
+    }
+    cut_feed(mut r, i, -NEVER, limit)
+}
+
+// ---- Playing it ----
+
+/// It can play once every feed said what's in it.
+fn open_fed(mut r: Reel, news: std.sync.Channel<web.FilmNews>) needs { System } {
+    if r.is_open || r.feeds.len() == 0 { return }
+    for i in 0..r.feeds.len() { if !r.feeds[i].has_start { return } }
+    let size: (u64, u64) = (0, 0)
+    for i in 0..r.feeds.len() {
+        if r.feeds[i].pictures == NO_SETUP { continue }
+        if !change_decoder(mut r, news, r.feeds[i].pictures) { return }
+        size = film_size(r.decoder[0])
+    }
+    r.can_sound = r.sound.track.kind == IS_SOUND
+    r.is_open = true
+    let _ = news.send(.Ready { film: r.film, length: std.f64.NAN, width: size.0.to_u32(), height: size.1.to_u32() })
+}
+
+fn change_decoder(mut r: Reel, news: std.sync.Channel<web.FilmNews>, setup: u64) -> bool needs { System } {
+    let bytes = r.setups[setup].bytes.clone()
+    let depth = r.setups[setup].depth
+    let (d, problem) = new_picture_decoder(bytes, depth + 5)
+    if problem != "" { fail_reel(mut r, news, problem); return false }
+    let before: (u64, u64) = if r.decoder.len() > 0 { film_size(r.decoder[0]) } else { (0, 0) }
+    let after = film_size(d)
+    r.decoder = [d]
+    r.order_depth = depth
+    r.made = r.decoder[0].made
+    r.waiting = []
+    r.has_switched = r.shown.is_some()
+    r.shown = .None
+    r.decoder_setup = setup
+    let (w, h) = r.size
+    r.size = (0, 0)
+    fit_reel(mut r, w, h, r.is_seen)
+    if r.is_open && before != after { let _ = news.send(.Size { film: r.film, width: after.0.to_u32(), height: after.1.to_u32() }) }
+    true
+}
+
+/// Finds the picture to decode next, and sets `next` to it.
+fn find_picture(mut r: Reel) -> FedState {
+    let n = r.track.frames.len()
+    if r.last_time == NOWHERE {
+        // It just jumped somewhere.
+        let .Some(found) = start_at(r.track.frames, r.clock, r.is_all) else { return if r.is_all && n == 0 { .Over } else { .Missing } }
+        let (k, from) = found
+        r.from = from
+        set_next(mut r, k)
+        return .Here
+    }
+    let i = first_after(r.track.frames, r.last_time)
+    if i >= n { r.next = n; return if r.is_all { .Over } else { .Missing } }
+    let f = r.track.frames[i]
+    if f.time.to_i64() - r.last_time - r.last_length > SMALL_GAP { return .Missing }
+    r.next = i
+    if f.setup == r.decoder_setup || f.is_whole { return .Here }
+    // It went on in another size in the middle of something, so decode from where that starts. What was shown already isn't shown again.
+    let k = i
+    while k > 0 && !r.track.frames[k].is_whole && follows(r.track.frames[k - 1], r.track.frames[k]) { k -= 1 }
+    if !r.track.frames[k].is_whole || r.track.frames[k].setup != f.setup {
+        k = i
+        while k < n && !r.track.frames[k].is_whole { k += 1 }
+        if k == n { return .Missing }
+    }
+    let seen = r.shown_at
+    for w in r.waiting { if w.0 > seen { seen = w.0 } }
+    r.from = seen + 1000000
+    set_next(mut r, k)
+    .Here
+}
+
+fn set_next(mut r: Reel, k: u64) {
+    r.next = k
+    r.last_time = r.track.frames[k].time.to_i64() - 2000
+    r.last_length = 2000
+}
+
+/// The first one that comes later than this.
+fn first_after(frames: Vec<MovieFrame>, time: i64) -> u64 {
+    let low: u64 = 0
+    let high = frames.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if frames[middle].time.to_i64() > time + 1000 { high = middle } else { low = middle + 1 }
+    }
+    low
+}
+
+/// Where to start decoding to show this moment, and when the picture is that shows then.
+fn start_at(frames: Vec<MovieFrame>, target: i64, is_all: bool) -> Option<(u64, i64)> {
+    let n = frames.len()
+    let whole = n
+    for i in 0..n {
+        let f = frames[i]
+        if !f.is_whole { continue }
+        if f.shown <= target { whole = i; continue }
+        if whole == n && f.shown <= target + LATE_START { return .Some((i, f.shown)) }
+        break
+    }
+    if whole == n { return .None }
+    let best = frames[whole].shown
+    let end = best
+    let i = whole
+    while i < n {
+        let f = frames[i]
+        if i > whole && (!follows(frames[i - 1], f) || f.is_whole && f.shown > target) { break }
+        if f.shown <= target && f.shown > best { best = f.shown }
+        if f.shown + f.length > end { end = f.shown + f.length }
+        i += 1
+    }
+    let is_last = is_all && i == n
+    if end > target || is_last { return .Some((whole, best)) }
+    if i < n && frames[i].shown <= target + LATE_START { return .Some((i, frames[i].shown)) }
+    .None
+}
+
+/// Finds the sound that's heard next, and sets its `next`. A short gap is filled with silence.
+fn find_sound(mut r: Reel) -> FedState {
+    let n = r.sound.track.frames.len()
+    if n == 0 { return if r.is_all { .Over } else { .Missing } }
+    if r.sound.stream == 0 {
+        let low = r.clock
+        let i = first_after(r.sound.track.frames, r.clock)
+        if i > 0 { let f = r.sound.track.frames[i - 1]; if f.time.to_i64() + f.length + 1000 >= low { r.sound.next = i - 1; return .Here } }
+        if i < n && r.sound.track.frames[i].time.to_i64() <= r.clock + LATE_START { r.sound.next = i; return .Here }
+        if i == n && r.is_all { r.sound.next = n; return .Over }
+        return .Missing
+    }
+    let at = heard_at(r.sound, 0)
+    let i = first_after(r.sound.track.frames, at - 12000000)
+    if i >= n { r.sound.next = n; return if r.is_all { .Over } else { .Missing } }
+    r.sound.next = i
+    let gap = r.sound.track.frames[i].time.to_i64() - at
+    if gap > LATE_START { return .Missing }
+    if gap > 15000000 { add_silence(mut r.sound, gap) }
+    .Here
+}
+
+fn add_silence(mut s: FilmSound, length: i64) { for _ in 0..(length / 20833).to_u64() { s.ready.push(0) } }
+
+/// Gets the right decoder for the next sound, and starts the sound if it isn't playing. False if that can't be.
+fn ready_sound(mut r: Reel) -> bool needs { System } {
+    let setup = r.sound.track.frames[r.sound.next].setup
+    if r.sound.stream != 0 && setup == r.sound_setup { return true }
+    r.sound_setup = setup
+    r.sound.track.setup = r.setups[setup].bytes.clone()
+    if r.sound.stream != 0 {
+        let .Some(d) = new_sound_decoder(r.sound.track.setup) else { return false }
+        r.sound.decoder = [d]
+        return true
+    }
+    if start_sound(mut r.sound, THE_TERMINAL, r.clock) != "" { return false }
+    // If it starts a little later than the pictures, it's quiet until then.
+    if r.sound.from > r.clock { add_silence(mut r.sound, r.sound.from - r.clock); r.sound.from = r.clock }
+    true
+}
