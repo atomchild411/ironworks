@@ -167,7 +167,7 @@ the menus of the window in front: a terminal, the browser or System Settings. `d
 | Switch windows | Click one, or Ctrl-Tab |
 | Switch to dark, or another mode | Click Light at the top right, and pick one. Night is all red, so your eyes stay used to the dark. Amber, Green, Cyan and Blue are one colour too |
 | Change the screen's resolution | Click Displays at the top right, and pick one |
-| Change the volume | Click the speaker at the top right, and drag the slider or pick Mute. A keyboard's volume keys work too |
+| Change the volume | Click the speaker at the top right, and drag the slider or pick Mute. A keyboard's volume keys work too, and so does the page Sound in System Settings |
 | Change the wallpaper | Right-click the desktop, beside the windows, and pick Display Properties |
 | See older text | Two fingers on a trackpad, or the mouse wheel. Each terminal keeps its last 1000 lines. Typing goes back to the end |
 | Make the text bigger or smaller | Ctrl-plus or Ctrl-minus. Ctrl-0 goes back to the usual size |
@@ -398,6 +398,7 @@ headphones. `kernel/shell/sound_command.blood` is the example to copy: `begin_so
 
 The speaker at the top right sets the volume for everything. When you let go of its slider, a short note plays so that you hear how
 loud it is. It starts at the loudest, because your Mac has a volume of its own. The speaker only shows if there's sound.
+The page Sound in System Settings has the same slider and Mute, and says where the sound comes out.
 
 Only one thing plays at a time, and the next one waits. Programs in `/bin` can't play anything yet, and Ironworks can't record.
 

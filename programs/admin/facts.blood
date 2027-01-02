@@ -17,13 +17,18 @@ struct Running { number: str, parent: str, path: str, person: str, holds: Vec<He
 struct Choice { what: str, name: str, place: u64, in_use: bool }
 
 /// `saver` and `lock` are minutes until the screensaver starts and the screen locks. 0 is never, and FOREVER is that it can't.
-struct RightsFacts { display: Vec<Choice>, problem: str, subjects: Vec<Subject>, running: Vec<Running>, saver: u64, lock: u64 }
+/// `plug` is where sound comes out, or nothing if there's no sound here.
+struct RightsFacts { volume: u64, is_mute: bool, plug: str, display: Vec<Choice>, problem: str, subjects: Vec<Subject>, running: Vec<Running>, saver: u64, lock: u64 }
+
+/// Before anything is read.
+fn no_facts() -> RightsFacts { RightsFacts { volume: 0, is_mute: false, plug: "", display: [], problem: "", subjects: [], running: [], saver: FOREVER, lock: FOREVER } }
 
 const ROOM_FOR_FACTS: u64 = 1 << 20
 const OVERVIEW_RIGHTS: u64 = 0
 const OVERVIEW_RUNNING: u64 = 1
 const OVERVIEW_ACTIVITY: u64 = 2
 const OVERVIEW_DISPLAY: u64 = 3
+const OVERVIEW_SOUND: u64 = 4
 
 fn readable(data: Vec<u8>) -> str { std.text.from_utf8_lossy(data.view_of()) }
 
@@ -58,6 +63,19 @@ fn read_display(mut facts: RightsFacts) needs { System } {
         before = line[0].clone()
         facts.display.push(Choice { what: line[0].clone(), name: line[1].clone(), place: place, in_use: line[2] == "yes" })
     }
+}
+
+/// Returns whether anything is different now.
+fn read_sound(mut facts: RightsFacts) -> bool needs { System } {
+    let before = (facts.volume, facts.is_mute, facts.plug.clone())
+    facts.plug = ""
+    for line in overview(OVERVIEW_SOUND) {
+        if line.len() < 4 { continue }
+        facts.volume = smaller(number_field(line, 1), 100)
+        facts.is_mute = line[2] == "yes"
+        facts.plug = line[3].clone()
+    }
+    before.0 != facts.volume || before.1 != facts.is_mute || before.2 != facts.plug
 }
 
 fn read_screen_times(mut facts: RightsFacts) needs { System } {

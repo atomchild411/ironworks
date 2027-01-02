@@ -27,18 +27,23 @@
 ///     resolution   1920 x 1080   no           none of these if the graphics card can't change it
 ///     wallpaper    Drops   yes
 ///     screen       1728 x 1080                what it has now, whether that's in the list or not
+///
+/// For OVERVIEW_SOUND, one line, or none if there's no sound here:
+///
+///     sound   45   no   speaker               how loud, whether it's off, and where it comes out: speaker, headphones or line
 namespace ironworks
 
 const OVERVIEW_RIGHTS: u64 = 0
 const OVERVIEW_RUNNING: u64 = 1
 const OVERVIEW_ACTIVITY: u64 = 2
 const OVERVIEW_DISPLAY: u64 = 3
+const OVERVIEW_SOUND: u64 = 4
 
 fn overview_for_program(program: u64, what: u64, address: u64, room: u64) -> Answer needs { Cpu, Place } {
     if Cpu.load64(program + P_GRANTS) & GRANT_RIGHTS == 0 { return refuse(ANSWER_NOT_ALLOWED) }
-    if what > OVERVIEW_DISPLAY { return refuse(ANSWER_NO_SUCH_CALL) }
+    if what > OVERVIEW_SOUND { return refuse(ANSWER_NO_SUCH_CALL) }
     let text: Vec<u8> = []
-    if what == OVERVIEW_RIGHTS { add_all_rights(mut text) } else if what == OVERVIEW_RUNNING { add_all_running(mut text, program) } else if what == OVERVIEW_ACTIVITY { add_activity(mut text) } else { add_display(mut text) }
+    if what == OVERVIEW_RIGHTS { add_all_rights(mut text) } else if what == OVERVIEW_RUNNING { add_all_running(mut text, program) } else if what == OVERVIEW_ACTIVITY { add_activity(mut text) } else if what == OVERVIEW_SOUND { add_sound(mut text) } else { add_display(mut text) }
     if text.len() > room { return refuse(ANSWER_TOO_BIG) }
     if copy_list_to_program(program, address, text) { fine(text.len()) } else { refuse(ANSWER_BAD_MEMORY) }
 }
@@ -240,5 +245,28 @@ fn display_for_program(program: u64, what: u64, which: u64) -> Answer needs { Cp
     let count = if what == PICKS_MODE { MODE_COUNT } else if what == PICKS_RESOLUTION { if machine(CARD) == 0 { 0 } else { RESOLUTIONS.len() } } else if what == PICKS_WALLPAPER { WALLPAPER_COUNT } else { 0 }
     if which >= count { return refuse(ANSWER_NO_SUCH_CALL) }
     if what == PICKS_MODE { pick_mode(which) } else if what == PICKS_RESOLUTION { pick_resolution(which) } else { pick_wallpaper(which) }
+    fine(0)
+}
+
+
+// ---- Sound ----
+
+const SETS_VOLUME: u64 = 0 // for CALL_SOUND
+const SETS_MUTE: u64 = 1
+const PLAYS_NOTE: u64 = 2
+
+fn add_sound(mut text: Vec<u8>) needs { Cpu, Place } {
+    let sound = sound_record()
+    if sound.size == 0 { return }
+    let desktop = Place.screen().raw()
+    let plug = get64(sound, SOUND_PLUG)
+    push_text(mut text, "sound\t${volume_of(desktop)}\t${if is_mute(desktop) { "yes" } else { "no" }}\t${if plug == PLUG_SPEAKER { "speaker" } else if plug == PLUG_HEADPHONES { "headphones" } else { "line" }}\n")
+}
+
+/// The same right as for the screen.
+fn sound_for_program(program: u64, what: u64, value: u64) -> Answer needs { Cpu, Place } {
+    if Cpu.load64(program + P_GRANTS) & GRANT_RIGHTS == 0 || is_locked() { return refuse(ANSWER_NOT_ALLOWED) }
+    if machine(SOUND) == 0 || what > PLAYS_NOTE || what == SETS_VOLUME && value > LOUDEST || what == SETS_MUTE && value > 1 { return refuse(ANSWER_NO_SUCH_CALL) }
+    if what == SETS_VOLUME { pick_volume(value) } else if what == SETS_MUTE { pick_mute(value == 1) } else { play_volume_note() }
     fine(0)
 }

@@ -19,15 +19,17 @@ struct Sheet { pixels: u64, width: u64, height: u64, paper: u64, ink: u64, dim: 
 /// `chosen` is the change of the row that the keys are at, or nothing if they're in the tree. `spots` is what can be clicked on the
 /// page, as it was last drawn. `said` is how the last change went.
 struct Spot { y: u64, row: Row }
-struct Admin { activity: Activity, chosen: str, spots: Vec<Spot>, said: str, facts: RightsFacts, open: Vec<str>, selected: str, tree_from: u64, page_from: u64, turned: u64 }
+/// `is_sliding` while the mouse drags the volume's slider.
+struct Admin { is_sliding: bool, activity: Activity, chosen: str, spots: Vec<Spot>, said: str, facts: RightsFacts, open: Vec<str>, selected: str, tree_from: u64, page_from: u64, turned: u64 }
 
 @export("program_admin")
 pub fn admin_program(terminal: u64, _folder: u64, words: u64, words_size: u64) needs { System } {
     let s = Sheet { pixels: 0, width: 0, height: 0, paper: 0, ink: 0, dim: 0, line: 0, accent: 0, on_accent: 0, letters: allocate(LETTERS_SIZE, HEADER, false) }
     if s.letters == 0 || System.call(CALL_LETTERS, s.letters, LETTERS_SIZE, 0, 0) != 0 { print(errors_to(), "There isn't enough memory for the window.\n"); exit(1); return }
-    let a = Admin { activity: no_activity(), chosen: "", spots: [], said: "", facts: RightsFacts { display: [], problem: "", subjects: [], running: [], saver: FOREVER, lock: FOREVER }, open: ["people", "programs", "running", "devices", "files"], selected: "people", tree_from: 0, page_from: 0, turned: 0 }
+    let a = Admin { is_sliding: false, activity: no_activity(), chosen: "", spots: [], said: "", facts: no_facts(), open: ["people", "programs", "running", "devices", "files"], selected: "people", tree_from: 0, page_from: 0, turned: 0 }
     for word in words_from(words, words_size) { if readable(word) == "display" { a.selected = "display" } }
     read_display(mut a.facts)
+    let _ = read_sound(mut a.facts)
     read_subjects(mut a.facts)
     read_running(mut a.facts)
     note_activity(mut a.activity, a.facts)
@@ -38,7 +40,9 @@ pub fn admin_program(terminal: u64, _folder: u64, words: u64, words_size: u64) n
     let next = ask_machine(ASK_CLOCK) + SECOND
     while true {
         let now = ask_machine(ASK_CLOCK)
-        let events = next_window_events(terminal, if s.pixels == 0 { FOREVER } else if next > now { next - now } else { 0 })
+        let wait = if next > now { next - now } else { 0 }
+        if a.selected == "sound" { wait = smaller(wait, SECOND / 10) } // the slider in the panel can change it too
+        let events = next_window_events(terminal, if s.pixels == 0 { FOREVER } else { wait })
         if events.len() == 0 && s.pixels == 0 { break } // it can't draw here
         for event in events {
             if event.kind == EVENT_SIZE_CHANGED {
@@ -53,17 +57,20 @@ pub fn admin_program(terminal: u64, _folder: u64, words: u64, words_size: u64) n
             if event.kind == EVENT_KEY { use_admin_key(mut a, s, event) }
             if event.kind == EVENT_BUTTON_DOWN && event.e == 1 { use_admin_click(mut a, s, event.a, event.b) }
             if event.kind == EVENT_SHOW_DISPLAY { a.selected = "display"; a.chosen = ""; a.said = ""; a.page_from = 0; a.tree_from = 0 }
+            if a.is_sliding && event.kind == EVENT_MOUSE_MOVED { slide_volume(mut a, s, event.a) }
+            if a.is_sliding && event.kind == EVENT_BUTTON_UP { a.is_sliding = false; let _ = System.call(CALL_SOUND, PLAYS_NOTE, 0, 0, 0) }
             if event.kind == EVENT_WHEEL { turn_wheel(mut a, s, event) }
         }
         if s.pixels == 0 { continue }
         if ask_machine(ASK_CLOCK) >= next {
             round += 1
             read_display(mut a.facts)
+            let _ = read_sound(mut a.facts)
             read_running(mut a.facts)
             note_activity(mut a.activity, a.facts)
             if round % 4 == 0 { read_subjects(mut a.facts) }
             next = ask_machine(ASK_CLOCK) + SECOND
-        } else if events.len() == 0 { continue }
+        } else if events.len() == 0 && (a.selected != "sound" || !read_sound(mut a.facts)) { continue }
         draw_admin(mut a, s)
         if show_in_window(terminal, s.pixels, 0, 0, s.width, s.height, s.width * 4) != 0 { break }
     }
@@ -126,6 +133,12 @@ fn use_page_key(mut a: Admin, event: WindowEvent) -> bool needs { System } {
         a.chosen = if rows.len() > 0 && (is_tab || was_here) { rows[0].change.clone() } else { "" }
         return is_tab || was_here
     }
+    if rows[at].kind == ROW_SLIDER && (key == USB_LEFT || key == USB_RIGHT || c == 104 || c == 108) {
+        let louder = key == USB_RIGHT || c == 108
+        set_volume(mut a, if louder { a.facts.volume + 5 } else if a.facts.volume > 5 { a.facts.volume - 5 } else { 0 })
+        let _ = System.call(CALL_SOUND, PLAYS_NOTE, 0, 0, 0)
+        return true
+    }
     if is_tab || key == USB_LEFT || c == 104 { a.chosen = ""; return true }
     if (key == USB_DOWN || c == 106) && at + 1 < rows.len() { a.chosen = rows[at + 1].change.clone() }
     if (key == USB_UP || c == 107) && at > 0 { a.chosen = rows[at - 1].change.clone() }
@@ -135,6 +148,7 @@ fn use_page_key(mut a: Admin, event: WindowEvent) -> bool needs { System } {
 
 /// Returns once you've answered.
 fn ask_to_change(mut a: Admin, r: Row) needs { System } {
+    if a.selected == "sound" { if r.kind != ROW_SLIDER { set_sound(mut a, SETS_MUTE, if a.facts.is_mute { 0 } else { 1 }) }; return }
     if r.change.byte(0) != 47 { if a.selected == "display" { use_display_row(mut a, r.change) } else { use_screen_row(mut a, r.change) }; return } // it isn't about a right
     let both: Vec<u8> = []
     let path_size: u64 = 0
@@ -161,6 +175,40 @@ fn use_display_row(mut a: Admin, change: str) needs { System } {
     for i: u64 in 1..change.len() { place = place * 10 + change.byte(i).to_u64() - 48 }
     a.said = if System.call(CALL_DISPLAY, kind, place, 0, 0) == 0 { "" } else { "That can't be changed from here." }
     read_display(mut a.facts)
+}
+
+const SETS_VOLUME: u64 = 0 // for CALL_SOUND
+const SETS_MUTE: u64 = 1
+const PLAYS_NOTE: u64 = 2
+
+fn set_sound(mut a: Admin, what: u64, value: u64) needs { System } {
+    a.said = if System.call(CALL_SOUND, what, value, 0, 0) == 0 { "" } else { "That can't be changed from here." }
+    let _ = read_sound(mut a.facts)
+}
+fn set_volume(mut a: Admin, volume: u64) needs { System } { set_sound(mut a, SETS_VOLUME, smaller(volume, 100)) }
+
+/// Where the volume's slider starts, and how long it is.
+fn slider_place(s: Sheet) -> (u64, u64) {
+    let left = tree_width(s) + PAGE_MARGIN + 20
+    let room = if s.width > left + PAGE_MARGIN + 60 { s.width - left - PAGE_MARGIN - 60 } else { 1 } // after it, there's a number
+    (left, smaller(room, 300))
+}
+
+fn slide_volume(mut a: Admin, s: Sheet, x: u64) needs { System } {
+    let (left, width) = slider_place(s)
+    let volume = if x > left { ((x - left) * 100 + width / 2) / width } else { 0 }
+    if smaller(volume, 100) != a.facts.volume || a.facts.is_mute { set_volume(mut a, volume) }
+}
+
+fn draw_slider(s: Sheet, y: u64, facts: RightsFacts, is_chosen: bool) needs { System } {
+    let (left, width) = slider_place(s)
+    let colour = if facts.is_mute { s.dim } else if is_chosen { s.accent } else { s.ink }
+    let at = facts.volume * width / 100
+    let middle = y + ROW_HEIGHT / 2
+    fill_part(s, left, middle, width, 1, s.dim)
+    fill_part(s, left, middle - 1, at, 3, colour)
+    draw_dot(s, left + at - 5, middle - 5, true, colour)
+    let _ = write_text(s, REGULAR, left + width + 16, y + 2, s.width, "${facts.volume}%", colour)
 }
 
 /// A row of the page Lock Screen: which time, and its place in SCREEN_TIMES.
@@ -202,7 +250,7 @@ fn use_admin_click(mut a: Admin, s: Sheet, x: u64, y: u64) needs { System } {
         return
     }
     if x >= tree_width(s) {
-        for spot in a.spots { if y >= spot.y && y < spot.y + ROW_HEIGHT { a.chosen = spot.row.change.clone(); ask_to_change(mut a, spot.row.clone()); return } }
+        for spot in a.spots { if y >= spot.y && y < spot.y + ROW_HEIGHT { a.chosen = spot.row.change.clone(); if spot.row.kind == ROW_SLIDER { a.is_sliding = true; slide_volume(mut a, s, x); return }; ask_to_change(mut a, spot.row.clone()); return } }
         return
     }
     if y < TREE_MARGIN { return }
@@ -278,6 +326,12 @@ fn draw_admin(mut a: Admin, s: Sheet) needs { System } {
             continue
         }
         if r.kind == ROW_HEADING { y += 8 }
+        if r.kind == ROW_SLIDER {
+            a.spots.push(Spot { y: y, row: r.clone() })
+            draw_slider(s, y, a.facts, r.change == a.chosen)
+            y += ROW_HEIGHT
+            continue
+        }
         let colour = if r.kind == ROW_HEADING || (r.kind == ROW_NO && r.change.len() == 0) { s.dim } else { s.ink } // what you can pick is easy to read, ticked or not
         let has_dot = r.kind == ROW_YES || r.kind == ROW_NO
         if r.change.len() > 0 {

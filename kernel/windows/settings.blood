@@ -79,7 +79,7 @@ fn use_setting(line: Vec<u8>) needs { Cpu, Place } {
     if is_same_name(word, bytes_of("screensaver")) { use_screen_time(TIME_TO_SAVER, value) }
     if is_same_name(word, bytes_of("lock")) { use_screen_time(TIME_TO_LOCK, value) }
     if is_same_name(word, bytes_of("volume")) { let volume = number_in(value); if volume <= LOUDEST { pick_volume(volume) } }
-    if is_same_name(word, bytes_of("sound")) && is_same_name(value, bytes_of("off")) { pick_mute() }
+    if is_same_name(word, bytes_of("sound")) && is_same_name(value, bytes_of("off")) { pick_mute(true) }
     if is_same_name(word, bytes_of("serial")) {
         if is_same_name(value, bytes_of("on")) { pick_serial(true) }
         if is_same_name(value, bytes_of("off")) { print("The serial port is off now. To use it again, type serial on in a window.\n"); pick_serial(false) }

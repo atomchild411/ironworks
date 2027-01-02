@@ -12,6 +12,7 @@ const ROW_YES: u64 = 3 // with a full dot in front
 const ROW_NO: u64 = 4 // with an empty one
 const ROW_PLAIN: u64 = 5
 const ROW_GAP: u64 = 6
+const ROW_SLIDER: u64 = 7 // for the volume
 
 /// Up to three texts, in columns. `change` is what a click on it takes away or gives: a path, a space and a right. Nothing if
 /// it can't be changed here.
@@ -58,6 +59,7 @@ fn is_in_list(list: Vec<str>, text: str) -> bool { for t in list { if t == text 
 fn tree_of(facts: RightsFacts, open: Vec<str>) -> Vec<Branch> {
     let all: Vec<Branch> = []
     branch(mut all, open, 0, "display", "Display", "", false)
+    branch(mut all, open, 0, "sound", "Sound", "", false)
     branch(mut all, open, 0, "lock", "Lock Screen", "", false)
     branch(mut all, open, 0, "people", "People", "", true)
     if is_in_list(open, "people") { for s in facts.subjects { if s.kind == "person" { branch(mut all, open, 1, "person ${s.name}", if s.name.len() == 0 { "everyone" } else { s.name.clone() }, "", false) } } }
@@ -100,6 +102,7 @@ fn places_in(facts: RightsFacts) -> Vec<str> {
 
 fn page_about(facts: RightsFacts, key: str) -> Vec<Row> {
     if key == "display" { return display_page(facts) }
+    if key == "sound" { return sound_page(facts) }
     if key == "lock" { return lock_page(facts) }
     if facts.problem.len() > 0 { return [row(ROW_TITLE, "The rights can't be read", "", ""), row(ROW_NOTE, facts.problem, "", "")] }
     for s in facts.subjects {
@@ -141,6 +144,20 @@ fn add_choices(mut rows: Vec<Row>, facts: RightsFacts, title: str, kind: u64) {
         if !has_title { rows.push(row(ROW_HEADING, title, "", "")); has_title = true }
         rows.push(change_row(if c.in_use { ROW_YES } else { ROW_NO }, c.name, "", "", "${DISPLAY_LETTERS[kind]}${c.place}"))
     }
+}
+
+const VOLUME_ROW: str = "v"
+const MUTE_ROW: str = "q"
+
+fn sound_page(facts: RightsFacts) -> Vec<Row> {
+    let rows: Vec<Row> = [row(ROW_TITLE, "Sound", "", "")]
+    if facts.plug == "" { rows.push(row(ROW_NOTE, "This machine has no sound that Ironworks can use.", "", "")); return rows }
+    rows.push(row(ROW_HEADING, "Volume", "", ""))
+    rows.push(change_row(ROW_SLIDER, "", "", "", VOLUME_ROW))
+    rows.push(change_row(if facts.is_mute { ROW_YES } else { ROW_NO }, "Mute", "", "", MUTE_ROW))
+    rows.push(row(ROW_HEADING, "Comes out of", "", ""))
+    rows.push(row(ROW_YES, if facts.plug == "speaker" { "The speaker" } else if facts.plug == "headphones" { "The headphones" } else { "The line out plug" }, "", ""))
+    rows
 }
 
 fn lock_page(facts: RightsFacts) -> Vec<Row> {

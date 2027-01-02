@@ -45,9 +45,11 @@ fn use_mute(is_on: bool) needs { Cpu, Place } {
     set64(desktop_record(), MUTED, if is_on { 1 } else { 0 })
 }
 
-/// For settings.blood.
+// For settings.blood and programs.
 fn pick_volume(volume: u64) needs { Cpu, Place } { let saved = begin_print(); use_volume(volume); changed(); end_print(saved) }
-fn pick_mute() needs { Cpu, Place } { let saved = begin_print(); use_mute(true); changed(); end_print(saved) }
+fn pick_mute(is_on: bool) needs { Cpu, Place } { let saved = begin_print(); use_mute(is_on); changed(); end_print(saved) }
+
+fn play_volume_note() needs { Cpu, Place } { let saved = begin_print(); set64(desktop_record(), VOLUME_NOTE, 1); end_print(saved) }
 
 /// Returns whether the key was for the volume. Without sound, it isn't for anything.
 fn use_volume_key(key: u64) -> bool needs { Cpu, Place } {
