@@ -76,8 +76,8 @@ fn look_from(e: WindowEvent) -> Look {
     Look { paper: shade(e.a, one), ink: shade(e.b, one), dim: shade(e.c, one), line: shade(e.d, one), accent: shade(e.e, one), on_accent: shade(e.f, one), is_dark: e.g & 1 == 1 }
 }
 
-/// In modes with one colour, such as Night, Ironworks colours the whole picture by how bright it is. These colours have been through that
-/// already, so they'd come out too dark. A grey that's as bright as the strongest part comes out right.
+/// In modes with one colour, such as Night, Ironworks colours the whole picture by how bright it is, and gives us greys to draw with.
+/// An older kernel gives us the mode's own colours. They'd come out too dark, so this makes them grey.
 fn shade(color: u64, one: bool) -> base.Color {
     let c = color_from(color)
     if !one { return c }

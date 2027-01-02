@@ -37,7 +37,7 @@ const W_SIZE: u64 = 8192
 
 // What can happen. Places are in pixels from the picture's top left corner.
 const EVENT_SIZE_CHANGED: u64 = 1 // width, height. This is always the first
-const EVENT_LOOK_CHANGED: u64 = 2 // colours: paper, ink, dim, line, accent, on the accent. Then 1 if it's dark, plus 2 if only one colour shows
+const EVENT_LOOK_CHANGED: u64 = 2 // colours: paper, ink, dim, line, accent, on the accent, as before_tint() gives them. Then 1 if it's dark, plus 2 if only one colour shows
 const EVENT_MOUSE_MOVED: u64 = 3 // x, y, buttons that are down, keys like Shift that are down
 const EVENT_BUTTON_DOWN: u64 = 4 // the same, then which button: 1, 2 for the right one, 4 for the middle one
 const EVENT_BUTTON_UP: u64 = 5
@@ -105,7 +105,8 @@ fn take_window(program: u64) -> u64 needs { Cpu, Place } {
     if taken { return ANSWER_TOO_MANY }
 
     // Start with empty paper, so that nobody sees the last program's picture. That takes too long to do under the lock.
-    let paper = look_of(Cpu.load64(Place.screen().raw() + MODE)).paper
+    let look = look_of(Cpu.load64(Place.screen().raw() + MODE))
+    let paper = before_tint(look.paper, look.only)
     for x: u64 in 0..LARGEST_WIDTH { set32(picture, x * 4, paper) }
     for y: u64 in 1..LARGEST_HEIGHT { copy_into(picture, y * PICTURE_LINE, part_of(picture, 0, PICTURE_LINE)) }
     let last = begin_print()
@@ -217,7 +218,8 @@ fn take_events(w: Memory, events: Memory) -> u64 needs { Cpu, Place } {
         let mode = Cpu.load64(Place.screen().raw() + MODE)
         let look = look_of(mode)
         let kind = (if look.paper >> 8 & 0xff < 0x80 { 1 } else { 0 }) + if look.only == 0 { 0 } else { 2 }
-        write_event(part_of(events, count * EVENT_SIZE, EVENT_SIZE), [EVENT_LOOK_CHANGED, look.paper, look.ink, look.dim, look.line, look.accent, look.on_accent, kind])
+        write_event(part_of(events, count * EVENT_SIZE, EVENT_SIZE), [EVENT_LOOK_CHANGED, before_tint(look.paper, look.only), before_tint(look.ink, look.only), before_tint(look.dim, look.only),
+            before_tint(look.line, look.only), before_tint(look.accent, look.only), before_tint(look.on_accent, look.only), kind])
         count += 1
     }
     while count < most && get64(w, W_TAKEN) != get64(w, W_ADDED) {
@@ -236,6 +238,14 @@ fn take_events(w: Memory, events: Memory) -> u64 needs { Cpu, Place } {
     }
     count
 }
+
+/// In modes with one colour, such as Night, a program's picture gets that colour, by how bright each pixel is. The mode's own colours are
+/// that colour already, so they'd come out much too dark: red only counts as 30% bright. This is the grey that comes out right.
+fn before_tint(colour: u64, only: u64) -> u64 {
+    if only == 0 { return colour }
+    smaller(strongest_part(colour) * 255 / strongest_part(only), 255) * 0x10101
+}
+fn strongest_part(colour: u64) -> u64 { larger(larger(colour >> 16 & 255, colour >> 8 & 255), colour & 255) }
 
 fn write_event(to: Memory, what: [u64; 8]) needs { Cpu } { for i: u64 in 0..8 { set64(to, i * 8, what[i]) } }
 

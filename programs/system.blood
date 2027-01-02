@@ -374,7 +374,7 @@ fn ending_text(reason: u64) -> str {
 // uses, and when the program ends, the terminal's text is back. kernel/windows/pictures.blood has more about the events.
 
 const EVENT_SIZE_CHANGED: u64 = 1 // a is the width and b the height, in pixels. Always the first event
-const EVENT_LOOK_CHANGED: u64 = 2 // the desktop's colours, as 0xRRGGBB: a paper, b ink, c dim, d line, e accent, f on the accent. g is 1 if it's dark, plus 2 if only one colour shows
+const EVENT_LOOK_CHANGED: u64 = 2 // the desktop's colours, as 0xRRGGBB: a paper, b ink, c dim, d line, e accent, f on the accent. g is 1 if it's dark, plus 2 if only one colour shows. Then these are greys, and come out in that colour
 const EVENT_MOUSE_MOVED: u64 = 3 // a and b are where, c the buttons that are down, d the keys like Shift
 const EVENT_BUTTON_DOWN: u64 = 4 // the same, and e is which button: 1, 2 for the right one, 4 for the middle one
 const EVENT_BUTTON_UP: u64 = 5

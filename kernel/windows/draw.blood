@@ -39,7 +39,7 @@ const LOOKS: [Look; 8] = [
     },
     // Night: only red light, which lets eyes that are used to the dark stay that way.
     Look {
-        desk: 0x0a0000, pattern: 0x180000, paper: 0x140000, ink: 0xe00000, dim: 0x880000,
+        desk: 0x0a0000, pattern: 0x180000, paper: 0x140000, ink: 0xe00000, dim: 0xb00000,
         line: 0x700000, soft_line: 0x400000, accent: 0xff0000, on_accent: 0x140000, shadow: 255, only: 0xff0000,
     },
     // Amber: this and the next two are like old terminals.

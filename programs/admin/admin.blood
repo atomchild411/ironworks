@@ -264,7 +264,7 @@ fn draw_admin(mut a: Admin, s: Sheet) needs { System } {
             continue
         }
         if r.kind == ROW_HEADING { y += 8 }
-        let colour = if r.kind == ROW_HEADING || r.kind == ROW_NO { s.dim } else { s.ink }
+        let colour = if r.kind == ROW_HEADING || (r.kind == ROW_NO && r.change.len() == 0) { s.dim } else { s.ink } // what you can pick is easy to read, ticked or not
         let has_dot = r.kind == ROW_YES || r.kind == ROW_NO
         if r.change.len() > 0 {
             a.spots.push(Spot { y: y, row: r.clone() })
