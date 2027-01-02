@@ -2,6 +2,8 @@
 
 A tiny kernel in Blood and assembly, with no C, that boots on a 64-bit ARM virtual machine with no operating system.
 
+![The Ironworks desktop in Sepia: the browser plays a film on blood.fast, next to System Settings with its graphs and a terminal](docs/looks/desktop.png)
+
     ./run.sh            # in QEMU, in this terminal
     ./run.sh window     # in QEMU, in a window with a keyboard, mouse and disks
     ./parallels.sh      # in Parallels Desktop
