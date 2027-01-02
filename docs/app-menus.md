@@ -6,7 +6,7 @@ As in macOS, the bar along the top shows the menus of the window in front. `kern
 |---|---|
 | Any | The drop: About Ironworks, System Settings, New Terminal, Restart, Shut Down, Log Out. It's there once you've logged in |
 | A terminal | Terminal: New Terminal, Stop Program, Close. View: Bigger Text, Smaller Text, Usual Size, Fill Screen |
-| The browser | Browser: Close. Go: Back, Forward, Reload, Open Address. View: Bigger, Smaller, Usual Size, Fill Screen |
+| The browser | Browser: New Tab, Close Tab, Close. Go: Back, Forward, Reload, Open Address, Next Tab, Previous Tab. View: Bigger, Smaller, Usual Size, Fill Screen |
 | System Settings | System Settings: Close. View: Fill Screen |
 
 Other programs that draw in their window, such as `cube`, have none until they ask for some. Then only the drop shows.
@@ -36,7 +36,20 @@ still has to listen for them. `c` is Close and `f` is Fill Screen, which the des
 - A program can't change the drop's menu, the modes, Displays or the date, and its menus only show while its window is in front.
 - Menus that don't fit next to the modes are left out, so start with the important ones.
 
+## For a right click
+
+`show_popup_menu` shows one menu where the mouse is, from the same lines of text. What's picked comes as menu 100. Ironworks draws it,
+so it can reach out of the window and looks the same everywhere. It only works once for each click in the window. So a program can't keep
+showing menus and get in the way of the desktop.
+
+In the browser it has Open in New Tab for a link, and Back, Forward and Reload.
+
+## Ctrl-W
+
+Usually it closes the window. A program that has something smaller to close says so with a row that has the keys `Ctrl W`, such as Close Tab.
+Then it gets that row instead. The button that closes the window always works.
+
 ## Next
 
-- Tabs in the browser, and a menu for a right click. That one could use the same lines of text.
+- A menu for a right click in terminals, once there's something to copy.
 - Edit, with Copy and Paste. Ironworks can't do that yet, and terminals already use Ctrl-C for something else.

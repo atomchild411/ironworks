@@ -312,6 +312,25 @@ diff -ruN a/pkg/engine/web/dom_select.blood b/pkg/engine/web/dom_select.blood
              if f.start != f.end {
                  let text = units_slice(edit_value(rt, n), f.start, f.end)
                  if input_type(rt.host.doc, n) != "password" { return text }
+diff -ruN a/pkg/engine/web/event_activation.blood b/pkg/engine/web/event_activation.blood
+--- a/pkg/engine/web/event_activation.blood
++++ b/pkg/engine/web/event_activation.blood
+@@ -152,13 +152,13 @@
+ 
+ /// Whether the click that runs asks for a page of its own: with Ctrl, Cmd or Shift held. Only a client
+ /// can say that they are.
+-priv fn opens_tab(rt: js.Runtime) -> bool { rt.host.tools.on && rt.host.events.input.mods & 11 != 0 }
++priv fn opens_tab(rt: js.Runtime) -> bool { rt.host.events.input.mods & 11 != 0 }
+ 
+ /// The middle button opens links the same way.
+ priv fn middle_click(mut rt: js.Runtime, on: base.NodeId) {
+     let n = on
+     while n.is_some() && !(html_tag(rt.host.doc, n) is "a" | "area" && rt.host.doc.has_attr(n, base.atom.HREF)) { n = rt.host.doc.at(n).parent }
+-    if n.is_none() || !rt.host.tools.on || rt.host.view.no_popups { return }
++    if n.is_none() || rt.host.view.no_popups { return }
+     if rt.host.resolve(ha(rt.host.doc, n, "href")) is .Some(url) {
+         if url.starts_with("http") {
+             let policy = navigation_referrer_policy(rt.host.doc, n, rt.host.view.referer_policy.clone())
 diff -ruN a/pkg/engine/web/form_states.blood b/pkg/engine/web/form_states.blood
 --- a/pkg/engine/web/form_states.blood
 +++ b/pkg/engine/web/form_states.blood
@@ -1001,6 +1020,40 @@ diff -ruN a/pkg/net/helpers.blood b/pkg/net/helpers.blood
 +priv fn hex_digit(c: u8) -> u8 {
 +    if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else if c >= 'A' && c <= 'F' { c - 'A' + 10 } else { 255 }
 +}
+diff -ruN a/pkg/net/protocol.blood b/pkg/net/protocol.blood
+--- a/pkg/net/protocol.blood
++++ b/pkg/net/protocol.blood
+@@ -248,6 +248,9 @@
+     ProxyLogin { user: str, password: str }
+     SetHeaders(Vec<Header>)
+     IgnoreCertificateErrors(bool)
++    /// A tab's number, from now on or not anymore: see netio/tabs.blood.
++    TabOpened(u64)
++    TabClosed(u64)
+     Quit
+ }
+ 
+@@ -501,6 +504,20 @@
+ /// Unix time in milliseconds.
+ pub fn Handle.now_ms(h: Handle) -> f64 {
+     h.epoch_ms + (std.perf.now_ns() - h.epoch_ns).to_f64() / 1000000.0
++}
++
++/// Another one like it.
++pub fn Boot.share(b: Boot) -> Boot {
++    let waker: Option<std.sys.Waker> = match b.waker { .Some(w) => .Some(w.share()), .None => .None }
++    Boot { offline: b.offline, waker: move waker, epoch_ms: b.epoch_ms, epoch_ns: b.epoch_ns, seed: b.seed }
++}
++
++/// Without a Quit, because other tabs still use the thread.
++pub fn Handle.leave(move h: Handle) {
++    let Handle { tx, rx, waker, .. } = move h
++    tx.release()
++    rx.release()
++    if move waker is .Some(w) { w.release() }
+ }
+ 
+ pub fn Handle.close(move h: Handle) {
 diff -ruN a/pkg/netio/cache.blood b/pkg/netio/cache.blood
 --- a/pkg/netio/cache.blood
 +++ b/pkg/netio/cache.blood
@@ -1626,7 +1679,16 @@ diff -ruN a/pkg/netio/inspector_peer.blood b/pkg/netio/inspector_peer.blood
 diff -ruN a/pkg/netio/io.blood b/pkg/netio/io.blood
 --- a/pkg/netio/io.blood
 +++ b/pkg/netio/io.blood
-@@ -113,7 +113,7 @@
+@@ -100,6 +100,8 @@
+     font_waiters: Vec<(net.ReqId, u64)> = []
+     parked: u64 = 0
+     events: std.sync.Sink<net.Event>
++    outs: Vec<std.sync.Sink<net.Event>> // one for each tab, or none if there are no tabs
++    tabs: u64 = 0 // bit n is 1 while tab n is open
+     bell: Option<net.Bell>
+     poller: std.sys.Poller
+     jobs: Vec<Job>
+@@ -113,7 +115,7 @@
      open: u64
      dns: Dns
      lookups: Vec<DnsWait>
@@ -1635,7 +1697,7 @@ diff -ruN a/pkg/netio/io.blood b/pkg/netio/io.blood
      roots_loaded: i64 = 0
      roots_insecure: bool = false
      roots_custom_ca: bool = false
-@@ -165,14 +165,14 @@
+@@ -165,14 +167,14 @@
  /// Start the I/O thread, run `body` with the page's end of it, and join. `body` must close the
  /// handle, which the compiler checks.
  pub fn with_io<R>(config: net.Config, body: (move net.Handle) -> R) -> R
@@ -1653,7 +1715,7 @@ diff -ruN a/pkg/netio/io.blood b/pkg/netio/io.blood
      let settings = host_paths(config)
      let cmds: std.sync.Channel<net.Cmd> = std.sync.Channel.unbounded()
      let evs: std.sync.Channel<net.Event> = std.sync.Channel.unbounded()
-@@ -201,7 +201,7 @@
+@@ -201,7 +203,7 @@
  
  /// The thread's body: answer commands until `Quit`.
  pub fn run(config: net.Config, cmds: std.sync.Channel<net.Cmd>, events: std.sync.Sink<net.Event>, boot: std.sync.Channel<net.Boot>)
@@ -1662,7 +1724,7 @@ diff -ruN a/pkg/netio/io.blood b/pkg/netio/io.blood
      let _ = run_cycle(config, cmds, events, boot, .None)
  }
  
-@@ -209,7 +209,7 @@
+@@ -209,7 +211,7 @@
  /// Report failed boot or poller shutdown to the process supervisor.
  /// `bell` is for a page that waits on a poller of its own.
  pub fn run_cycle(config: net.Config, cmds: std.sync.Channel<net.Cmd>, events: std.sync.Sink<net.Event>, boot: std.sync.Channel<net.Boot>, move bell: Option<net.Bell>) -> bool
@@ -1671,16 +1733,32 @@ diff -ruN a/pkg/netio/io.blood b/pkg/netio/io.blood
      match move (try io_open(config, events, boot)) {
          .Ok(io) => {
              let left = io
-@@ -299,7 +299,7 @@
+@@ -262,7 +264,7 @@
+     }
+     Io {
+         font_lock: Vec.new_linear<std.os.Fd>()
+-        config: config.clone(), events: events.share(), bell: .None, poller: move opened
++        config: config.clone(), events: events.share(), outs: Vec.new_linear<std.sync.Sink<net.Event>>(), bell: .None, poller: move opened
+         jobs: [], free_jobs: [], ids: Map.new()
+         groups: [], group_of: std.SecureMap.with_key(sip), dirty: []
+         conns: Vec.new_linear<Conn>(), free_conns: [], open: 0
+@@ -299,20 +301,21 @@
      }
  }
  
 -pub fn Io.close(move io: Io) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process } {
 +pub fn Io.close(move io: Io) needs { tls.awslc.Sys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process } {
      for i in 0..io.conns.len_linear() { io.conn_shut(i.to_u32(), true) }
-     let Io { events, bell, poller, conns, lookups, root_checks, font_lock, .. } = move io
+-    let Io { events, bell, poller, conns, lookups, root_checks, font_lock, .. } = move io
++    let Io { events, outs, bell, poller, conns, lookups, root_checks, font_lock, .. } = move io
      Vec.drain_with(move font_lock, { move fd => std.sys.Fs.close_quiet(move fd) })
-@@ -312,7 +312,7 @@
+     Vec.drain_with(move root_checks, { move item => { let RootCheck { child, .. } = move item; child.abort() } })
+     Vec.drain_with(move conns, { move c => c.discard() })
+     Vec.drain_with(move lookups, { move l => { let DnsWait { fd, .. } = move l; Vec.drain_with(move fd, { move f => std.sys.Net.close_quiet(move f) }) } })
+     let _ = try std.sys.Poll.close(mut poller)
+     events.release()
++    Vec.drain_with(move outs, { move s => s.release() })
+     net.drop_bell(move bell)
  }
  
  priv fn io_loop(mut io: Io, cmds: std.sync.Channel<net.Cmd>)
@@ -1689,7 +1767,7 @@ diff -ruN a/pkg/netio/io.blood b/pkg/netio/io.blood
      let evs: Vec<std.sys.PollEvent> = []
      while true {
          if !io.root_checks.is_empty_linear() { io.poll_roots() }
-@@ -358,7 +358,7 @@
+@@ -358,7 +361,7 @@
  
  /// Give waiting jobs their connections until nothing changes.
  priv fn Io.settle(mut io: Io)
@@ -1698,7 +1776,13 @@ diff -ruN a/pkg/netio/io.blood b/pkg/netio/io.blood
      let rounds: u64 = 0
      while !io.dirty.is_empty() && rounds < 10_000 {
          rounds += 1
-@@ -382,7 +382,7 @@
+@@ -377,12 +380,12 @@
+ }
+ 
+ pub fn Io.emit(io: Io, move e: net.Event) {
+-    let _ = io.events.send(move e)
++    if io.outs.is_empty_linear() { let _ = io.events.send(move e) } else { emit_to_tab(io, move e) }
+     net.ring_all(io.bell)
  }
  
  /// Everything whose time has come, and when to look next.
@@ -1707,7 +1791,7 @@ diff -ruN a/pkg/netio/io.blood b/pkg/netio/io.blood
      io.next = std.u64.MAX
      if !io.font_lock.is_empty_linear() {
          if io.now >= io.font_expiry { io.release_fonts() }
-@@ -453,7 +453,7 @@
+@@ -453,7 +456,7 @@
  }
  
  priv fn Io.command(mut io: Io, move c: net.Cmd)
@@ -1716,7 +1800,16 @@ diff -ruN a/pkg/netio/io.blood b/pkg/netio/io.blood
      match move c {
          .ParkPage(ticket) => park_page(mut io,ticket)
          .BeginPage {id,previous,config} => begin_page(mut io,id,previous,move config)
-@@ -555,7 +555,7 @@
+@@ -541,6 +544,8 @@
+             io.config.insecure = ignore
+         }
+         .SetHeaders(h) => { io.config.headers = move h }
++        .TabOpened(n) => { io.tabs = io.tabs | 1 << n }
++        .TabClosed(n) => io.close_tab(n)
+         .Quit => { io.quit = true }
+     }
+ }
+@@ -555,7 +560,7 @@
  }
  
  /// Begin a lookup of `host`, or join the one under way.
@@ -1725,7 +1818,7 @@ diff -ruN a/pkg/netio/io.blood b/pkg/netio/io.blood
      let slot = io.lookups.len_linear()
      let gen: u32 = 0
      for i in 0..io.lookups.len_linear() {
-@@ -587,7 +587,7 @@
+@@ -587,7 +592,7 @@
  }
  
  /// Ask the next server, or give the name up.
@@ -1734,7 +1827,7 @@ diff -ruN a/pkg/netio/io.blood b/pkg/netio/io.blood
      while true {
          io.dns_drop_socket(i)
          let q = io.lookups[i].look.ask(io.dns, io.now)
-@@ -618,7 +618,7 @@
+@@ -618,7 +623,7 @@
      }
  }
  
@@ -1743,7 +1836,7 @@ diff -ruN a/pkg/netio/io.blood b/pkg/netio/io.blood
      io.dns_drop_socket(i)
      io.lookups[i].live = false
      let host = io.lookups[i].look.host.clone()
-@@ -627,7 +627,7 @@
+@@ -627,7 +632,7 @@
      io.dns_notify(host, addrs, false)
  }
  
@@ -1752,7 +1845,7 @@ diff -ruN a/pkg/netio/io.blood b/pkg/netio/io.blood
      io.soon(io.lookups[i].look.deadline_ns)
      if !io.lookups[i].look.waiting_for_a() { return }
      io.soon(io.lookups[i].look.retry_a_ns)
-@@ -637,13 +637,13 @@
+@@ -637,13 +642,13 @@
  }
  
  priv fn Io.dns_notify(mut io: Io, host: str, addrs: Vec<std.sys.IpAddr>, partial: bool)
@@ -1768,7 +1861,7 @@ diff -ruN a/pkg/netio/io.blood b/pkg/netio/io.blood
      if i >= io.lookups.len_linear() || !io.lookups[i].live || io.lookups[i].look.gen != gen { return }
      if io.lookups[i].look.stream { io.dns_stream_event(i); return }
      for _ in 0..32 {
-@@ -656,7 +656,7 @@
+@@ -656,7 +661,7 @@
              }
              return
          }
@@ -1777,7 +1870,7 @@ diff -ruN a/pkg/netio/io.blood b/pkg/netio/io.blood
              .Waiting => io.dns_wait(i)
              .Done => { io.dns_finish(i); return }
              .NextTry => { io.dns_send(i); return }
-@@ -666,7 +666,7 @@
+@@ -666,7 +671,7 @@
  }
  
  /// Ask the same server over TCP. When that can't start, the next server is asked.
@@ -1786,7 +1879,7 @@ diff -ruN a/pkg/netio/io.blood b/pkg/netio/io.blood
      io.dns_drop_socket(i)
      let .Some((addr, tx)) = io.lookups[i].look.ask_stream(io.dns, io.now) else { io.dns_send(i); return }
      io.lookups[i].tx = move tx
-@@ -685,7 +685,7 @@
+@@ -685,7 +690,7 @@
      io.soon(io.lookups[i].look.deadline_ns)
  }
  
@@ -1795,7 +1888,7 @@ diff -ruN a/pkg/netio/io.blood b/pkg/netio/io.blood
      if io.lookups[i].fd.is_empty_linear() { return }
      if io.lookups[i].tx_at < io.lookups[i].tx.len() {
          if io.lookups[i].tx_at == 0 && (try std.sys.Net.connect_finish(io.lookups[i].fd[0])) is .Err(_) { io.dns_send(i); return }
-@@ -705,9 +705,9 @@
+@@ -705,9 +710,9 @@
          if !io.lookups[i].look.addrs().is_empty() { io.dns_finish(i) } else { io.dns_send(i) }
          return
      }
@@ -1807,7 +1900,7 @@ diff -ruN a/pkg/netio/io.blood b/pkg/netio/io.blood
          if io.lookups[i].rx.len() < end { return }
          let state = io.lookups[i].look.take(io.lookups[i].rx.view_range(2, end), io.now)
          io.lookups[i].rx.consume(end)
-@@ -723,7 +723,7 @@
+@@ -723,7 +728,7 @@
      }
  }
  
@@ -1816,7 +1909,7 @@ diff -ruN a/pkg/netio/io.blood b/pkg/netio/io.blood
      let addrs = io.lookups[i].look.addrs()
      if addrs.is_empty() {
          let ids = io.dns_ids()
-@@ -732,7 +732,7 @@
+@@ -732,7 +737,7 @@
      io.dns_done(i, addrs)
  }
  

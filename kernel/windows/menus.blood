@@ -11,6 +11,9 @@
 ///
 /// When somebody picks one that starts with +, the program hears the menu's number and the row's, from 0. So it should keep the order.
 ///
+/// A program can also show one such menu where the mouse is, for a right click. That's POPUP_MENU, and its one menu is number 100 to
+/// the program. It only works once for each click in the window, so that a program can't keep anyone from using the desktop.
+///
 /// The console's lock covers this, like the rest of the desktop. A program's text is checked before it's kept.
 namespace ironworks
 
@@ -27,6 +30,8 @@ const ROW_TO_PICK: u64 = 43 // +
 const ROW_NOT_NOW: u64 = 45 // -
 const ROW_CLOSE: u64 = 99 // c
 const ROW_FILL: u64 = 102 // f
+
+const POPUP_NUMBER: u64 = 100 // what the program hears as the menu's number
 
 struct MenuRow { kind: u64, name: Vec<u8>, keys: Vec<u8> }
 struct AppMenu { name: Vec<u8>, left: u64, width: u64, rows: Vec<MenuRow> } // where its word is in the panel
@@ -59,7 +64,69 @@ fn read_menus(text: Vec<u8>) -> Vec<AppMenu> {
         menus[menus.len() - 1].rows.push(MenuRow { kind: kind, name: move name, keys: move keys })
     }
     for m in menus { if m.rows.len() == 0 { return [] } }
+    // Ctrl-W is for what the program says, if it says so.
+    if row_for_ctrl_w(menus).is_there { for i in 0..menus.len() { for j in 0..menus[i].rows.len() { if menus[i].rows[j].kind == ROW_CLOSE { menus[i].rows[j].keys = [] } } } }
     menus
+}
+
+struct RowPlace { is_there: bool, menu: u64, row: u64 }
+
+/// The row that a program wants Ctrl-W for, such as closing a tab.
+fn row_for_ctrl_w(menus: Vec<AppMenu>) -> RowPlace {
+    for i: u64 in 0..menus.len() {
+        for j: u64 in 0..menus[i].rows.len() {
+            let r = menus[i].rows[j].clone()
+            if r.kind == ROW_TO_PICK && r.keys == letters_of("Ctrl W") { return RowPlace { is_there: true, menu: i, row: j } }
+        }
+    }
+    RowPlace { is_there: false, menu: 0, row: 0 }
+}
+
+/// Tells the program in front about Ctrl-W, if it wants that. The button that closes its window always works.
+fn close_inside(front: u64) -> bool needs { Cpu, Place } {
+    if Cpu.load64(terminal_at(front) + T_PICTURE) == 0 { return false }
+    let place = row_for_ctrl_w(menus_in_front(Place.screen().raw()))
+    if place.is_there { add_event(front, [EVENT_MENU, place.menu, place.row, 0, 0, 0, 0, 0]) }
+    place.is_there
+}
+
+/// The rows of a menu in the panel, or of the one where the mouse is. None if it isn't there anymore.
+fn app_rows(desktop: u64, menu: u64) -> Vec<MenuRow> needs { Cpu, Place } {
+    if menu == POPUP_MENU {
+        let count = Cpu.load64(desktop + WINDOW_COUNT)
+        if count == 0 { return [] }
+        let t = terminal_in(desktop, window_at_place(desktop, count - 1))
+        let text: Vec<u8> = []
+        for i: u64 in 0..smaller(Cpu.load64(t + T_POPUP_SIZE), LONGEST_MENUS) { text.push(Cpu.load8(t + T_POPUP + i).to_u8()) }
+        let menus = read_menus(text)
+        return if menus.len() == 1 { menus[0].rows.clone() } else { [] }
+    }
+    let menus = menus_in_front(desktop)
+    if menu - FIRST_APP_MENU < menus.len() { menus[menu - FIRST_APP_MENU].rows.clone() } else { [] }
+}
+
+/// Shows a menu where the mouse is, for the program in this terminal. It stays on the screen.
+fn show_popup(number: u64, text: Vec<u8>) -> bool needs { Cpu, Place } {
+    if text.len() > LONGEST_MENUS { return false }
+    let menus = read_menus(text)
+    if menus.len() != 1 { return false }
+    let desktop = Place.screen().raw()
+    let t = terminal_at(number)
+    let w = picture_record(number)
+    let saved = begin_print()
+    if get64(w, W_MAY_POP) == 1 && front_window() == number && !is_form_in_front() && Cpu.load64(desktop + MENU_OPEN) == NO_MENU && Cpu.load64(desktop + DRAGGING) == DRAG_NOTHING {
+        set64(w, W_MAY_POP, 0)
+        for i: u64 in 0..text.len() { Cpu.store8(t + T_POPUP + i, text[i].to_u64()) }
+        Cpu.store64(t + T_POPUP_SIZE, text.len())
+        let height = menus[0].rows.len() * MENU_ROW + 2 * MENU_MARGIN
+        let y = Cpu.load64(desktop + POINTER_Y)
+        Cpu.store64(t + T_POPUP_LEFT, smaller(Cpu.load64(desktop + POINTER_X), less(machine(SCREEN_WIDTH), MENU_WIDTH)))
+        Cpu.store64(t + T_POPUP_TOP, larger(if y + height > machine(SCREEN_HEIGHT) { less(y, height) } else { y }, PANEL_HEIGHT))
+        Cpu.store64(desktop + MENU_OPEN, POPUP_MENU)
+        changed()
+    }
+    end_print(saved)
+    true
 }
 
 fn letters_width(font: u64, letters: Vec<u8>) -> u64 needs { Cpu, Place } {
@@ -89,11 +156,12 @@ fn menus_in_front(desktop: u64) -> Vec<AppMenu> needs { Cpu, Place } {
     menus
 }
 
-/// Does what a row says, in a menu of the window in front. Returns the key that it stands for, or 0.
+/// Does what a row says, in a menu of the window in front, or the one where the mouse is. Returns the key that it stands for, or 0.
 fn choose_in_app(menu: u64, row: u64) -> u64 needs { Cpu, Place } {
-    let menus = menus_in_front(Place.screen().raw())
-    if menu >= menus.len() || row >= menus[menu].rows.len() { return 0 }
-    let kind = menus[menu].rows[row].kind
+    let rows = app_rows(Place.screen().raw(), menu)
+    if row >= rows.len() { return 0 }
+    let kind = rows[row].kind
+    let menu = if menu == POPUP_MENU { POPUP_NUMBER } else { menu - FIRST_APP_MENU }
     let front = front_window()
     let t = terminal_at(front)
     if kind == ROW_CLOSE { close_window(front); return 0 }

@@ -274,23 +274,26 @@ fn add_panel(mut pieces: Vec<Piece>, desktop: u64, is_empty: bool, is_login: boo
         if open == DISPLAY_MENU { add_shape(mut pieces, SOLID, displays, 0, DISPLAY_WORD_WIDTH, PANEL_HEIGHT, look.ink) }
         let _ = add_label(mut pieces, TITLES, displays + 13, y, "Displays", 8, if open == DISPLAY_MENU { look.paper } else { look.ink })
     }
-    if open != NO_MENU && menu_rows(desktop, open) > 0 { add_menu(mut pieces, desktop, open, menus, look) }
+    if open != NO_MENU && menu_rows(desktop, open) > 0 { add_menu(mut pieces, desktop, open, look) }
 }
 
 /// The list under a word in the panel. For modes and resolutions, a dot marks the one in use.
-fn add_menu(mut pieces: Vec<Piece>, desktop: u64, menu: u64, menus: Vec<AppMenu>, look: Look) needs { Cpu, Place } {
+fn add_menu(mut pieces: Vec<Piece>, desktop: u64, menu: u64, look: Look) needs { Cpu, Place } {
     let left = menu_left(desktop, menu)
+    let top = menu_top(desktop, menu)
     let rows = menu_rows(desktop, menu)
+    let app = if menu >= POPUP_MENU { app_rows(desktop, menu) } else { [] }
     let height = rows * MENU_ROW + 2 * MENU_MARGIN
-    add_shadow(mut pieces, left, PANEL_HEIGHT, MENU_WIDTH, height, look.shadow)
-    add_shape(mut pieces, SOLID, left, PANEL_HEIGHT, MENU_WIDTH, height, look.line)
-    add_shape(mut pieces, SOLID, left + 1, PANEL_HEIGHT, MENU_WIDTH - 2, height - 1, look.paper)
+    add_shadow(mut pieces, left, top, MENU_WIDTH, height, look.shadow)
+    add_shape(mut pieces, SOLID, left, top, MENU_WIDTH, height, look.line)
+    let edge: u64 = if menu == POPUP_MENU { 1 } else { 0 } // the others hang from the panel's line
+    add_shape(mut pieces, SOLID, left + 1, top + edge, MENU_WIDTH - 2, height - 1 - edge, look.paper)
     let under_pointer = menu_row_at(desktop, menu, Cpu.load64(desktop + POINTER_X), Cpu.load64(desktop + POINTER_Y))
     for row: u64 in 0..rows {
-        let y = PANEL_HEIGHT + MENU_MARGIN + row * MENU_ROW
+        let y = top + MENU_MARGIN + row * MENU_ROW
         if menu == DROP_MENU && DROP_LINES[row] { add_shape(mut pieces, SOLID, left + WORD_MARGIN, y, MENU_WIDTH - 2 * WORD_MARGIN, 1, look.soft_line) }
-        if menu >= FIRST_APP_MENU {
-            add_app_row(mut pieces, left, y, menus[menu - FIRST_APP_MENU].rows[row].clone(), row == under_pointer, look)
+        if menu >= POPUP_MENU {
+            add_app_row(mut pieces, left, y, app[row].clone(), row == under_pointer, look)
             continue
         }
         if row == under_pointer { add_shape(mut pieces, SOLID, left + 1, y, MENU_WIDTH - 2, MENU_ROW, look.ink) }

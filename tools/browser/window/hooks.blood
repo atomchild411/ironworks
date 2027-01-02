@@ -15,7 +15,14 @@ pub fn Page.looks(mut p: Page) -> u64 {
         h.push_u32_le(p.host.view.size.w.to_bits())
         h.push_u32_le(p.host.view.size.h.to_bits())
         h.push_u32_le(p.host.view.images.len().to_u32())
-        if !p.host.cssom.anims.is_empty() { h.push_u64_le(std.perf.now_ns()) }
+        // The engine keeps animations that have ended, and ones that only move when you scroll.
+        let moving: u64 = 0
+        for i in 0..p.host.cssom.anims.len().to_u32() {
+            let x: view Anim = p.host.cssom.anims[i]
+            if x.doc == d && !x.loose && x.scroll is .None && play_state(p.host, i) is .Running { moving += 1 }
+        }
+        h.push_u64_le(moving)
+        if moving > 0 { h.push_u64_le(std.perf.now_ns()) }
     }
     p.host.enter(back)
     std.bytes.load_u64_le(std.hash.blake3(h), 0)
@@ -54,6 +61,21 @@ pub fn Page.is_clickable(mut p: Page, doc: u32, node: base.NodeId) -> bool {
     }
     p.host.enter(p.top)
     yes
+}
+
+/// Where the link there goes, if it's one to another page.
+pub fn Page.link_at(mut p: Page, doc: u32, node: base.NodeId) -> Option<str> {
+    p.host.enter(doc)
+    let n = node
+    let found: Option<str> = .None
+    for _ in 0..40 {
+        if n.is_none() { break }
+        if html_tag(p.host.doc, n) is "a" | "area" && has_html(p.host.doc, n, "href") { found = p.host.resolve(ha(p.host.doc, n, "href")); break }
+        n = p.host.doc.at(n).parent
+    }
+    p.host.enter(p.top)
+    if found is .Some(url) { if !url.starts_with("http") { return .None } }
+    found
 }
 
 /// Whether keys go into some text on the page.

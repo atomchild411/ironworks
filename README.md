@@ -298,8 +298,12 @@ To surf the web in a window:
 Click links, scroll, fill in forms, and make the window any size. Anything you type at the top that isn't an address is looked up with
 DuckDuckGo. Ctrl-L goes to the address, Alt-Left and Alt-Right go back and forward, Ctrl-R loads the page again, Ctrl-Plus and Ctrl-Minus
 make everything bigger or smaller, and Ctrl-Q closes it. It runs scripts and follows the desktop's light or dark mode. It can't do these yet: play
-sound or video, save a download, copy and paste, show Chinese, Japanese, Arabic or emoji, have several tabs, or open sites that don't
+sound or video, save a download, copy and paste, show Chinese, Japanese, Arabic or emoji, or open sites that don't
 know TLS 1.3. It forgets cookies when you close it.
+
+Ctrl-T opens a tab, and Ctrl-W closes it. To open a link in a tab, click it with the middle button or with Ctrl held, or click it with the
+right button and choose Open in New Tab. Ctrl-1 to Ctrl-8 go to a tab, Ctrl-9 to the last one, and Ctrl-Shift-] and Ctrl-Shift-[ to the next
+and the previous. There can be 16. Each page takes about 30 MB, which the browser uses again after you close it.
 
 To read a page as text in the terminal instead:
 

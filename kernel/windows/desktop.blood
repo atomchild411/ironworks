@@ -60,7 +60,8 @@ const NO_MENU: u64 = 0
 const DISPLAY_MENU: u64 = 1
 const MODE_MENU: u64 = 2
 const DROP_MENU: u64 = 3
-const FIRST_APP_MENU: u64 = 4 // the ones of the window in front
+const POPUP_MENU: u64 = 4 // where the mouse is, for a program: see menus.blood
+const FIRST_APP_MENU: u64 = 5 // the ones of the window in front
 const DISPLAYS_FROM_RIGHT: u64 = 262
 const DISPLAY_WORD_WIDTH: u64 = 83
 const MODES_FROM_RIGHT: u64 = 346
@@ -78,7 +79,7 @@ const OPENS_ABOUT: u64 = 2
 const LOG_OUT: u64 = 0
 const SHUT_DOWN: u64 = 1
 const RESTART: u64 = 2
-const MENU_WIDTH: u64 = 170
+const MENU_WIDTH: u64 = 196
 const MENU_ROW: u64 = 27
 const MENU_MARGIN: u64 = 5 // above the first row, and below the last
 
@@ -97,6 +98,7 @@ const RESOLUTIONS: [Resolution; 9] = [
 const DRAG_NOTHING: u64 = 0
 const DRAG_WINDOW: u64 = 1
 const DRAG_CORNER: u64 = 2
+const DRAG_BUTTON: u64 = 3 // it went down on a round button, so what is under the mouse after that has nothing to do with it
 
 const NO_WINDOW: u64 = 0xffffffff
 
@@ -262,12 +264,13 @@ fn choose(menu: u64, row: u64) -> u64 needs { Cpu, Place } {
         if row == 0 { open_only_one(OPENS_ABOUT) } else if row == 1 { open_only_one(OPENS_SETTINGS) } else if row == 2 { open_window() }
         else { leave(if row == 3 { RESTART } else if row == 4 { SHUT_DOWN } else { LOG_OUT }) }
     }
-    if menu >= FIRST_APP_MENU { choose_in_app(menu - FIRST_APP_MENU, row) } else { 0 }
+    if menu >= POPUP_MENU { choose_in_app(menu, row) } else { 0 }
 }
 
 /// For these, `desktop` can be a copy.
 fn menu_left(desktop: u64, menu: u64) -> u64 needs { Cpu, Place } {
     if menu == DROP_MENU { return 0 }
+    if menu == POPUP_MENU { return Cpu.load64(front_terminal(desktop) + T_POPUP_LEFT) }
     if menu >= FIRST_APP_MENU {
         let menus = menus_in_front(desktop)
         return if menu - FIRST_APP_MENU < menus.len() { menus[menu - FIRST_APP_MENU].left } else { 0 }
@@ -275,18 +278,23 @@ fn menu_left(desktop: u64, menu: u64) -> u64 needs { Cpu, Place } {
     less(machine(SCREEN_WIDTH), if menu == MODE_MENU { MODES_FROM_RIGHT } else { DISPLAYS_FROM_RIGHT })
 }
 
+/// The terminal of the window in front, or of the first one if there's none.
+fn front_terminal(desktop: u64) -> u64 needs { Cpu } {
+    let count = Cpu.load64(desktop + WINDOW_COUNT)
+    terminal_in(desktop, if count == 0 { 0 } else { window_at_place(desktop, count - 1) })
+}
+
+fn menu_top(desktop: u64, menu: u64) -> u64 needs { Cpu, Place } { if menu == POPUP_MENU { Cpu.load64(front_terminal(desktop) + T_POPUP_TOP) } else { PANEL_HEIGHT } }
+
 /// 0 for one that isn't there anymore.
 fn menu_rows(desktop: u64, menu: u64) -> u64 needs { Cpu, Place } {
-    if menu >= FIRST_APP_MENU {
-        let menus = menus_in_front(desktop)
-        return if menu - FIRST_APP_MENU < menus.len() { menus[menu - FIRST_APP_MENU].rows.len() } else { 0 }
-    }
+    if menu >= POPUP_MENU { return app_rows(desktop, menu).len() }
     if menu == DROP_MENU { if login_state() == LOGIN_OFF { DROP_ROWS.len() - 1 } else { DROP_ROWS.len() } } else if menu == MODE_MENU { MODE_COUNT } else { RESOLUTIONS.len() }
 }
 
 /// Which row of the menu a place is in, or menu_rows() for none.
 fn menu_row_at(desktop: u64, menu: u64, x: u64, y: u64) -> u64 needs { Cpu, Place } {
-    let top = PANEL_HEIGHT + MENU_MARGIN
+    let top = menu_top(desktop, menu) + MENU_MARGIN
     let rows = menu_rows(desktop, menu)
     if is_inside(x, y, menu_left(desktop, menu), top, MENU_WIDTH, rows * MENU_ROW) { (y - top) / MENU_ROW } else { rows }
 }
@@ -369,8 +377,8 @@ fn press(x: u64, y: u64) -> u64 needs { Cpu, Place } {
 
         bring_to_front(number)
         // The buttons count as a little bigger than they look.
-        if is_inside(x, y, left + CLOSE_AT - 4, top, BUTTON_SIZE + 8, TITLE_HEIGHT) { close_window(number); return 0 }
-        if is_inside(x, y, left + ZOOM_AT - 4, top, BUTTON_SIZE + 8, TITLE_HEIGHT) { zoom_window(t); return 0 }
+        if is_inside(x, y, left + CLOSE_AT - 4, top, BUTTON_SIZE + 8, TITLE_HEIGHT) { Cpu.store64(desktop + DRAGGING, DRAG_BUTTON); close_window(number); return 0 }
+        if is_inside(x, y, left + ZOOM_AT - 4, top, BUTTON_SIZE + 8, TITLE_HEIGHT) { Cpu.store64(desktop + DRAGGING, DRAG_BUTTON); zoom_window(t); return 0 }
         if y < top + TITLE_HEIGHT {
             Cpu.store64(desktop + DRAGGING, DRAG_WINDOW)
             Cpu.store64(desktop + DRAG_X, x - left)
@@ -390,7 +398,7 @@ fn drag(x: u64, y: u64) needs { Cpu, Place } {
     let desktop = Place.screen().raw()
     let what = Cpu.load64(desktop + DRAGGING)
     let front = front_window()
-    if what == DRAG_NOTHING || front == NO_WINDOW { return }
+    if what == DRAG_NOTHING || what == DRAG_BUTTON || front == NO_WINDOW { return }
     let t = terminal_at(front)
     let by_x = Cpu.load64(desktop + DRAG_X)
     let by_y = Cpu.load64(desktop + DRAG_Y)
@@ -449,6 +457,7 @@ fn move_pointer(x: u64, y: u64, buttons: u64, wheel: Wheel) needs { Cpu, Place }
     let key: u64 = 0
     if pressed && !was_pressed { key = press(x, y) } else if pressed { drag(x, y) } else { Cpu.store64(desktop + DRAGGING, DRAG_NOTHING) }
     if had_menu && !pressed && y < PANEL_HEIGHT && menu_at(x) != NO_MENU { Cpu.store64(desktop + MENU_OPEN, menu_at(x)) }
+    if had_menu && y >= PANEL_HEIGHT && buttons & (7 - was) & 6 != 0 { Cpu.store64(desktop + MENU_OPEN, NO_MENU) } // the other buttons close it anywhere
     let free = !had_menu && Cpu.load64(desktop + MENU_OPEN) == NO_MENU && Cpu.load64(desktop + DRAGGING) == DRAG_NOTHING && y >= PANEL_HEIGHT
     tell_picture(x, y, was, buttons, wheel, free)
     let arrows = if free { turn_wheel(x, y, wheel) } else { no_arrows() }
@@ -487,7 +496,7 @@ fn change_windows(what: u64) needs { Cpu, Place } {
     let front = front_window()
     Cpu.store64(desktop + DRAGGING, DRAG_NOTHING)
     if what == OPEN { open_window() } else if front != NO_WINDOW && !is_form_in_front() {
-        if what == CLOSE { close_window(front) } else if what == NEXT { bring_to_front(window_at_place(desktop, 0)) } else { change_text_size(terminal_at(front), what) }
+        if what == CLOSE { if !close_inside(front) { close_window(front) } } else if what == NEXT { bring_to_front(window_at_place(desktop, 0)) } else { change_text_size(terminal_at(front), what) }
     }
     end_print(saved)
     wake_pictures()

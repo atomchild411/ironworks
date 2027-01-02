@@ -416,13 +416,19 @@ fn set_window_title(terminal: u64, title: str) needs { System } {
     release(memory)
 }
 
+/// Shows one menu where the mouse is, as for set_window_menus. What's picked comes as menu POPUP_NUMBER. Works once for each click.
+fn show_popup_menu(terminal: u64, menu: str) -> u64 needs { System } { describe_with_text(terminal, 4, menu) }
+const POPUP_NUMBER: u64 = 100
+
 /// The window's menus, in the desktop's panel, as lines of text: =View starts a menu, +Reload|Ctrl R is something to pick, - instead
 /// of + means not now, c is Close and f is Fill Screen. The desktop does those two. Returns what went wrong, or 0.
-fn set_window_menus(terminal: u64, menus: str) -> u64 needs { System } {
+fn set_window_menus(terminal: u64, menus: str) -> u64 needs { System } { describe_with_text(terminal, 3, menus) }
+
+fn describe_with_text(terminal: u64, what: u64, menus: str) -> u64 needs { System } {
     let data: Vec<u8> = []
     for i: u64 in 0..menus.len() { data.push(menus.byte(i)) }
     let memory = memory_with(data)
-    let problem = System.call(CALL_DESCRIBE_WINDOW, terminal, 3, memory, data.len())
+    let problem = System.call(CALL_DESCRIBE_WINDOW, terminal, what, memory, data.len())
     release(memory)
     problem
 }

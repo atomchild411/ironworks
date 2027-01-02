@@ -29,6 +29,7 @@ const W_IS_OVER: u64 = 88 // 1 while the mouse is over the picture
 const W_BUTTONS: u64 = 96 // the ones that went down over the picture, and are still down
 const W_CHANGED: u64 = 104 // a thread that waits for an event waits for this address
 const W_HAS_NEWS: u64 = 112 // 1 until that thread is woken
+const W_MAY_POP: u64 = 120 // 1 once somebody clicked in the picture, until the program shows a menu there
 const W_EVENTS: u64 = 128
 const MOST_EVENTS: u64 = 120
 const EVENT_SIZE: u64 = 64 // eight numbers: what happened, then the details
@@ -49,6 +50,7 @@ const EVENT_MENU: u64 = 9 // somebody picked something in the window's menus: wh
 const WINDOW_TITLE: u64 = 1 // address and size of some text
 const WINDOW_POINTER: u64 = 2 // 0 for the usual one, 1 for a hand
 const WINDOW_MENUS: u64 = 3 // address and size of their text: see menus.blood. No text takes them away
+const WINDOW_POPUP: u64 = 4 // the same for one menu, which shows where the mouse is
 
 fn picture_record(number: u64) -> Memory needs { Cpu, Place } {
     part_of(Memory { start: machine(PICTURES), size: MOST_TERMINALS * W_SIZE }, number * W_SIZE, W_SIZE)
@@ -95,6 +97,7 @@ fn take_window(program: u64) -> u64 needs { Cpu, Place } {
         set64(w, W_LOOK_IS_NEW, 1)
         set64(w, W_IS_OVER, 0)
         set64(w, W_BUTTONS, 0)
+        set64(w, W_MAY_POP, 0)
     }
     let picture = Memory { start: get64(w, W_MEMORY), size: PICTURE_ROOM }
     end_print(again)
@@ -248,14 +251,14 @@ fn describe_window(program: u64, what: u64, a: u64, b: u64) -> Answer needs { Cp
         end_print(saved)
         return fine(0)
     }
-    if what == WINDOW_MENUS {
+    if what == WINDOW_MENUS || what == WINDOW_POPUP {
         if b > LONGEST_MENUS { return refuse(ANSWER_TOO_BIG) }
         let menus = take_memory(LONGEST_MENUS)
         if menus.size == 0 { return refuse(ANSWER_FAILED) }
         let could_read = b == 0 || copy_from_program(program, a, part_of(menus, 0, b))
         let list = if could_read { list_from(part_of(menus, 0, b)) } else { [] }
         return_memory(menus)
-        return if !could_read { refuse(ANSWER_BAD_MEMORY) } else if set_menus(t, list) { fine(0) } else { refuse(ANSWER_BAD_NAME) }
+        return if !could_read { refuse(ANSWER_BAD_MEMORY) } else if if what == WINDOW_POPUP { show_popup(this_terminal(), list) } else { set_menus(t, list) } { fine(0) } else { refuse(ANSWER_BAD_NAME) }
     }
     if what != WINDOW_TITLE { return refuse(ANSWER_NO_SUCH_CALL) }
     if b > LONGEST_TITLE { return refuse(ANSWER_TOO_BIG) }
@@ -340,6 +343,7 @@ fn tell_picture(x: u64, y: u64, was: u64, buttons: u64, wheel: Wheel, free: bool
         let button: u64 = 1 << i
         if buttons & button != 0 && was & button == 0 && is_over {
             held = held | button
+            set64(w, W_MAY_POP, 1)
             add_event(number, [EVENT_BUTTON_DOWN, px, py, held, keys, button, 0, 0])
         }
         if buttons & button == 0 && held & button != 0 {

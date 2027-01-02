@@ -30,7 +30,7 @@ rsync -a --delete "$SECURE/pkg/tls/" "$OUT/pkg/tls/"
 find "$OUT/pkg" -name package.blood -exec perl -0pi -e 's/[ \t]*test_deps:\s*(\[(?:[^\[\]]|(?1))*\]),?[ \t]*\n?//gs' {} +
 patch -s -d "$OUT" -p1 < "$HERE/engine.patch"
 cp "$HERE/direct.blood" "$OUT/pkg/tls/awslc/"
-cp "$HERE/netio/tls.blood" "$OUT/pkg/netio/"
+cp "$HERE/netio/tls.blood" "$HERE/netio/tabs.blood" "$OUT/pkg/netio/"
 cp "$HERE/window/hooks.blood" "$OUT/pkg/engine/web/"
 rsync -a --delete "$SOURCE/std/" "$OUT/std/"
 rsync -a --delete "$HERE/browse/" "$OUT/browse/"

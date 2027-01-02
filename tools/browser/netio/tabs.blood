@@ -1,0 +1,109 @@
+/// One network thread for several tabs, so that they share cookies, connections and the cache. Each tab has a handle of its own, and a
+/// number that's in the top bits of the ids it uses. That's how an answer finds its tab.
+namespace net
+
+pub const TAB_SHIFT: u64 = 48
+/// What belongs to one page of a tab: the rest of the id. A handle that's used again gets other ids, so an old answer fits nothing.
+const USE_SHIFT: u64 = 32
+
+pub fn with_tabs<R>(config: net.Config, count: u64, body: (move Vec<net.Handle>) -> R) -> R
+    needs { tls.awslc.Sys, net.NetworkNames, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Env, std.tasks.Tasks, std.sys.Process } {
+    let settings = host_paths(config)
+    let cmds: std.sync.Channel<net.Cmd> = std.sync.Channel.unbounded()
+    let boot: std.sync.Channel<net.Boot> = std.sync.Channel.unbounded()
+    let outs = Vec.new_linear<std.sync.Sink<net.Event>>()
+    let ins = Vec.new_linear<std.sync.Channel<net.Event>>()
+    for _i in 0..count {
+        let c: std.sync.Channel<net.Event> = std.sync.Channel.unbounded()
+        outs.push_linear(c.sink())
+        ins.push_linear(move c)
+    }
+    let r = scope {
+        let t = fork { run_tabs(settings, cmds, outs, boot) }
+        let b = match move (try boot.recv()) { .Ok(b) => b, .Err(_) => net.Boot.disabled(0.0, [0u8; 32]) }
+        let handles = Vec.new_linear<net.Handle>()
+        let tab = count
+        while move (try ins.pop_linear()) is .Ok(c) { // from the last, so that the first tab is the next one to take
+            tab -= 1
+            let h = net.Handle.make(cmds.sink(), move c, b.share())
+            h.next_id = tab << TAB_SHIFT
+            h.seed = other_seed(b.seed, tab)
+            handles.push_linear(move h)
+        }
+        let r = body(move handles)
+        let _ = cmds.send(.Quit)
+        std.sync.Channel.close(cmds)
+        if b.waker is .Some(w) { w.wake() }
+        b.release()
+        std.tasks.Task.join_ok(move t)
+        r
+    }
+    Vec.drain_with(move ins, { move c => c.release() })
+    Vec.drain_with(move outs, { move s => s.release() })
+    cmds.release()
+    std.sync.Channel.close_drain(move boot, { move b => b.release() })
+    r
+}
+
+/// A page's random numbers start from this, so no two may have the same.
+fn other_seed(seed: [u8; 32], n: u64) -> [u8; 32] {
+    let b = std.bytes.Bytes.new()
+    for x in seed { b.push_u64_le(x.to_u64()) }
+    b.push_u64_le(n)
+    std.hash.blake3(b.view_of())
+}
+
+fn run_tabs(config: net.Config, cmds: std.sync.Channel<net.Cmd>, outs: Vec<std.sync.Sink<net.Event>>, boot: std.sync.Channel<net.Boot>)
+    needs { tls.awslc.Sys, net.NetworkNames, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process } {
+    match move (try io_open(config, outs[0], boot)) {
+        .Ok(io) => {
+            let left = io
+            for i in 0..outs.len_linear() { left.outs.push_linear(outs[i].share()) }
+            io_loop(mut left, cmds)
+            left.close()
+        }
+        .Err(e) => { let none: Option<net.Bell> = .None; refuse_all(cmds, outs[0], none, "$e"); net.drop_bell(move none) }
+    }
+}
+
+/// Before a page gets this handle.
+pub fn start_tab(mut h: net.Handle) {
+    let old: Vec<net.Event> = []
+    let _ = h.rx.drain(mut old)
+    h.send(.TabOpened(h.next_id >> TAB_SHIFT))
+}
+
+/// After its page is gone. What it still waited for is given up, and the handle is as good as new.
+pub fn end_tab(mut h: net.Handle) {
+    let tab = h.next_id >> TAB_SHIFT
+    h.send(.TabClosed(tab))
+    h.next_id = ((h.next_id >> USE_SHIFT) + 1) << USE_SHIFT
+    h.seed = other_seed(h.seed, h.next_id)
+    h.tap = net.Tap {}
+}
+
+/// For Io.emit. Nobody hears about a tab that's closed.
+fn emit_to_tab(io: Io, move e: net.Event) {
+    let .Some(id) = id_of(e) else { return }
+    let tab = id >> TAB_SHIFT & 0x7fff // the top bit is LOCAL_ID
+    if tab < io.outs.len_linear() && io.tabs >> tab & 1 == 1 { let _ = io.outs[tab].send(move e) }
+}
+
+fn id_of(e: net.Event) -> Option<u64> {
+    match e {
+        .UploadReady(id) => .Some(id.raw)
+        .Uploads { id, .. } | .FormViolation { id, .. } | .Head { id, .. } | .Data { id, .. } | .Done { id, .. } | .Failed { id, .. } | .Cookies { id, .. } |
+        .CookieList { id, .. } | .Fonts { id, .. } | .EncodedSize { id, .. } | .WsHandshake { id, .. } | .WsOpened { id, .. } | .WsMessage { id, .. } | .WsClosed { id, .. } => .Some(id.raw)
+        .CookieBatch(_) | .Preflight(_) => .None // only for developer tools
+    }
+}
+
+fn Io.close_tab(mut io: Io, tab: u64) needs { tls.awslc.Sys, std.sys.Net, std.sys.Poll, std.sys.Random } {
+    io.tabs = io.tabs & (std.u64.MAX - (1 << tab))
+    for j in 0..io.jobs.len() {
+        if !(io.jobs[j].phase is .Free) && io.jobs[j].id.raw >> TAB_SHIFT & 0x7fff == tab { io.job_fail(j.to_u32(), .Aborted, "the tab was closed") }
+    }
+    for i in 0..io.sockets.len() {
+        if io.sockets[i].live && io.sockets[i].id.raw >> TAB_SHIFT & 0x7fff == tab { let id = io.sockets[i].id; io.ws_close(id, 1001, "") }
+    }
+}
