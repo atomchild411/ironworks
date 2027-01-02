@@ -1,0 +1,50 @@
+/// Reads numbers of any count of bits, first bit first, as sound and picture files have them.
+///
+/// Past the end there are only zeros, and `ran_out` says so. That way damaged data can't make a decoder read anything else.
+namespace programs
+
+struct BitReader { data: [u8], at: u64 }
+
+fn read_bits_of(data: [u8]) -> BitReader { BitReader { data, at: 0 } }
+
+fn BitReader.ran_out(r: BitReader) -> bool { r.at > r.data.len() * 8 }
+
+/// The next bits without moving on, from 1 to 32 of them.
+@inline
+fn BitReader.peek(r: BitReader, count: u64) -> u64 {
+    let byte = r.at >> 3
+    if byte + 8 <= r.data.len() { return std.bytes.load_u64_be(r.data, byte) << (r.at & 7) >> (64 - count) }
+    peek_at_end(r.data, r.at, count)
+}
+
+fn peek_at_end(data: [u8], at: u64, count: u64) -> u64 {
+    let word: u64 = 0
+    for i in 0..8 { word = word << 8 | if (at >> 3) + i < data.len() { data[(at >> 3) + i].to_u64() } else { 0 } }
+    word << (at & 7) >> (64 - count)
+}
+
+@inline
+fn BitReader.take(mut r: BitReader, count: u64) -> u64 {
+    if count == 0 { return 0 }
+    let n = r.peek(count)
+    r.at += count
+    n
+}
+
+@inline
+fn BitReader.flag(mut r: BitReader) -> bool { r.take(1) == 1 }
+
+/// A number of any size. Half as many zeros come first as the number has digits.
+fn BitReader.count(mut r: BitReader) -> u64 {
+    let word = r.peek(32)
+    if word == 0 { r.at += 32; return 0 } // too big to be true
+    let zeros = std.u64.leading_zeros(word) - 32
+    r.at += zeros
+    r.take(zeros + 1) - 1
+}
+
+/// The same with a sign: 0, 1, -1, 2, -2 and so on.
+fn BitReader.signed(mut r: BitReader) -> i64 {
+    let n = r.count()
+    if n & 1 == 1 { ((n + 1) >> 1).to_i64() } else { 0 - (n >> 1).to_i64() }
+}

@@ -30,6 +30,7 @@ extern service Keep {
     @c_symbol("program_memory") fn memory_program() -> std.ffi.CFn<u64>
     @c_symbol("program_network") fn network_program() -> std.ffi.CFn<u64>
     @c_symbol("program_play") fn play_program() -> std.ffi.CFn<u64>
+    @c_symbol("program_movie") fn movie_program() -> std.ffi.CFn<u64>
     @c_symbol("program_ping") fn ping_program() -> std.ffi.CFn<u64>
     @c_symbol("program_rights") fn rights_program() -> std.ffi.CFn<u64>
     @c_symbol("program_admin") fn admin_program() -> std.ffi.CFn<u64>
@@ -66,6 +67,7 @@ pub fn keep() -> bool {
         Keep.memory_program().is_null() ||
         Keep.network_program().is_null() ||
         Keep.play_program().is_null() ||
+        Keep.movie_program().is_null() ||
         Keep.ping_program().is_null() ||
         Keep.rights_program().is_null() ||
         Keep.admin_program().is_null() ||

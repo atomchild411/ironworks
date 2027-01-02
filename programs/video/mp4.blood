@@ -1,0 +1,279 @@
+/// Finds the picture and the sound in an MP4 file.
+///
+/// An MP4 file is a list of boxes, each with a size and a name of four letters, and boxes can hold boxes. The one called moov
+/// says where every frame is. It comes from outside, so every number in it is checked before it's used.
+namespace programs
+
+const IS_PICTURE: u64 = 1
+const IS_SOUND: u64 = 2
+const MOST_FRAMES: u64 = 4000000 // more than a day of film
+
+/// A frame, or a piece of sound: where it is in the file, when it's decoded, and when it's shown, in the track's own units.
+@derive(Copy)
+struct MovieFrame { at: u64, size: u64, time: u64, shown: i64, is_whole: bool }
+
+/// `setup` is what the decoder has to know first, and `units` how many units of time are in a second.
+struct MovieTrack {
+    kind: u64
+    format: u64
+    units: u64
+    width: u64
+    height: u64
+    start: i64
+    setup: Vec<u8>
+    frames: Vec<MovieFrame>
+}
+
+struct MovieBox { name: u64, start: u64, end: u64 }
+
+const BOX_MOOV: u64 = 0x6d6f6f76
+const BOX_TRAK: u64 = 0x7472616b
+const BOX_MDIA: u64 = 0x6d646961
+const BOX_MDHD: u64 = 0x6d646864
+const BOX_HDLR: u64 = 0x68646c72
+const BOX_MINF: u64 = 0x6d696e66
+const BOX_STBL: u64 = 0x7374626c
+const BOX_STSD: u64 = 0x73747364
+const BOX_STTS: u64 = 0x73747473
+const BOX_CTTS: u64 = 0x63747473
+const BOX_STSC: u64 = 0x73747363
+const BOX_STSZ: u64 = 0x7374737a
+const BOX_STCO: u64 = 0x7374636f
+const BOX_CO64: u64 = 0x636f3634
+const BOX_STSS: u64 = 0x73747373
+const BOX_EDTS: u64 = 0x65647473
+const BOX_ELST: u64 = 0x656c7374
+const BOX_AVCC: u64 = 0x61766343
+const BOX_ESDS: u64 = 0x65736473
+const BOX_WAVE: u64 = 0x77617665
+const FORMAT_AVC1: u64 = 0x61766331
+const FORMAT_AVC3: u64 = 0x61766333
+const FORMAT_MP4A: u64 = 0x6d703461
+const TRACK_VIDE: u64 = 0x76696465
+const TRACK_SOUN: u64 = 0x736f756e
+
+/// A number with its biggest byte first. It's 0 if it isn't all there.
+fn big_number(data: [u8], at: u64, size: u64) -> u64 {
+    if at > data.len() || size > data.len() - at { return 0 }
+    let n: u64 = 0
+    for i in 0..size { n = n << 8 | data[at + i].to_u64() }
+    n
+}
+
+/// The box at this place, which ends before `end`. Its name is 0 if there's none.
+fn movie_box(data: [u8], at: u64, end: u64) -> MovieBox {
+    let none = MovieBox { name: 0, start: 0, end: 0 }
+    if end > data.len() || at > end || end - at < 8 { return none }
+    let size = big_number(data, at, 4)
+    let start = at + 8
+    if size == 1 {
+        if end - at < 16 { return none }
+        size = big_number(data, at + 8, 8)
+        start = at + 16
+    }
+    if size == 0 { size = end - at } // it goes on until the end
+    if size < start - at || size > end - at { return none }
+    MovieBox { name: big_number(data, at + 4, 4), start, end: at + size }
+}
+
+/// The first box with this name between two places, or one with the name 0.
+fn find_box(data: [u8], from: u64, end: u64, name: u64) -> MovieBox {
+    let at = from
+    while true {
+        let found = movie_box(data, at, end)
+        if found.name == name || found.name == 0 && found.end == 0 { return found }
+        at = found.end
+    }
+    MovieBox { name: 0, start: 0, end: 0 }
+}
+
+/// Reads the inside of moov. `file_size` is the whole file's, and no frame may be outside of it.
+fn read_tracks(data: [u8], file_size: u64) -> Vec<MovieTrack> {
+    let tracks: Vec<MovieTrack> = []
+    let at: u64 = 0
+    while tracks.len() < 32 {
+        let found = movie_box(data, at, data.len())
+        if found.end == 0 { break }
+        if found.name == BOX_TRAK {
+            let track = read_track(data, found.start, found.end, file_size)
+            if track.kind != 0 { tracks.push(move track) }
+        }
+        at = found.end
+    }
+    tracks
+}
+
+fn read_track(data: [u8], from: u64, end: u64, file_size: u64) -> MovieTrack {
+    let track = MovieTrack { kind: 0, format: 0, units: 0, width: 0, height: 0, start: 0, setup: [], frames: [] }
+    let media = find_box(data, from, end, BOX_MDIA)
+    let head = find_box(data, media.start, media.end, BOX_MDHD)
+    let handler = find_box(data, media.start, media.end, BOX_HDLR)
+    let info = find_box(data, media.start, media.end, BOX_MINF)
+    let table = find_box(data, info.start, info.end, BOX_STBL)
+    if head.end == 0 || handler.end == 0 || table.end == 0 { return track }
+    let is_long = big_number(data, head.start, 1) == 1
+    track.units = big_number(data, head.start + if is_long { 20 } else { 12 }, 4)
+    let what = big_number(data, handler.start + 8, 4)
+    if track.units == 0 || what != TRACK_VIDE && what != TRACK_SOUN { return track }
+    let is_picture = what == TRACK_VIDE
+
+    let about = find_box(data, table.start, table.end, BOX_STSD)
+    let entry = movie_box(data, about.start + 8, about.end)
+    if about.end == 0 || entry.end == 0 { return track }
+    track.format = entry.name
+    if is_picture {
+        track.width = big_number(data, entry.start + 24, 2)
+        track.height = big_number(data, entry.start + 26, 2)
+        let setup = find_box(data, entry.start + 78, entry.end, BOX_AVCC)
+        for i in setup.start..setup.end { track.setup.push(data[i]) }
+    } else {
+        // Apple's own files have more numbers first, and may put the box inside another.
+        let version = big_number(data, entry.start + 8, 2)
+        let inside = entry.start + if version == 1 { 44u64 } else if version == 2 { 64 } else { 28 }
+        let setup = find_box(data, inside, entry.end, BOX_ESDS)
+        if setup.end == 0 {
+            let wave = find_box(data, inside, entry.end, BOX_WAVE)
+            setup = find_box(data, wave.start, wave.end, BOX_ESDS)
+        }
+        track.setup = sound_setup(data, setup.start + 4, setup.end)
+    }
+    track.start = first_shown(data, from, end)
+    track.frames = list_frames(data, table.start, table.end, file_size)
+    track.kind = if is_picture { IS_PICTURE } else { IS_SOUND }
+    track
+}
+
+/// What an AAC decoder has to know. It's in a part of a part of a part, each with a kind and a size in up to four bytes.
+fn sound_setup(data: [u8], from: u64, end: u64) -> Vec<u8> {
+    let setup: Vec<u8> = []
+    let at = from
+    while at + 2 <= end && end <= data.len() {
+        let kind = data[at].to_u64()
+        at += 1
+        let size: u64 = 0
+        for _ in 0..4 {
+            let b = big_number(data, at, 1)
+            at += 1
+            size = size << 7 | b & 127
+            if b < 128 { break }
+        }
+        if kind == 3 {
+            let flags = big_number(data, at + 2, 1)
+            at += 3 + if flags & 128 != 0 { 2u64 } else { 0 } + if flags & 32 != 0 { 2u64 } else { 0 }
+            if flags & 64 != 0 { at += 1 + big_number(data, at, 1) }
+        } else if kind == 4 {
+            at += 13
+        } else if kind == 5 {
+            if at > end || size > end - at || size > 64 { return setup }
+            for i in 0..size { setup.push(data[at + i]) }
+            return setup
+        } else {
+            at += size
+        }
+    }
+    setup
+}
+
+/// Some films start a little later than their first frame, so that picture and sound fit. This is when, in the track's units.
+fn first_shown(data: [u8], from: u64, end: u64) -> i64 {
+    let edits = find_box(data, from, end, BOX_EDTS)
+    let list = find_box(data, edits.start, edits.end, BOX_ELST)
+    if list.end == 0 { return 0 }
+    let is_long = big_number(data, list.start, 1) == 1
+    let count = big_number(data, list.start + 4, 4)
+    let each: u64 = if is_long { 20 } else { 12 }
+    for i in 0..if count < 8 { count } else { 8 } {
+        let at = list.start + 8 + i * each
+        if at + each > list.end { return 0 }
+        let time = if is_long { big_number(data, at + 8, 8) } else { big_number(data, at + 4, 4) }
+        if time == (if is_long { 0xffffffffffffffff } else { 0xffffffff }) { continue } // nothing at first
+        return if time < 1 << 40 { time.to_i64() } else { 0 }
+    }
+    0
+}
+
+/// Puts the tables together: how long each frame is, how many are in each piece of the file, and where the pieces are.
+/// A table that's too short or says something impossible ends the list there.
+fn list_frames(data: [u8], from: u64, end: u64, file_size: u64) -> Vec<MovieFrame> {
+    let frames: Vec<MovieFrame> = []
+    let sizes = find_box(data, from, end, BOX_STSZ)
+    let pieces = find_box(data, from, end, BOX_STSC)
+    let places = find_box(data, from, end, BOX_STCO)
+    let place_size: u64 = 4
+    if places.end == 0 { places = find_box(data, from, end, BOX_CO64); place_size = 8 }
+    if sizes.end == 0 || pieces.end == 0 || places.end == 0 { return frames }
+    let same_size = big_number(data, sizes.start + 4, 4)
+    let count = big_number(data, sizes.start + 8, 4)
+    if count > MOST_FRAMES || same_size == 0 && count > (sizes.end - sizes.start) / 4 { return frames }
+
+    let place_count = big_number(data, places.start + 4, 4)
+    let kind_count = big_number(data, pieces.start + 4, 4)
+    let kind: u64 = 0
+    let place: u64 = 0
+    while place < place_count && frames.len() < count {
+        // Each kind of piece says from which piece on it counts, starting at 1.
+        while kind + 1 < kind_count && big_number(data, pieces.start + 8 + (kind + 1) * 12, 4) <= place + 1 { kind += 1 }
+        let here = places.start + 8 + place * place_size
+        if here + place_size > places.end || kind * 12 + 20 > pieces.end - pieces.start { break }
+        let at = big_number(data, here, place_size)
+        let in_piece = big_number(data, pieces.start + 12 + kind * 12, 4)
+        for _ in 0..if in_piece < count - frames.len() { in_piece } else { count - frames.len() } {
+            let size = if same_size != 0 { same_size } else { big_number(data, sizes.start + 12 + frames.len() * 4, 4) }
+            if at > file_size || size > file_size - at { return frames }
+            frames.push(MovieFrame { at, size, time: 0, shown: 0, is_whole: true })
+            at += size
+        }
+        place += 1
+    }
+    add_times(data, from, end, mut frames)
+    frames
+}
+
+fn add_times(data: [u8], from: u64, end: u64, mut frames: Vec<MovieFrame>) {
+    let lengths = find_box(data, from, end, BOX_STTS)
+    let i: u64 = 0
+    let time: u64 = 0
+    let length: u64 = 0
+    for n in 0..big_number(data, lengths.start + 4, 4) {
+        let at = lengths.start + 8 + n * 8
+        if at + 8 > lengths.end || i >= frames.len() { break }
+        length = big_number(data, at + 4, 4)
+        for _ in 0..big_number(data, at, 4) {
+            if i >= frames.len() { break }
+            frames[i].time = time
+            frames[i].shown = time.to_i64()
+            time += length
+            i += 1
+        }
+    }
+    while i < frames.len() { frames[i].time = time; frames[i].shown = time.to_i64(); time += length; i += 1 }
+
+    // Frames that need a later one come after it in the file, and this says how much later each is shown.
+    let waits = find_box(data, from, end, BOX_CTTS)
+    i = 0
+    if waits.end != 0 {
+        for n in 0..big_number(data, waits.start + 4, 4) {
+            let at = waits.start + 8 + n * 8
+            if at + 8 > waits.end || i >= frames.len() { break }
+            let wait = big_number(data, at + 4, 4).to_i64()
+            if wait >= 0x80000000 { wait -= 0x100000000 }
+            for _ in 0..big_number(data, at, 4) {
+                if i >= frames.len() { break }
+                frames[i].shown += wait
+                i += 1
+            }
+        }
+    }
+
+    // Which frames need no others. Without the list, none do.
+    let whole = find_box(data, from, end, BOX_STSS)
+    if whole.end != 0 {
+        for k in 0..frames.len() { frames[k].is_whole = false }
+        for n in 0..big_number(data, whole.start + 4, 4) {
+            let at = whole.start + 8 + n * 4
+            if at + 4 > whole.end { break }
+            let frame = big_number(data, at, 4)
+            if frame >= 1 && frame <= frames.len() { frames[frame - 1].is_whole = true }
+        }
+    }
+}

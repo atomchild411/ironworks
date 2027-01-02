@@ -34,7 +34,7 @@ const GRANT_WORDS: [str; 12] = ["folder", "folder:read", "network", "window", "t
 const GRANT_FIRST_HAND: u64 = 1 << 16 // this is what it was handed when it started, and not something it opened
 const WANTED_KEPT: u64 = 32 // only for P_WANTED: it wanted to change what no program may
 
-const GRANTED: [str; 24] = [
+const GRANTED: [str; 25] = [
     "/bin/admin window rights",
     "/bin/blood folder",
     "/bin/browse network",
@@ -52,6 +52,7 @@ const GRANTED: [str; 24] = [
     "/bin/off off",
     "/bin/ping network",
     "/bin/play names:read sound",
+    "/bin/movie names:read window sound",
     "/bin/rights rights",
     "/bin/sh network window token shell off sound",
     "/bin/sort names:read",

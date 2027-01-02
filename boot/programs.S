@@ -44,6 +44,7 @@ program memory
 program network
 program ping
 program play
+program movie
 program admin
 program rights
 program cube

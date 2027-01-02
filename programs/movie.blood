@@ -1,0 +1,456 @@
+/// Plays films: movie holiday.mp4
+///
+/// It plays MP4 files with H.264 pictures and AAC sound, which is what most are. Space pauses, and the left and right arrows
+/// go back and forward. So does a click on the line at the bottom. Escape stops.
+///
+/// Pictures keep to the sound, because a gap in sound is easier to notice than a late picture. Decoding runs a few pictures ahead,
+/// and a picture that's too late isn't shown. The decoders are in video/.
+namespace programs
+
+const A_SECOND: i64 = 1000000000
+const LATE: i64 = 40000000
+const SOUND_AHEAD: u64 = 48000 // bytes: a quarter of a second
+const LINE_SHOWS: u64 = 2500000000 // how long after you moved the mouse
+const KEY_ESCAPE: u64 = 0x29
+const KEY_SPACE: u64 = 0x2c
+const KEY_RIGHT: u64 = 0x4f
+const KEY_LEFT: u64 = 0x50
+
+/// The sound that's being played. `stream` is 0 when there's none.
+struct FilmSound {
+    stream: u64
+    track: MovieTrack
+    decoder: Vec<SoundDecoder> // one, or none
+    next: u64 // which packet
+    from: i64 // when the first sound in this stream is, in the film
+    written: u64 // bytes
+    skip: u64 // moments to leave out at the start
+    place: u64 // between the last moment and the next, in parts of 48000
+    last: (f32, f32)
+    ready: Vec<u32> // pairs that weren't written yet
+}
+
+struct Player {
+    file: u64
+    file_size: u64
+    track: MovieTrack
+    next: u64 // which picture to decode
+    order_depth: u64 // how many pictures can be stored before one that's shown earlier
+    waiting: Vec<(i64, u64)> // when to show it, and which of the decoder's it is
+    shown: Option<u64>
+    shown_at: i64
+    made: u64
+    length: i64
+    clock: i64 // where we are in the film
+    clock_set: u64 // and when that was, on the machine's clock
+    is_running: bool
+    is_paused: bool
+    sound: FilmSound
+    shown_count: u64
+    late_count: u64
+    left_out: u64 // one after the other
+    damaged_count: u64
+    view: FilmView
+    line_until: u64
+    line_drawn: bool
+    redraw: bool
+    paper: u64
+    accent: u64
+}
+
+@export("program_movie")
+pub fn movie_program(terminal: u64, folder: u64, words: u64, words_size: u64) {
+    provide { System, std.tasks.PoolTasks } { start_movie(terminal, folder, words, words_size) } // so it can use tasks
+}
+
+fn start_movie(terminal: u64, folder: u64, words: u64, words_size: u64) needs { System, std.tasks.Tasks } {
+    let names = words_from(words, words_size)
+    let errors = errors_to()
+    if names.len() != 1 { print(errors, "Say which film, such as: movie holiday.mp4\n"); exit(1); return }
+    let file = open_in(folder, names[0], MAY_READ)
+    if file.problem != 0 { complain(errors, names[0], file.problem); exit(1); return }
+    let problem = play_film(terminal, file.result, names[0])
+    let _ = close_handle(file.result)
+    if problem != "" {
+        print_bytes(errors, names[0])
+        print(errors, ": $problem\n")
+        exit(1)
+    }
+}
+
+fn no_track() -> MovieTrack { MovieTrack { kind: 0, format: 0, units: 1, width: 0, height: 0, start: 0, setup: [], frames: [] } }
+
+/// Returns what went wrong, or nothing.
+fn play_film(terminal: u64, file: u64, name: Vec<u8>) -> str needs { System, std.tasks.Tasks } {
+    let file_size = if System.call(CALL_ASK, file, 0, 0, 0) == 0 { System.result() >> 3 } else { 0 }
+    let tracks = read_film_tracks(file, file_size)
+    let picture = no_track()
+    let sound = no_track()
+    let other = ""
+    for t in tracks {
+        if t.kind == IS_PICTURE && picture.kind == 0 {
+            if t.format == FORMAT_H264 && t.frames.len() > 0 && t.units > 0 { picture = t.clone() } else { other = format_name(t.format) }
+        }
+        if t.kind == IS_SOUND && sound.kind == 0 && t.units > 0 { sound = t.clone() }
+    }
+    if picture.kind == 0 {
+        if other != "" { return "its pictures are stored as $other, and it can only play H.264 so far" }
+        return if tracks.len() > 0 { "there are no pictures in it. For sound alone there's play" } else { "that isn't a film in an MP4 file, or it's damaged" }
+    }
+    let depth = order_depth(picture.frames)
+    let (d, problem) = new_picture_decoder(picture.setup, depth + 5)
+    if problem != "" { return problem }
+    let p = Player {
+        file, file_size, track: picture, next: 0, order_depth: depth, waiting: [], shown: .None, shown_at: 0, made: d.made, length: 0, clock: 0,
+        clock_set: 0, is_running: false, is_paused: false, shown_count: 0, late_count: 0, left_out: 0, damaged_count: 0,
+        sound: FilmSound { stream: 0, track: sound, decoder: [], next: 0, from: 0, written: 0, skip: 0, place: 0, last: (0.0, 0.0), ready: [] },
+        view: FilmView { pixels: 0, width: 0, height: 0, left: 0, top: 0, across: 0, down: 0, columns: [] },
+        line_until: 0, line_drawn: false, redraw: false, paper: 0, accent: 0xffffff,
+    }
+    for f in p.track.frames { let t = film_time(p.track, f.shown); if t > p.length { p.length = t } }
+    let no_sound = start_sound(mut p.sound, terminal, 0)
+    if no_sound != "" { print(errors_to(), "Playing without sound: $no_sound\n") }
+    set_window_title(terminal, std.text.from_utf8_lossy(name))
+    set_film_menus(terminal, false)
+    let answer = run_player(mut p, mut d, terminal)
+    if p.view.pixels != 0 { release(p.view.pixels) }
+    close_sound(mut p.sound)
+    if answer != "" { return answer }
+    print(terminal, "Stopped at ${clock_text(p.clock)} of ${clock_text(p.length)}. ${p.shown_count} pictures, ${p.late_count} left out because they were late")
+    print(terminal, if p.damaged_count > 0 { ", ${p.damaged_count} damaged\n" } else { "\n" })
+    ""
+}
+
+fn set_film_menus(terminal: u64, is_paused: bool) needs { System } {
+    let _ = set_window_menus(terminal, "=Movie\n+${if is_paused { "Play" } else { "Pause" }}|Space\n+Back 10 Seconds|Left\n+Forward 10 Seconds|Right\nc\n=View\nf\n")
+}
+
+fn clock_text(t: i64) -> str {
+    let s = if t < 0 { 0u64 } else { (t / A_SECOND).to_u64() }
+    "${s / 60}:${if s % 60 < 10 { "0" } else { "" }}${s % 60}"
+}
+
+/// Where a moment of a track is in the film, in nanoseconds.
+fn film_time(t: MovieTrack, moment: i64) -> i64 {
+    let at = moment - t.start
+    let units = t.units.to_i64()
+    let seconds = at / units
+    if seconds > 1000000 || seconds < -1000000 { return 0 }
+    seconds * A_SECOND + at % units * A_SECOND / units
+}
+
+/// Looks through the file's boxes for the one that lists everything. It can be at the start or the end.
+fn read_film_tracks(file: u64, file_size: u64) -> Vec<MovieTrack> needs { System } {
+    let at: u64 = 0
+    for _ in 0..10000 {
+        if at + 16 > file_size { break }
+        let head = read_bytes(file, at, 16).data
+        if head.len() < 16 { break }
+        let size = big_number(head, 0, 4)
+        if size == 1 { size = big_number(head, 8, 8) }
+        if size == 0 { size = file_size - at }
+        if size < 8 || size > file_size - at { break }
+        if big_number(head, 4, 4) == BOX_MOOV {
+            if size > MOST_LISTS { break }
+            let data = read_part(file, at, size)
+            let inside = movie_box(data, 0, data.len())
+            return if inside.end <= data.len() && inside.start <= inside.end { read_tracks(data[inside.start..inside.end], file_size) } else { [] }
+        }
+        at += size
+    }
+    []
+}
+const MOST_LISTS: u64 = 64 << 20
+
+const FORMAT_H264: u64 = 0x61766331 // avc1
+
+fn format_name(format: u64) -> str {
+    if format == 0x68766331 || format == 0x68657631 { "H.265" } else if format == 0x61763031 { "AV1" } else if format == 0x76703039 { "VP9" } else { "something else" }
+}
+
+/// How far pictures are from the order they're shown in.
+fn order_depth(frames: Vec<MovieFrame>) -> u64 {
+    let places: Vec<(i64, u64)> = []
+    for i in 0..frames.len() { places.push((frames[i].shown, i)) }
+    places.sort()
+    let most: u64 = 0
+    for i in 0..places.len() { if places[i].1 > i && places[i].1 - i > most { most = places[i].1 - i } }
+    smaller(most, 16)
+}
+
+/// Plays until the film is over or you stop it. Returns what went wrong, or nothing.
+fn run_player(mut p: Player, mut d: PictureDecoder, terminal: u64) -> str needs { System, std.tasks.Tasks } {
+    while true {
+        let has_more = p.next < p.track.frames.len()
+        let wants_more = has_more && p.waiting.len() < p.order_depth + 4
+        if p.view.pixels != 0 && wants_more { decode_next(mut p, mut d) }
+        if p.view.pixels != 0 && !p.is_paused { feed_sound(mut p) }
+        set_clock(mut p)
+        show_due(mut p, mut d, terminal)
+        if !has_more && p.waiting.len() == 0 && !p.is_paused && (p.sound.stream == 0 || sound_left(p.sound) == 0) { return "" }
+
+        let wait: u64 = 0
+        if p.view.pixels == 0 { wait = FOREVER }
+        else if !wants_more || p.waiting.len() > p.order_depth + 2 {
+            wait = 10000000
+            if p.waiting.len() > 0 && p.is_running && !p.is_paused {
+                let until = p.waiting[0].0 - p.clock
+                wait = if until <= 0 { 0 } else { smaller(wait, until.to_u64()) }
+            }
+        }
+        let events = next_window_events(terminal, wait)
+        if events.len() == 0 && p.view.pixels == 0 { return "it can't draw here. That needs a window, and the right `window`" }
+        for event in events {
+            if event.kind == EVENT_SIZE_CHANGED { resize_film(mut p, d, event.a, event.b); if p.view.pixels == 0 { return "there isn't enough memory" } }
+            if event.kind == EVENT_LOOK_CHANGED { p.accent = event.e }
+            if event.kind == EVENT_KEY {
+                if event.a == KEY_ESCAPE || event.c == 27 || event.c == 113 { return "" }
+                if event.a == KEY_SPACE || event.c == 32 { pause_film(mut p, terminal) }
+                if event.a == KEY_LEFT { go_to(mut p, mut d, terminal, p.clock - 10 * A_SECOND, false) }
+                if event.a == KEY_RIGHT { go_to(mut p, mut d, terminal, p.clock + 10 * A_SECOND, true) }
+            }
+            if event.kind == EVENT_MENU && event.a == 0 {
+                if event.b == 0 { pause_film(mut p, terminal) }
+                if event.b == 1 { go_to(mut p, mut d, terminal, p.clock - 10 * A_SECOND, false) }
+                if event.b == 2 { go_to(mut p, mut d, terminal, p.clock + 10 * A_SECOND, true) }
+            }
+            if event.kind == EVENT_MOUSE_MOVED { p.line_until = ask_machine(ASK_CLOCK) + LINE_SHOWS }
+            if event.kind == EVENT_MOUSE_LEFT { p.line_until = 0 }
+            if event.kind == EVENT_BUTTON_DOWN && event.e == 1 {
+                if event.b + 24 > p.view.height && p.view.width > 0 {
+                    let to = (smaller(event.a, p.view.width) * 10000 / p.view.width).to_i64() * (p.length / 10000)
+                    go_to(mut p, mut d, terminal, to, to > p.clock)
+                } else { pause_film(mut p, terminal) }
+            }
+        }
+    }
+    ""
+}
+
+fn resize_film(mut p: Player, d: PictureDecoder, width: u64, height: u64) needs { System } {
+    if p.view.pixels != 0 { release(p.view.pixels) }
+    p.view.width = width
+    p.view.height = height
+    p.view.pixels = allocate((width + 1) * (height + 1) * 4, HEADER, false)
+    if p.view.pixels == 0 { return }
+    for i in 0..width * height { System.store32(p.view.pixels + i * 4, 0) }
+    fit_to_window(mut p, d)
+    p.redraw = true
+}
+
+fn fit_to_window(mut p: Player, d: PictureDecoder) {
+    let c = d.film.crop
+    fit_film(mut p.view, d.columns * 16 - c.0 - c.1, d.rows * 16 - c.2 - c.3)
+}
+
+fn decode_next(mut p: Player, mut d: PictureDecoder) needs { System } {
+    let f = p.track.frames[p.next]
+    p.next += 1
+    if f.size > 32 << 20 { return }
+    let data = read_part(p.file, f.at, f.size)
+    if !decode_picture(mut d, data) { p.damaged_count += 1; return }
+    if d.made != p.made {
+        // The film changed its size, so none of the old pictures are there any more.
+        p.made = d.made
+        p.waiting = []
+        p.shown = .None
+        for i in 0..p.view.width * p.view.height { System.store32(p.view.pixels + i * 4, 0) }
+        fit_to_window(mut p, d)
+    }
+    let slot = d.last
+    d.kept[slot].waiting = true
+    p.waiting.push((film_time(p.track, f.shown), slot))
+    p.waiting.sort()
+}
+
+/// Shows the picture that it's time for, and lets go of the ones before it.
+fn show_due(mut p: Player, mut d: PictureDecoder, terminal: u64) needs { System, std.tasks.Tasks } {
+    if p.view.pixels == 0 { return }
+    let has_more = p.next < p.track.frames.len()
+    let is_new = false
+    while p.waiting.len() > 0 && (!has_more || p.waiting.len() > p.order_depth) {
+        // The first one shows at once, even while it's paused.
+        let first = p.waiting[0]
+        let is_first = p.shown.is_none()
+        if !is_first && (first.0 > p.clock || !p.is_running) { break }
+        let slot = first.1
+        if p.shown is .Some(old) { d.kept[old].waiting = false; if is_new { p.late_count += 1; p.shown_count -= 1 } }
+        p.shown = .Some(slot)
+        p.shown_at = first.0
+        p.shown_count += 1
+        let rest: Vec<(i64, u64)> = []
+        for i in 1..p.waiting.len() { rest.push(p.waiting[i]) }
+        p.waiting = rest
+        is_new = true
+        if is_first { break }
+    }
+    // When it can't keep up, drawing some pictures less helps. But a few always show.
+    if is_new && !p.redraw && p.clock - p.shown_at > LATE && p.left_out < 4 { p.left_out += 1; p.late_count += 1; p.shown_count -= 1; return }
+    if is_new { p.left_out = 0 }
+    let wants_line = p.is_paused || ask_machine(ASK_CLOCK) < p.line_until
+    if wants_line != p.line_drawn { p.redraw = true }
+    if !is_new && !p.redraw { return }
+    let .Some(slot) = p.shown else { return }
+    draw_film(p.view, d, slot)
+    let line = p.view.width * 4
+    p.line_drawn = wants_line
+    if wants_line && p.length > 0 && p.view.height > 8 {
+        let at = if p.shown_at < 0 { 0u64 } else { smaller((p.shown_at / (p.length / 10000 + 1)).to_u64() * p.view.width / 10000, p.view.width) }
+        for y in p.view.height - 6..p.view.height { for x in 0..p.view.width { System.store32(p.view.pixels + y * line + x * 4, if x < at { p.accent } else { 0x404040 }) } }
+        let _ = show_in_window(terminal, p.view.pixels, 0, 0, p.view.width, p.view.height, line)
+    } else if p.redraw {
+        // The line may have been in the dark part under the picture.
+        if p.view.top > 0 { for i in (p.view.top + p.view.down) * p.view.width..p.view.height * p.view.width { System.store32(p.view.pixels + i * 4, 0) } }
+        if p.view.left > 0 {
+            for y in smaller(p.view.height - smaller(6, p.view.height), p.view.height)..p.view.height {
+                for x in 0..p.view.width { if x < p.view.left || x >= p.view.left + p.view.across { System.store32(p.view.pixels + y * line + x * 4, 0) } }
+            }
+        }
+        let _ = show_in_window(terminal, p.view.pixels, 0, 0, p.view.width, p.view.height, line)
+    } else {
+        let _ = show_in_window(terminal, p.view.pixels + p.view.top * line + p.view.left * 4, p.view.left, p.view.top, p.view.across, p.view.down, line)
+    }
+    p.redraw = false
+}
+
+/// Moves the film's clock on, and keeps it with the sound. Nothing runs until enough is decoded.
+fn set_clock(mut p: Player) needs { System } {
+    let now = ask_machine(ASK_CLOCK)
+    if p.is_paused { p.clock_set = now; return }
+    if !p.is_running {
+        if p.waiting.len() < p.order_depth + 2 && p.next < p.track.frames.len() || p.shown.is_none() { p.clock_set = now; return }
+        p.is_running = true
+        p.clock_set = now
+    }
+    p.clock += (now - p.clock_set).to_i64()
+    p.clock_set = now
+    if p.sound.stream == 0 { return }
+    let left = sound_left(p.sound)
+    if left == 0 && p.sound.next >= p.sound.track.frames.len() { return } // the sound is over, so the machine's clock goes on
+    let heard = p.sound.from + ((p.sound.written - smaller(left, p.sound.written)) / 4).to_i64() * 20833 + ((p.sound.written - smaller(left, p.sound.written)) / 12).to_i64()
+    let off = heard - p.clock
+    if off > 60000000 || off < -60000000 { p.clock = heard } else { p.clock += off / 16 }
+}
+
+fn pause_film(mut p: Player, terminal: u64) needs { System } {
+    p.is_paused = !p.is_paused
+    set_film_menus(terminal, p.is_paused)
+    if p.is_paused { close_sound(mut p.sound) }
+    else { let _ = start_sound(mut p.sound, terminal, p.clock) }
+    p.redraw = true
+}
+
+/// Goes to another place. Pictures build on the ones before them, so it has to be one that stands alone: the last one before
+/// there, or the next one if that isn't any further.
+fn go_to(mut p: Player, mut d: PictureDecoder, terminal: u64, target: i64, forward: bool) needs { System } {
+    let found: u64 = 0
+    let n = p.track.frames.len()
+    for i in 0..n {
+        if !p.track.frames[i].is_whole { continue }
+        let t = film_time(p.track, p.track.frames[i].shown)
+        if t <= target { found = i } else if forward && film_time(p.track, p.track.frames[found].shown) <= p.clock { found = i; break } else { break }
+    }
+    if forward && film_time(p.track, p.track.frames[found].shown) <= p.clock { return } // there's nothing further on
+    for w in p.waiting { d.kept[w.1].waiting = false }
+    if p.shown is .Some(old) { d.kept[old].waiting = false }
+    p.waiting = []
+    p.shown = .None
+    p.next = found
+    p.clock = film_time(p.track, p.track.frames[found].shown)
+    p.is_running = false
+    close_sound(mut p.sound)
+    if !p.is_paused { let _ = start_sound(mut p.sound, terminal, p.clock) }
+}
+
+
+// ---- Sound ----
+
+/// Gets ready to play from this moment of the film. Returns why it can't, or nothing.
+fn start_sound(mut s: FilmSound, terminal: u64, from: i64) -> str needs { System } {
+    if s.track.kind == 0 { return "" }
+    let .Some(decoder) = new_sound_decoder(s.track.setup) else { return "its sound isn't AAC, or it's an unusual kind" }
+    s.decoder = [decoder]
+    let problem = System.call(CALL_START_SOUND, terminal, 0, 0, 0)
+    if problem != 0 { return if problem == NOT_ALLOWED { "you and the program both need the right `sound`" } else { "this machine can't play any" } }
+    s.stream = System.result()
+    s.next = 0
+    while s.next + 1 < s.track.frames.len() && film_time(s.track, s.track.frames[s.next + 1].time.to_i64()) <= from { s.next += 1 }
+    s.written = 0
+    s.place = 0
+    s.last = (0.0, 0.0)
+    s.ready = []
+    s.skip = 0
+    if s.track.frames.len() == 0 { return "" }
+    let first = film_time(s.track, s.track.frames[s.next].time.to_i64())
+    s.from = if first > from { first } else { from }
+    if first < from { s.skip = ((from - first) / 1000).to_u64() * s.decoder[0].rate / 1000000 }
+    ""
+}
+
+fn close_sound(mut s: FilmSound) needs { System } {
+    if s.stream != 0 { let _ = close_handle(s.stream) }
+    s.stream = 0
+}
+
+fn sound_left(s: FilmSound) -> u64 needs { System } { if System.call(CALL_SOUND_LEFT, s.stream, 0, 0, 0) == 0 { System.result() } else { 0 } }
+
+/// Keeps a quarter of a second of sound waiting to be heard. It starts once there are pictures to go with it.
+fn feed_sound(mut p: Player) needs { System } {
+    if p.sound.stream == 0 || p.shown.is_none() { return }
+    if !p.is_running && p.waiting.len() < p.order_depth + 2 && p.next < p.track.frames.len() { return }
+    for _ in 0..16 {
+        if sound_left(p.sound) > SOUND_AHEAD || p.sound.next >= p.sound.track.frames.len() { return }
+        let f = p.sound.track.frames[p.sound.next]
+        p.sound.next += 1
+        let data = read_part(p.file, f.at, smaller(f.size, LONGEST_COPY))
+        let sound: Vec<f32> = []
+        let count = decode_sound(mut p.sound.decoder[0], data, mut sound)
+        let rate = p.sound.decoder[0].rate
+        if count == 0 { sound = Vec.filled(PACKET, 0.0); count = 1 } // damaged, so it's quiet for that long
+        add_sound(mut p.sound, sound, count, rate)
+        let size = p.sound.ready.len() * 4
+        if size == 0 { continue }
+        let memory = allocate(size, HEADER, false)
+        if memory == 0 { return }
+        for i in 0..p.sound.ready.len() { System.store32(memory + i * 4, p.sound.ready[i].to_u64()) }
+        p.sound.ready = []
+        let done: u64 = 0
+        while done < size {
+            if System.call(CALL_WRITE, p.sound.stream, memory + done, size - done, 0) != 0 { close_sound(mut p.sound); break }
+            done += System.result()
+        }
+        p.sound.written += done
+        release(memory)
+    }
+}
+
+/// Adds a packet as pairs of 16 bits at 48,000 a second. Between two moments it draws a straight line.
+fn add_sound(mut s: FilmSound, sound: Vec<f32>, channels: u64, rate: u64) {
+    for i in 0..PACKET {
+        if s.skip > 0 { s.skip -= 1; continue }
+        let now = two_sides(sound, channels, i)
+        while s.place < 48000 {
+            let part = s.place.to_f32() / 48000.0
+            s.ready.push(sound_number(s.last.0 + (now.0 - s.last.0) * part) | sound_number(s.last.1 + (now.1 - s.last.1) * part) << 16)
+            s.place += rate
+        }
+        s.place -= 48000
+        s.last = now
+    }
+}
+
+/// From any number of channels to two. In AAC the middle one comes first, then left and right, then the ones behind you.
+fn two_sides(sound: Vec<f32>, channels: u64, i: u64) -> (f32, f32) {
+    if channels == 1 { return (sound[i], sound[i]) }
+    if channels == 2 { return (sound[i], sound[PACKET + i]) }
+    let middle = sound[i] * 0.707
+    let left = sound[PACKET + i] + middle
+    let right = sound[2 * PACKET + i] + middle
+    if channels > 4 { left += sound[3 * PACKET + i] * 0.707; right += sound[4 * PACKET + i] * 0.707 }
+    (left * 0.5, right * 0.5)
+}
+
+fn sound_number(v: f32) -> u32 {
+    let n = (v * 32767.0).to_i32()
+    ((if n > 32767 { 32767i32 } else if n < -32767 { -32767 } else { n }) & 0xffff).to_u32()
+}

@@ -1,0 +1,222 @@
+/// Reads the numbers in a slice of H.264. They're packed in one of two ways.
+///
+/// The older way has a code for each number, and short codes for common ones. The newer one is arithmetic: the whole slice is one
+/// huge fraction, and each yes or no takes the part of it that's as big as it is likely. What's likely is learned on the way, in
+/// `chances`.
+namespace programs
+
+struct SliceReader { bits: BitReader, value: u64, range: u64, spare: u64 }
+
+/// Gets the arithmetic ready, at the next whole byte.
+fn SliceReader.start(mut c: SliceReader) {
+    c.bits.at = (c.bits.at + 7) >> 3 << 3
+    c.range = 510
+    c.value = c.bits.take(32)
+    c.spare = 23
+}
+
+/// Sets what's likely at the start of a slice.
+fn start_chances(mut chances: Vec<u8>, set: u64, quality: i64) {
+    for i in 0..1024 {
+        let m = CONTEXT_STARTS[(set * 1024 + i) * 2].to_i64()
+        let n = CONTEXT_STARTS[(set * 1024 + i) * 2 + 1].to_i64()
+        let s = (m * quality >> 4) + n
+        if s < 1 { s = 1 }
+        if s > 126 { s = 126 }
+        chances[i] = (if s < 64 { (63 - s) * 2 } else { (s - 64) * 2 + 1 }).to_u8()
+    }
+}
+
+/// A yes or no that's learned: 1 or 0.
+@inline
+@overflow(wrap)
+fn learned(mut c: SliceReader, mut chances: [u8], i: u64) -> u64 {
+    if c.spare < 8 { c.value = c.value << 32 | c.bits.take(32); c.spare += 32 }
+    let chance = chances[i].to_u64()
+    let small = SMALLER_RANGES[chance >> 1 << 2 | c.range >> 6 & 3].to_u64()
+    c.range -= small
+    let limit = c.range << c.spare
+    if c.value < limit {
+        if chance < 124 { chances[i] = (chance + 2).to_u8() }
+        if c.range < 256 { c.range = c.range << 1; c.spare -= 1 }
+        return chance & 1
+    }
+    c.value -= limit
+    let shift = std.u64.leading_zeros(small) - 55
+    c.range = small << shift
+    c.spare -= shift
+    let usual = chance & 1
+    let next = NEXT_IF_RARE[chance >> 1].to_u64() << 1
+    chances[i] = (if chance < 2 { next | 1 - usual } else { next | usual }).to_u8()
+    1 - usual
+}
+
+/// A yes or no that's as likely as not.
+@inline
+@overflow(wrap)
+fn even_chance(mut c: SliceReader) -> u64 {
+    if c.spare < 8 { c.value = c.value << 32 | c.bits.take(32); c.spare += 32 }
+    c.spare -= 1
+    let limit = c.range << c.spare
+    if c.value < limit { return 0 }
+    c.value -= limit
+    1
+}
+
+/// Whether it's the last one.
+@overflow(wrap)
+fn is_over(mut c: SliceReader) -> bool {
+    if c.spare < 8 { c.value = c.value << 32 | c.bits.take(32); c.spare += 32 }
+    c.range -= 2
+    let limit = c.range << c.spare
+    if c.value >= limit { return true }
+    if c.range < 256 { c.range = c.range << 1; c.spare -= 1 }
+    false
+}
+
+/// Where plain bytes go on after the arithmetic stopped.
+fn plain_bytes_at(c: SliceReader) -> u64 { (c.bits.at - c.spare + 7) / 8 }
+
+/// Ready answers for the older codes: for each next bits, a value and a length. There are three of 16 bits for how many numbers a
+/// block has, then one of 8, then those for the zeros before and between them.
+const COLOUR_TOKENS_AT: u64 = 196608 // 3 << 16
+const ZEROS_AT: u64 = 196864
+const COLOUR_ZEROS_AT: u64 = 204544 // 15 tables of 9 bits later
+const RUNS_AT: u64 = 204568 // 3 of 3 bits later
+const ANSWERS_SIZE: u64 = 218904 // 7 of 11 bits later
+
+fn ready_answers() -> Vec<u16> {
+    let all: Vec<u16> = Vec.filled(ANSWERS_SIZE, 0)
+    add_answers(mut all, 0, 16, TOKENS_FEW)
+    add_answers(mut all, 65536, 16, TOKENS_SOME)
+    add_answers(mut all, 131072, 16, TOKENS_MANY)
+    add_answers(mut all, COLOUR_TOKENS_AT, 8, TOKENS_COLOUR)
+    for i in 0..15 { add_answers(mut all, ZEROS_AT + i * 512, 9, ZERO_CODES[ZERO_CODES_START[i]..ZERO_CODES_START[i + 1]]) }
+    for i in 0..3 { add_answers(mut all, COLOUR_ZEROS_AT + i * 8, 3, COLOUR_ZERO_CODES[COLOUR_ZERO_CODES_START[i]..COLOUR_ZERO_CODES_START[i + 1]]) }
+    for i in 0..7 { add_answers(mut all, RUNS_AT + i * 2048, 11, RUN_CODES[RUN_CODES_START[i]..RUN_CODES_START[i + 1]]) }
+    all
+}
+
+fn add_answers(mut all: Vec<u16>, at: u64, bits: u64, codes: [u32]) {
+    for code in codes {
+        let size = (code >> 16 & 255).to_u64()
+        let first = (code & 0xffff).to_u64() << (bits - size)
+        for k in 0..1 << (bits - size) { all[at + first + k] = (code >> 24 << 5 | code >> 16 & 31).to_u16() }
+    }
+}
+
+@inline
+fn ready_answer(answers: [u16], mut r: BitReader, at: u64, bits: u64) -> u64 {
+    let found = answers[at + r.peek(bits)].to_u64()
+    if found == 0 { r.at += 1 << 40; return 0 } // no code is like that
+    r.at += found & 31
+    found >> 5
+}
+
+/// A block in the older way. Puts its numbers, each times its step, where they belong, and returns how many there are.
+/// `around` is how many the neighbours have, or -1 for the averages of a colour. `scan` starts where the block's numbers start.
+@overflow(wrap)
+fn read_coded_block(answers: [u16], mut r: BitReader, around: i64, most: u64, mut out: [i32], at: u64, scan: [u8], steps: [i32], rounding: i64, shift: u64) -> u64 {
+    let token = if around < 0 { ready_answer(answers, mut r, COLOUR_TOKENS_AT, 8) }
+        else if around < 2 { ready_answer(answers, mut r, 0, 16) }
+        else if around < 4 { ready_answer(answers, mut r, 65536, 16) }
+        else if around < 8 { ready_answer(answers, mut r, 131072, 16) }
+        else { let six = r.take(6); if six == 3 { 0u64 } else { six + 4 } }
+    let count = token >> 2
+    let ones = token & 3
+    if count == 0 { return 0 }
+    if count > most || ones > count { r.at += 1 << 40; return 0 }
+    let levels: [i64; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let size: u64 = if count > 10 && ones < 3 { 1 } else { 0 }
+    for i in 0..count {
+        if i < ones { levels[i] = 1 - 2 * r.take(1).to_i64(); continue }
+        let zeros = std.u64.leading_zeros(r.peek(32)) - 32
+        if zeros > 25 { r.at += 1 << 40; return 0 }
+        r.at += zeros + 1
+        let code = (if zeros > 15 { 15u64 } else { zeros }) << size
+        let more = if zeros == 14 && size == 0 { 4u64 } else if zeros > 14 { zeros - 3 } else { size }
+        code += r.take(more)
+        if zeros > 14 && size == 0 { code += 15 }
+        if zeros > 15 { code += (1 << (zeros - 3)) - 4096 }
+        if i == ones && ones < 3 { code += 2 }
+        let level = (code >> 1).to_i64() + 1
+        if size == 0 { size = 1 }
+        if level > (3u64 << (size - 1)).to_i64() && size < 6 { size += 1 }
+        levels[i] = if code & 1 == 1 { 0 - level } else { level }
+    }
+    let zeros: u64 = 0
+    if count < most {
+        zeros = if around < 0 { ready_answer(answers, mut r, COLOUR_ZEROS_AT + (count - 1) * 8, 3) } else { ready_answer(answers, mut r, ZEROS_AT + (count - 1) * 512, 9) }
+    }
+    if zeros + count > most { r.at += 1 << 40; return 0 }
+    let place = zeros + count - 1
+    for i in 0..count {
+        let to = scan[place].to_u64()
+        out[at + to] = scaled(levels[i], steps[to].to_i64(), rounding, shift)
+        if i + 1 == count { break }
+        let run: u64 = 0
+        if zeros > 0 { run = ready_answer(answers, mut r, RUNS_AT + (if zeros > 6 { 6u64 } else { zeros - 1 }) * 2048, 11) }
+        if run > zeros { r.at += 1 << 40; return 0 }
+        zeros -= run
+        place -= run + 1
+    }
+    count
+}
+
+@inline
+@overflow(wrap)
+fn scaled(level: i64, step: i64, rounding: i64, shift: u64) -> i32 {
+    let v = (level * step + rounding) >> shift.to_i64()
+    (if v > 0x3ffffff { 0x3ffffffi64 } else if v < -0x3ffffff { -0x3ffffff } else { v }).to_i32()
+}
+
+/// Where the chances for each kind of block start: whether there's a number, whether it's the last, and how big it is.
+/// The kinds are averages, the rest of such a block, a block of 4 by 4, averages of a colour, the rest of a colour, and 8 by 8.
+const THERE_AT: [u64; 6] = [105, 120, 134, 149, 152, 402]
+const LAST_AT: [u64; 6] = [166, 181, 195, 210, 213, 417]
+const SIZE_AT: [u64; 6] = [227, 237, 247, 257, 266, 426]
+
+/// A block in the newer way, when it's known not to be empty.
+@overflow(wrap)
+fn read_learned_block(mut c: SliceReader, mut chances: [u8], kind: u64, most: u64, mut out: [i32], at: u64, scan: [u8], steps: [i32], rounding: i64, shift: u64) -> u64 {
+    let places: [u8; 64] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let count: u64 = 0
+    let there = THERE_AT[kind]
+    let last = LAST_AT[kind]
+    let i: u64 = 0
+    while i < most - 1 {
+        let a = if kind == 5 { PLACES_8X8[i].to_u64() } else if kind == 3 && i > 2 { 2 } else { i }
+        if learned(mut c, mut chances, there + a) == 1 {
+            places[count] = i.to_u8()
+            count += 1
+            let b = if kind == 5 { LAST_PLACES_8X8[i].to_u64() } else { a }
+            if learned(mut c, mut chances, last + b) == 1 { break }
+        }
+        i += 1
+    }
+    if i == most - 1 { places[count] = i.to_u8(); count += 1 }
+    let first = SIZE_AT[kind]
+    let ones: u64 = 0
+    let bigger: u64 = 0
+    let most_bigger: u64 = if kind == 3 { 3 } else { 4 }
+    let n = count
+    while n > 0 {
+        n -= 1
+        let level: i64 = 1
+        if learned(mut c, mut chances, first + if bigger > 0 { 0 } else if ones > 3 { 4 } else { 1 + ones }) == 1 {
+            let next = first + 5 + if bigger > most_bigger { most_bigger } else { bigger }
+            level = 2
+            while level < 15 && learned(mut c, mut chances, next) == 1 { level += 1 }
+            if level == 15 {
+                let k: u64 = 0
+                while k < 20 && even_chance(mut c) == 1 { level += (1u64 << k).to_i64(); k += 1 }
+                while k > 0 { k -= 1; level += (even_chance(mut c) << k).to_i64() }
+            }
+            bigger += 1
+        } else { ones += 1 }
+        if even_chance(mut c) == 1 { level = 0 - level }
+        let to = scan[places[n].to_u64()].to_u64()
+        out[at + to] = scaled(level, steps[to].to_i64(), rounding, shift)
+    }
+    count
+}

@@ -1,0 +1,313 @@
+/// The headers of H.264: what's true for a whole film, for some of its pictures, and for one slice of a picture.
+namespace programs
+
+const SLICE_P: u64 = 0
+const SLICE_B: u64 = 1
+const SLICE_I: u64 = 2
+
+/// What's true for the whole film. `id` is 99 when there's none yet.
+struct FilmFacts {
+    id: u64
+    columns: u64 // of blocks of 16 by 16
+    rows: u64
+    frame_bits: u64
+    order_kind: u64
+    order_bits: u64
+    always_same_order: bool
+    order_for_unused: i64
+    order_cycle: Vec<i64>
+    most_kept: u64
+    gaps: bool
+    direct_by_8: bool
+    crop: (u64, u64, u64, u64) // pixels to leave out: left, right, top, bottom
+    full_range: bool
+    matrix: u64
+    has_scales: bool
+    scales: Vec<u64>
+}
+
+/// What's true for some of its pictures.
+struct PictureFacts {
+    id: u64
+    film: u64
+    arithmetic: bool
+    more_order: bool
+    forward_count: u64
+    backward_count: u64
+    weighted: bool
+    weighted_both: u64
+    quality: i64
+    colour_shift: (i64, i64)
+    filter_control: bool
+    only_whole: bool // blocks made from this picture may only use others like them
+    repeats: bool
+    may_use_8x8: bool
+    scales: Vec<u64>
+}
+
+/// A change to the list of pictures that later ones use.
+struct KeepChange { what: u64, a: u64, b: u64 }
+
+struct SliceFacts {
+    first: u64
+    kind: u64
+    frame: u64
+    is_start: bool // nothing before this picture is needed any more
+    is_kept: bool
+    order: u64
+    order_changes: (i64, i64)
+    spatial: bool
+    counts: (u64, u64)
+    list_changes: Vec<(u64, u64)> // for the first list, then (3, 0), then for the second
+    weight_bits: (u64, u64)
+    weights: Vec<i64> // for each list, picture and colour: weight and offset
+    keep_forever: bool
+    changes: Vec<KeepChange>
+    has_changes: bool
+    arithmetic_start: u64
+    quality: i64
+    filter: u64
+    filter_shifts: (i64, i64)
+}
+
+const SCALES_4X4_ALONE: [u64; 16] = [6, 13, 13, 20, 20, 20, 28, 28, 28, 28, 32, 32, 32, 37, 37, 42]
+const SCALES_4X4_OTHERS: [u64; 16] = [10, 14, 14, 20, 20, 20, 24, 24, 24, 24, 27, 27, 27, 30, 30, 34]
+const SCALES_8X8_ALONE: [u64; 64] = [
+    6, 10, 10, 13, 11, 13, 16, 16, 16, 16, 18, 18, 18, 18, 18, 23, 23, 23, 23, 23, 23, 25, 25, 25, 25, 25, 25, 25, 27, 27, 27, 27,
+    27, 27, 27, 27, 29, 29, 29, 29, 29, 29, 29, 31, 31, 31, 31, 31, 31, 33, 33, 33, 33, 33, 36, 36, 36, 36, 38, 38, 38, 40, 40, 42,
+]
+const SCALES_8X8_OTHERS: [u64; 64] = [
+    9, 13, 13, 15, 13, 15, 17, 17, 17, 17, 19, 19, 19, 19, 19, 21, 21, 21, 21, 21, 21, 22, 22, 22, 22, 22, 22, 22, 24, 24, 24, 24,
+    24, 24, 24, 24, 25, 25, 25, 25, 25, 25, 25, 27, 27, 27, 27, 27, 27, 28, 28, 28, 28, 28, 30, 30, 30, 30, 32, 32, 32, 33, 33, 35,
+]
+const ZIGZAG_4X4: [u64; 16] = [0, 1, 4, 8, 5, 2, 3, 6, 9, 12, 13, 10, 7, 11, 14, 15]
+const SCALES_SIZE: u64 = 224 // six lists of 16 and two of 64
+
+fn no_film() -> FilmFacts {
+    FilmFacts {
+        id: 99, columns: 0, rows: 0, frame_bits: 4, order_kind: 0, order_bits: 4, always_same_order: false, order_for_unused: 0,
+        order_cycle: [], most_kept: 0, gaps: false, direct_by_8: true, crop: (0, 0, 0, 0), full_range: false, matrix: 2,
+        has_scales: false, scales: [],
+    }
+}
+
+/// Returns what can't be decoded, or nothing.
+fn read_film_facts(data: [u8], mut f: FilmFacts) -> str {
+    let damaged = "the picture's description is damaged"
+    let r = read_bits_of(data)
+    let profile = r.take(8)
+    let _ = r.take(16)
+    f.id = r.count()
+    let is_high = profile == 100 || profile == 110 || profile == 122 || profile == 244 || profile == 44 || profile == 83 || profile == 86 || profile == 118 || profile == 128
+    f.scales = Vec.filled(SCALES_SIZE, 16)
+    if is_high {
+        if r.count() != 1 { return "it has an unusual way to store colours" }
+        if r.count() != 0 || r.count() != 0 { return "it has more than 8 bits for each colour" }
+        if r.flag() { return "it's stored without loss" }
+        f.has_scales = r.flag()
+        if f.has_scales { read_scales(mut r, mut f.scales, 8, []) }
+    }
+    f.frame_bits = r.count() + 4
+    f.order_kind = r.count()
+    if f.order_kind == 0 { f.order_bits = r.count() + 4 }
+    else if f.order_kind == 1 {
+        f.always_same_order = r.flag()
+        f.order_for_unused = r.signed()
+        let _ = r.signed()
+        let count = r.count()
+        if count > 255 { return damaged }
+        for _ in 0..count { f.order_cycle.push(r.signed()) }
+    }
+    if f.order_kind > 2 || f.frame_bits > 16 || f.order_bits > 16 { return damaged }
+    f.most_kept = r.count()
+    f.gaps = r.flag()
+    f.columns = r.count() + 1
+    f.rows = r.count() + 1
+    if !r.flag() { return "it's interlaced" }
+    f.direct_by_8 = r.flag()
+    if f.columns > 512 || f.rows > 512 || f.columns * f.rows > 36864 || f.most_kept > 16 || f.id > 31 { return damaged }
+    if r.flag() {
+        f.crop = (r.count() * 2, r.count() * 2, r.count() * 2, r.count() * 2)
+        if f.crop.0 + f.crop.1 >= f.columns * 16 || f.crop.2 + f.crop.3 >= f.rows * 16 { return damaged }
+    }
+    if r.ran_out() { return damaged }
+    if r.flag() {
+        if r.flag() && r.take(8) == 255 { let _ = r.take(32) }
+        if r.flag() { let _ = r.flag() }
+        if r.flag() {
+            let _ = r.take(3)
+            f.full_range = r.flag()
+            if r.flag() { let _ = r.take(16); f.matrix = r.take(8) }
+        }
+    }
+    ""
+}
+
+/// Some numbers matter more to the eye than others, so each place in a block has a weight. Lists that aren't there are like
+/// the one before, or like those in `before`.
+fn read_scales(mut r: BitReader, mut scales: Vec<u64>, count: u64, before: [u64]) {
+    for list in 0..8 {
+        let size: u64 = if list < 6 { 16 } else { 64 }
+        let at = if list < 6 { list * 16 } else { 96 + (list - 6) * 64 }
+        let is_first = list == 0 || list == 3 || list > 5
+        let use_default = false
+        if list < count && r.flag() {
+            let last: i64 = 8
+            let next: i64 = 8
+            for i in 0..size {
+                if next != 0 {
+                    next = (last + r.signed() + 256) & 255
+                    if i == 0 && next == 0 { use_default = true }
+                }
+                last = if next == 0 { last } else { next }
+                scales[at + scan_place(size, i)] = last.to_u64()
+            }
+        } else if !is_first {
+            for i in 0..size { scales[at + i] = scales[at + i - size] }
+        } else if before.len() == SCALES_SIZE {
+            for i in 0..size { scales[at + i] = before[at + i] }
+        } else {
+            use_default = true
+        }
+        if use_default {
+            for i in 0..size {
+                scales[at + scan_place(size, i)] = if list < 3 { SCALES_4X4_ALONE[i] } else if list < 6 { SCALES_4X4_OTHERS[i] }
+                    else if list == 6 { SCALES_8X8_ALONE[i] } else { SCALES_8X8_OTHERS[i] }
+            }
+        }
+    }
+}
+
+fn scan_place(size: u64, i: u64) -> u64 { if size == 16 { ZIGZAG_4X4[i] } else { ZIGZAG_8X8[i].to_u64() } }
+
+/// Whether anything comes before the last 1, which only marks the end.
+fn has_more(data: [u8], r: BitReader) -> bool {
+    let last = data.len()
+    while last > 0 && data[last - 1] == 0 { last -= 1 }
+    if last == 0 { return false }
+    let end = last * 8 - 1
+    let byte = data[last - 1].to_u64()
+    while byte & 1 == 0 { byte = byte >> 1; end -= 1 }
+    r.at < end
+}
+
+fn no_picture_facts() -> PictureFacts {
+    PictureFacts {
+        id: 999, film: 0, arithmetic: false, more_order: false, forward_count: 1, backward_count: 1, weighted: false, weighted_both: 0,
+        quality: 26, colour_shift: (0, 0), filter_control: false, only_whole: false, repeats: false, may_use_8x8: false, scales: [],
+    }
+}
+
+fn read_picture_facts(data: [u8], films: Vec<FilmFacts>, mut f: PictureFacts) -> str {
+    let damaged = "a picture's description is damaged"
+    let r = read_bits_of(data)
+    f.id = r.count()
+    f.film = r.count()
+    if f.id > 255 || f.film > 31 || films[f.film].id == 99 { return damaged }
+    f.arithmetic = r.flag()
+    f.more_order = r.flag()
+    if r.count() != 0 { return "its blocks are in an unusual order" }
+    f.forward_count = r.count() + 1
+    f.backward_count = r.count() + 1
+    f.weighted = r.flag()
+    f.weighted_both = r.take(2)
+    f.quality = 26 + r.signed()
+    let _ = r.signed()
+    let shift = r.signed()
+    f.colour_shift = (shift, shift)
+    f.filter_control = r.flag()
+    f.only_whole = r.flag()
+    f.repeats = r.flag()
+    f.scales = films[f.film].scales.clone()
+    if has_more(data, r) {
+        f.may_use_8x8 = r.flag()
+        if r.flag() {
+            let before: Vec<u64> = if films[f.film].has_scales { films[f.film].scales.clone() } else { [] }
+            read_scales(mut r, mut f.scales, if f.may_use_8x8 { 8 } else { 6 }, before)
+        }
+        f.colour_shift = (shift, r.signed())
+    }
+    let low = f.colour_shift.0 < -12 || f.colour_shift.1 < -12
+    if r.ran_out() || f.forward_count > 32 || f.backward_count > 32 || low || f.colour_shift.0 > 12 || f.colour_shift.1 > 12 { return damaged }
+    ""
+}
+
+/// Reads a slice's header and leaves the reader after it. `kind` is the packet's first byte. False if it's damaged.
+fn read_slice_facts(mut r: BitReader, kind: u64, film: FilmFacts, picture: PictureFacts, mut s: SliceFacts) -> bool {
+    s.is_start = kind & 31 == 5
+    s.is_kept = kind >> 5 & 3 != 0
+    s.frame = r.take(film.frame_bits)
+    if s.is_start { let _ = r.count() }
+    if film.order_kind == 0 {
+        s.order = r.take(film.order_bits)
+        if picture.more_order { s.order_changes = (r.signed(), 0) }
+    } else if film.order_kind == 1 && !film.always_same_order {
+        s.order_changes = (r.signed(), if picture.more_order { r.signed() } else { 0 })
+    }
+    if picture.repeats { let _ = r.count() }
+    if s.kind == SLICE_B { s.spatial = r.flag() }
+    s.counts = (0, 0)
+    if s.kind != SLICE_I {
+        s.counts = (picture.forward_count, if s.kind == SLICE_B { picture.backward_count } else { 0 })
+        if r.flag() { s.counts = (r.count() + 1, if s.kind == SLICE_B { r.count() + 1 } else { 0 }) }
+        if s.counts.0 > 32 || s.counts.1 > 32 { return false }
+        for list in 0..if s.kind == SLICE_B { 2u64 } else { 1 } {
+            if r.flag() {
+                while true {
+                    let what = r.count()
+                    if what == 3 { break }
+                    if what > 3 || s.list_changes.len() > 70 { return false }
+                    s.list_changes.push((what, r.count()))
+                }
+            }
+            if list == 0 { s.list_changes.push((3, 0)) }
+        }
+    }
+    if picture.weighted && s.kind == SLICE_P || picture.weighted_both == 1 && s.kind == SLICE_B {
+        s.weight_bits = (r.count(), r.count())
+        if s.weight_bits.0 > 7 || s.weight_bits.1 > 7 { return false }
+        for list in 0..2 {
+            for i in 0..32 {
+                let colours: [i64; 6] = [(1u64 << s.weight_bits.0).to_i64(), 0, (1u64 << s.weight_bits.1).to_i64(), 0, (1u64 << s.weight_bits.1).to_i64(), 0]
+                if i < (if list == 0 { s.counts.0 } else { s.counts.1 }) {
+                    if r.flag() { colours[0] = r.signed(); colours[1] = r.signed() }
+                    if r.flag() { for k in 2..6 { colours[k] = r.signed() } }
+                }
+                for k in 0..6 {
+                    if colours[k] < -128 || colours[k] > 128 { return false }
+                    s.weights.push(colours[k])
+                }
+            }
+        }
+    }
+    if s.is_kept {
+        if s.is_start { let _ = r.flag(); s.keep_forever = r.flag() }
+        else {
+            s.has_changes = r.flag()
+            while s.has_changes {
+                let what = r.count()
+                if what == 0 { break }
+                if what > 6 || s.changes.len() > 66 { return false }
+                let a = if what != 5 { r.count() } else { 0 }
+                let b = if what == 3 { r.count() } else { 0 }
+                s.changes.push(KeepChange { what, a, b })
+            }
+        }
+    }
+    if picture.arithmetic && s.kind != SLICE_I { s.arithmetic_start = r.count() + 1 }
+    s.quality = picture.quality + r.signed()
+    if picture.filter_control {
+        s.filter = r.count()
+        if s.filter != 1 { s.filter_shifts = (r.signed() * 2, r.signed() * 2) }
+    }
+    let wild = s.filter_shifts.0 < -12 || s.filter_shifts.0 > 12 || s.filter_shifts.1 < -12 || s.filter_shifts.1 > 12
+    !wild && !r.ran_out() && s.arithmetic_start < 4 && s.quality >= 0 && s.quality < 52 && s.filter < 3
+}
+
+fn no_slice_facts() -> SliceFacts {
+    SliceFacts {
+        first: 0, kind: 0, frame: 0, is_start: false, is_kept: false, order: 0, order_changes: (0, 0), spatial: false, counts: (0, 0),
+        list_changes: [], weight_bits: (0, 0), weights: [], keep_forever: false, changes: [], has_changes: false, arithmetic_start: 0,
+        quality: 0, filter: 0, filter_shifts: (0, 0),
+    }
+}

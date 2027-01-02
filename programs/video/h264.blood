@@ -1,0 +1,482 @@
+/// Decodes H.264 pictures. That's what most films on the web are, in MP4 files.
+///
+/// It does what films use: whole pictures, 8 bits for each colour, and colours at half the size. It says so if a film has
+/// anything else. Everything that comes from the film is checked, as it may be damaged or made to do harm.
+///
+/// `decode_picture` gives back the picture that was stored, which needn't be the next to show: films store some of them early,
+/// because others in between are guessed from them. The MP4 file says when to show each.
+namespace programs
+
+/// A finished picture, and how its blocks moved, which others may need.
+struct FilmPicture {
+    bright: Vec<u8>
+    blue: Vec<u8>
+    red: Vec<u8>
+    moves: Vec<i32> // for each small block of 4 by 4, for the first list and then the second
+    pictures: Vec<i32> // for each 8 by 8: its place in the list, or -1
+    ids: Vec<i32> // and the picture's own number
+    id: i32
+    kept: u64 // 0 if nothing needs it, 1 for a while, or 2 until it's told otherwise
+    frame: i64
+    order: i64
+    waiting: bool // whoever asked for it still wants to show it
+}
+
+struct PictureDecoder {
+    spare: u64 // how many finished pictures can wait to be shown
+    made: u64 // goes up when all of `kept` is new, because the film's size changed
+    films: Vec<FilmFacts>
+    pictures: Vec<PictureFacts>
+    size_bytes: u64 // how many bytes say how long a packet is
+    film: FilmFacts
+    facts: PictureFacts
+    slice: SliceFacts
+    columns: u64
+    rows: u64
+    grid_size: u64
+    direct_by_8: bool
+    now: FilmPicture
+    kept: Vec<FilmPicture>
+    last: u64 // which of `kept` was finished last
+    next_id: i32
+    last_frame: i64
+    last_order: i64
+    order_high: i64
+    frame_base: i64
+    started: bool // a picture is being decoded
+    now_kept: bool
+    lists: Vec<u64> // which of `kept` are in the first list, and from 32 on in the second
+    shares: Vec<i64>
+    time_weights: Vec<i32>
+    filters: Vec<i64> // for each slice: whether to smooth, and two shifts
+    steps: Vec<i32>
+    steps_for: u64
+    answers: Vec<u16>
+    chances: Vec<u8>
+    here: Here
+    quality: i64
+    last_change: i64
+    slice_number: u16
+    slice_of: Vec<u16>
+    kinds: Vec<u8>
+    is_8x8: Vec<bool>
+    patterns: Vec<u8>
+    in_one: Vec<bool> // the whole block moved as one
+    colour_ways: Vec<u8>
+    averages_there: Vec<u8>
+    qualities: Vec<u8>
+    counts: Vec<u8>
+    blue_counts: Vec<u8>
+    red_counts: Vec<u8>
+    ways: Vec<u8>
+    steps_said: Vec<u16>
+    not_first: Vec<u8>
+    averages: Vec<i32>
+    blocks: Vec<i32>
+    work: MoveWork
+}
+
+const NO_SHARE: i64 = 9999
+const NO_PICTURE: u64 = 99
+
+fn empty_picture(size: u64) -> FilmPicture {
+    FilmPicture {
+        bright: Vec.filled(size * 256, 16), blue: Vec.filled(size * 64, 128), red: Vec.filled(size * 64, 128),
+        moves: Vec.filled(size * 32, 0), pictures: Vec.filled(size * 8, -1), ids: Vec.filled(size * 8, -1),
+        id: -1, kept: 0, frame: 0, order: 0, waiting: false,
+    }
+}
+
+/// Makes a decoder from a film's setup, as it is in an MP4 file. The text says why it can't, or is empty. Up to `spare` pictures can
+/// be marked as `waiting`, and then they stay as they are.
+fn new_picture_decoder(setup: [u8], spare: u64) -> (PictureDecoder, str) {
+    let d = PictureDecoder {
+        spare, made: 0,
+        films: [], pictures: [], size_bytes: 4, film: no_film(), facts: no_picture_facts(), slice: no_slice_facts(), columns: 0, rows: 0,
+        grid_size: 0, direct_by_8: true, now: empty_picture(0), kept: [], last: 0, next_id: 1, last_frame: 0, last_order: 0, order_high: 0,
+        frame_base: 0, started: false, now_kept: false, lists: Vec.filled(64, 0), shares: Vec.filled(1024, NO_SHARE),
+        time_weights: Vec.filled(1024, 32), filters: [], steps: [], steps_for: 999, answers: ready_answers(), chances: Vec.filled(1024, 0),
+        here: Here { block: 0, x: 0, y: 0, grid: 0, eighth: 0, left: false, top: false, right: false, corner: false },
+        quality: 0, last_change: 0, slice_number: 0, slice_of: [], kinds: [], is_8x8: [], patterns: [], in_one: [], colour_ways: [],
+        averages_there: [], qualities: [], counts: [], blue_counts: [], red_counts: [], ways: [], steps_said: [], not_first: [],
+        averages: Vec.filled(16, 0), blocks: Vec.filled(384, 0), work: new_move_work(),
+    }
+    for _ in 0..32 { d.films.push(no_film()) }
+    for _ in 0..256 { d.pictures.push(no_picture_facts()) }
+    let damaged = "its description is damaged"
+    if setup.len() < 7 { return (d, damaged) }
+    d.size_bytes = (setup[4] & 3).to_u64() + 1
+    let at: u64 = 5
+    for part in 0..2 {
+        if at >= setup.len() { return (d, damaged) }
+        let count = setup[at].to_u64() & if part == 0 { 31 } else { 255 }
+        at += 1
+        for _ in 0..count {
+            if at + 2 > setup.len() { return (d, damaged) }
+            let size = setup[at].to_u64() << 8 | setup[at + 1].to_u64()
+            at += 2
+            if size == 0 || at + size > setup.len() { return (d, damaged) }
+            let problem = take_facts(mut d, setup[at..at + size])
+            if problem != "" { return (d, problem) }
+            at += size
+        }
+    }
+    let first = 99u64
+    for f in d.films { if f.id != 99 && first == 99 { first = f.id } }
+    if first == 99 { return (d, damaged) }
+    use_film(mut d, first)
+    (d, "")
+}
+
+/// Where a zero byte would be mistaken for the start of a packet, there's a 3 in between. This takes those out.
+fn plain_packet(data: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(data.len())
+    let zeros: u64 = 0
+    for b in data {
+        if zeros > 1 && b == 3 { zeros = 0; continue }
+        zeros = if b == 0 { zeros + 1 } else { 0 }
+        out.push(b)
+    }
+    out
+}
+
+fn take_facts(mut d: PictureDecoder, packet: [u8]) -> str {
+    let kind = packet[0] & 31
+    if kind != 7 && kind != 8 { return "" }
+    let data = plain_packet(packet[1..])
+    if kind == 7 {
+        let f = no_film()
+        let problem = read_film_facts(data, mut f)
+        if problem == "" { let id = f.id; d.films[id] = f }
+        return problem
+    }
+    let f = no_picture_facts()
+    let problem = read_picture_facts(data, d.films, mut f)
+    if problem == "" { let id = f.id; d.pictures[id] = f; d.steps_for = 999 }
+    problem
+}
+
+/// Gets all the memory that films of this size need.
+fn use_film(mut d: PictureDecoder, id: u64) {
+    let f = d.films[id].clone()
+    let size = f.columns * f.rows
+    if f.columns != d.columns || f.rows != d.rows || f.most_kept + 1 + d.spare != d.kept.len() {
+        d.made += 1
+        d.columns = f.columns
+        d.rows = f.rows
+        d.grid_size = size * 16
+        d.now = empty_picture(size)
+        d.kept = []
+        for _ in 0..f.most_kept + 1 + d.spare { d.kept.push(empty_picture(size)) }
+        d.last = 0
+        d.slice_of = Vec.filled(size, 0)
+        d.kinds = Vec.filled(size, 0)
+        d.is_8x8 = Vec.filled(size, false)
+        d.patterns = Vec.filled(size, 0)
+        d.in_one = Vec.filled(size, false)
+        d.colour_ways = Vec.filled(size, 0)
+        d.averages_there = Vec.filled(size, 0)
+        d.qualities = Vec.filled(size, 0)
+        d.counts = Vec.filled(size * 16, 0)
+        d.blue_counts = Vec.filled(size * 4, 0)
+        d.red_counts = Vec.filled(size * 4, 0)
+        d.ways = Vec.filled(size * 16, 2)
+        d.steps_said = Vec.filled(size * 32, 0)
+        d.not_first = Vec.filled(size * 8, 0)
+    }
+    d.direct_by_8 = f.direct_by_8
+    d.film = f
+}
+
+/// Decodes one picture. It's in `d.kept[d.last]` afterwards. False if nothing of it could be decoded.
+fn decode_picture(mut d: PictureDecoder, data: [u8]) -> bool {
+    let at: u64 = 0
+    d.started = false
+    while at + d.size_bytes <= data.len() {
+        let size: u64 = 0
+        for i in 0..d.size_bytes { size = size << 8 | data[at + i].to_u64() }
+        at += d.size_bytes
+        if size > data.len() - at { size = data.len() - at }
+        if size == 0 { continue }
+        let packet = data[at..at + size]
+        at += size
+        let kind = packet[0] & 31
+        if kind == 1 || kind == 5 { decode_slice(mut d, packet) } else if kind == 7 || kind == 8 { let _ = take_facts(mut d, packet) }
+    }
+    if !d.started { return false }
+    fill_missing(mut d)
+    filter_picture(mut d)
+    keep_picture(mut d)
+    true
+}
+
+fn decode_slice(mut d: PictureDecoder, packet: [u8]) {
+    let data = plain_packet(packet)
+    let r = read_bits_of(data)
+    let _ = r.take(8)
+    let first = r.count()
+    let kind = r.count() % 5
+    let which = r.count()
+    if kind > SLICE_I || which > 255 || d.pictures[which].id == 999 { return }
+    if d.started && d.pictures[which].film != d.film.id { return }
+    let s = no_slice_facts()
+    s.first = first
+    s.kind = kind
+    let film = d.pictures[which].film
+    if d.films[film].id == 99 { return }
+    if !read_slice_facts(mut r, packet[0].to_u64(), d.films[film], d.pictures[which], mut s) { return }
+    if !d.started {
+        if d.steps_for == 999 || d.film.id != film { use_film(mut d, film) }
+        start_picture(mut d, s)
+    }
+    if d.steps_for != which {
+        d.facts = d.pictures[which].clone()
+        d.steps = block_steps(d.facts.scales)
+        d.steps_for = which
+    }
+    d.slice = s
+    if d.slice_number > 60000 || first >= d.columns * d.rows { return }
+    d.here.block = first
+    d.slice_number += 1
+    d.filters.push(d.slice.filter.to_i64())
+    d.filters.push(d.slice.filter_shifts.0)
+    d.filters.push(d.slice.filter_shifts.1)
+    if kind != SLICE_I && !make_lists(mut d) { return }
+    let c = SliceReader { bits: r, value: 0, range: 0, spare: 0 }
+    if !decode_blocks(mut d, mut c) {
+        // Whatever was left of a damaged block mustn't show up in the next one.
+        for i in 0..384 { d.blocks[i] = 0 }
+        for i in 0..16 { d.averages[i] = 0 }
+        d.slice_of[d.here.block] = 0
+    }
+}
+
+fn start_picture(mut d: PictureDecoder, s: SliceFacts) {
+    let most = (1u64 << d.film.frame_bits).to_i64()
+    let frame = s.frame.to_i64()
+    if s.is_start {
+        for i in 0..d.kept.len() { d.kept[i].kept = 0 }
+        d.last_frame = 0
+        d.last_order = 0
+        d.order_high = 0
+        d.frame_base = 0
+    } else if frame != d.last_frame && frame != (d.last_frame + 1) % most {
+        // Some are missing. Later pictures count on their places, so the last one stands in for them.
+        let missing = (frame - d.last_frame - 1 + most) % most
+        if missing > d.film.most_kept.to_i64() { missing = d.film.most_kept.to_i64() }
+        for i in 0..missing {
+            let stand_in = d.kept[d.last].clone()
+            let number = (frame - missing + i + most) % most
+            drop_oldest(mut d, number)
+            let at = free_place(d)
+            stand_in.kept = 1
+            stand_in.waiting = false
+            stand_in.frame = number
+            d.kept[at] = stand_in
+            d.last = at
+        }
+    }
+    if !s.is_start && frame < d.last_frame { d.frame_base += most }
+    let order: i64 = 0
+    if d.film.order_kind == 0 {
+        let span = (1u64 << d.film.order_bits).to_i64()
+        let low = s.order.to_i64()
+        let high = if low < d.last_order && d.last_order - low >= span / 2 { d.order_high + span } else if low > d.last_order && low - d.last_order > span / 2 { d.order_high - span } else { d.order_high }
+        order = high + low
+        if s.order_changes.0 < 0 { order += s.order_changes.0 }
+        if s.is_kept { d.last_order = low; d.order_high = high }
+    } else if d.film.order_kind == 2 {
+        order = 2 * (d.frame_base + frame) - if s.is_kept { 0 } else { 1 }
+    } else {
+        let count = d.film.order_cycle.len().to_i64()
+        let n = if count > 0 { d.frame_base + frame } else { 0 }
+        if !s.is_kept && n > 0 { n -= 1 }
+        if n > 0 {
+            let sum: i64 = 0
+            for v in d.film.order_cycle { sum += v }
+            order = (n - 1) / count * sum
+            for i in 0..((n - 1) % count + 1).to_u64() { order += d.film.order_cycle[i] }
+        }
+        if !s.is_kept { order += d.film.order_for_unused }
+        order += s.order_changes.0
+    }
+    d.now.frame = frame
+    d.now.order = order
+    d.now.id = d.next_id
+    d.next_id = if d.next_id > 0x7ffffff0 { 1 } else { d.next_id + 1 }
+    d.last_frame = frame
+    for i in 0..d.slice_of.len() { d.slice_of[i] = 0 }
+    for i in 0..d.now.ids.len() { d.now.ids[i] = -1; d.now.pictures[i] = -1 }
+    d.filters = [0, 0, 0]
+    d.slice_number = 0
+    d.now_kept = s.is_kept
+    d.started = true
+}
+
+/// Which kept pictures the slice may take blocks from, the likeliest first.
+fn make_lists(mut d: PictureDecoder) -> bool {
+    let most = (1u64 << d.film.frame_bits).to_i64()
+    let frame = d.now.frame
+    let short: Vec<(i64, u64)> = []
+    let long: Vec<(i64, u64)> = []
+    for i in 0..d.kept.len() {
+        if d.kept[i].kept == 1 {
+            let n = if d.kept[i].frame > frame { d.kept[i].frame - most } else { d.kept[i].frame }
+            short.push((if d.slice.kind == SLICE_P { 0 - n } else { d.kept[i].order }, i))
+        } else if d.kept[i].kept == 2 { long.push((d.kept[i].frame, i)) }
+    }
+    if short.len() + long.len() == 0 { return false }
+    short.sort()
+    long.sort()
+    let first: Vec<u64> = []
+    let second: Vec<u64> = []
+    if d.slice.kind == SLICE_P { for s in short { first.push(s.1) } }
+    else {
+        for i in 0..short.len() { let s = short[short.len() - 1 - i]; if s.0 <= d.now.order { first.push(s.1) } }
+        for s in short { if s.0 > d.now.order { first.push(s.1); second.push(s.1) } }
+        for i in 0..short.len() { let s = short[short.len() - 1 - i]; if s.0 <= d.now.order { second.push(s.1) } }
+    }
+    for s in long { first.push(s.1); second.push(s.1) }
+    if d.slice.kind == SLICE_B && second.len() > 1 && first == second { second.swap(0, 1) }
+    let change: u64 = 0
+    for list in 0..if d.slice.kind == SLICE_B { 2u64 } else { 1 } {
+        let count = if list == 0 { d.slice.counts.0 } else { d.slice.counts.1 }
+        let l = if list == 0 { first.clone() } else { second.clone() }
+        let guess = l[0]
+        while l.len() < count { l.push(NO_PICTURE) }
+        l.truncate(count)
+        let number = frame
+        let place: u64 = 0
+        while change < d.slice.list_changes.len() {
+            let c = d.slice.list_changes[change]
+            change += 1
+            if c.0 == 3 { break }
+            if place >= count { continue }
+            let found = NO_PICTURE
+            if c.0 < 2 {
+                let step = (c.1.to_i64() + 1) % most
+                number = (number + (if c.0 == 0 { most - step } else { step })) % most
+                for i in 0..d.kept.len() { if d.kept[i].kept == 1 && d.kept[i].frame == number { found = i } }
+            } else {
+                for i in 0..d.kept.len() { if d.kept[i].kept == 2 && d.kept[i].frame == c.1.to_i64() { found = i } }
+            }
+            if found == NO_PICTURE { continue }
+            l.push(NO_PICTURE)
+            for i in 0..count - place { l[count - i] = l[count - i - 1] }
+            l[place] = found
+            place += 1
+            let to = place
+            for i in place..count + 1 { if l[i] != found { l[to] = l[i]; to += 1 } }
+            l.truncate(count)
+        }
+        for i in 0..count { d.lists[list * 32 + i] = if l[i] == NO_PICTURE { guess } else { l[i] } }
+    }
+    if d.slice.kind == SLICE_B { weigh_by_time(mut d) }
+    true
+}
+
+/// How far the current picture is between two others. `shares` is for moves, and `time_weights` for mixing.
+fn weigh_by_time(mut d: PictureDecoder) {
+    for i in 0..d.slice.counts.0 {
+        for j in 0..d.slice.counts.1 {
+            let a = d.lists[i]
+            let b = d.lists[32 + j]
+            let n = i * 32 + j
+            d.shares[n] = NO_SHARE
+            d.time_weights[n] = 32
+            let td = clip_time(d.kept[b].order - d.kept[a].order)
+            if td == 0 || d.kept[a].kept == 2 { continue }
+            let tb = clip_time(d.now.order - d.kept[a].order)
+            let half = (if td < 0 { 0 - td } else { td }) / 2
+            let share = (tb * ((16384 + half) / td) + 32) >> 6
+            share = if share < -1024 { -1024 } else if share > 1023 { 1023 } else { share }
+            d.shares[n] = share
+            if d.kept[b].kept != 2 && share >> 2 >= -64 && share >> 2 <= 128 { d.time_weights[n] = (share >> 2).to_i32() }
+        }
+    }
+}
+
+fn clip_time(t: i64) -> i64 { if t < -128 { -128 } else if t > 127 { 127 } else { t } }
+
+/// Blocks that no slice had, because something's damaged, look as they did before.
+fn fill_missing(mut d: PictureDecoder) {
+    let line = d.columns * 16
+    for b in 0..d.columns * d.rows {
+        if d.slice_of[b] != 0 { continue }
+        let at = b / d.columns * 16 * line + b % d.columns * 16
+        let colour_at = b / d.columns * 8 * (line / 2) + b % d.columns * 8
+        copy_block(mut d.now.bright, at, line, d.kept[d.last].bright, at, line, 16, 16)
+        copy_block(mut d.now.blue, colour_at, line / 2, d.kept[d.last].blue, colour_at, line / 2, 8, 8)
+        copy_block(mut d.now.red, colour_at, line / 2, d.kept[d.last].red, colour_at, line / 2, 8, 8)
+        d.kinds[b] = MADE_PLAIN
+        d.is_8x8[b] = false
+        d.patterns[b] = 0
+        d.qualities[b] = 0
+    }
+}
+
+/// Makes room by dropping the picture that came first, if there's none left.
+fn drop_oldest(mut d: PictureDecoder, frame: i64) {
+    let most = (1u64 << d.film.frame_bits).to_i64()
+    let count: u64 = 0
+    let oldest = NO_PICTURE
+    let lowest: i64 = 1 << 40
+    for i in 0..d.kept.len() {
+        if d.kept[i].kept != 0 { count += 1 }
+        if d.kept[i].kept == 1 {
+            let n = if d.kept[i].frame > frame { d.kept[i].frame - most } else { d.kept[i].frame }
+            if n < lowest { lowest = n; oldest = i }
+        }
+    }
+    if count > 0 && count >= d.film.most_kept && oldest != NO_PICTURE { d.kept[oldest].kept = 0 }
+}
+
+fn free_place(d: PictureDecoder) -> u64 {
+    for i in 0..d.kept.len() { if d.kept[i].kept == 0 && !d.kept[i].waiting { return i } }
+    0
+}
+
+/// Puts the finished picture with the others, and drops those that aren't needed any more.
+fn keep_picture(mut d: PictureDecoder) {
+    d.now.kept = 0
+    let frame = d.now.frame
+    if d.now_kept {
+        d.now.kept = 1
+        if d.slice.is_start {
+            if d.slice.keep_forever { d.now.kept = 2; d.now.frame = 0 }
+        } else if d.slice.has_changes {
+            for i in 0..d.slice.changes.len() { change_kept(mut d, d.slice.changes[i].what, d.slice.changes[i].a, d.slice.changes[i].b, frame) }
+            let count: u64 = 0
+            for k in d.kept { if k.kept != 0 { count += 1 } }
+            if count >= d.film.most_kept { drop_oldest(mut d, frame) }
+        } else { drop_oldest(mut d, frame) }
+    }
+    let at = free_place(d)
+    std.mem.swap(mut d.now, mut d.kept[at])
+    d.last = at
+}
+
+fn change_kept(mut d: PictureDecoder, what: u64, a: u64, b: u64, frame: i64) {
+    let most = (1u64 << d.film.frame_bits).to_i64()
+    let number = (frame - a.to_i64() % most - 1 + 2 * most) % most
+    for i in 0..d.kept.len() {
+        let k = d.kept[i].kept
+        let n = d.kept[i].frame
+        if what == 1 && k == 1 && n == number { d.kept[i].kept = 0 }
+        if what == 2 && k == 2 && n == a.to_i64() { d.kept[i].kept = 0 }
+        if (what == 3 && k == 2 && n == b.to_i64()) || (what == 6 && k == 2 && n == a.to_i64()) { d.kept[i].kept = 0 }
+        if what == 4 && k == 2 && n >= a.to_i64() { d.kept[i].kept = 0 }
+        if what == 5 { d.kept[i].kept = 0 }
+    }
+    if what == 3 { for i in 0..d.kept.len() { if d.kept[i].kept == 1 && d.kept[i].frame == number { d.kept[i].kept = 2; d.kept[i].frame = b.to_i64() } } }
+    if what == 5 {
+        // From here it's as if the film started again.
+        d.last_frame = 0
+        d.last_order = 0
+        d.order_high = 0
+        d.frame_base = 0
+        d.now.frame = 0
+        d.now.order = 0
+    }
+    if what == 6 { d.now.kept = 2; d.now.frame = a.to_i64() }
+}

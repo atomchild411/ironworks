@@ -1,0 +1,99 @@
+/// Turns a film's picture into pixels for the window, as large as it fits.
+///
+/// Films store how bright each pixel is, and the two colours at half the size.
+namespace programs
+
+/// Where the picture goes in the window, and for each of its columns which two of the film's to mix, and how.
+struct FilmView {
+    pixels: u64
+    width: u64
+    height: u64
+    left: u64
+    top: u64
+    across: u64
+    down: u64
+    columns: Vec<u32> // the film's column, times 256, plus how much of the next one
+}
+
+/// Fits a film of this size in the window. Its shape stays the same.
+fn fit_film(mut v: FilmView, film_width: u64, film_height: u64) {
+    v.across = v.width
+    v.down = v.width * film_height / film_width
+    if v.down > v.height { v.down = v.height; v.across = v.height * film_width / film_height }
+    if v.across == 0 { v.across = 1 }
+    if v.down == 0 { v.down = 1 }
+    v.left = (v.width - v.across) / 2
+    v.top = (v.height - v.down) / 2
+    v.columns = []
+    for x in 0..v.across { v.columns.push(film_place(x, v.across, film_width).to_u32()) }
+}
+
+/// Which of the film's pixels is at the middle of this one, times 256.
+fn film_place(x: u64, size: u64, film_size: u64) -> u64 {
+    let at = (2 * x + 1) * film_size * 128 / size
+    if at < 128 { return 0 }
+    smaller(at - 128, (film_size - 1) * 256)
+}
+
+/// How to mix the colours, times 1024: brightness, then how much red adds to red, both take from green, and blue adds to blue.
+fn colour_rules(film: FilmFacts) -> [i32; 5] {
+    let is_new = film.matrix == 1 || film.matrix == 2 && film.rows > 40 // since there are big televisions, they mix differently
+    if film.full_range { if is_new { [1024, 1613, 192, 479, 1900] } else { [1024, 1436, 352, 731, 1815] } }
+    else if is_new { [1192, 1836, 218, 546, 2163] } else { [1192, 1634, 401, 832, 2066] }
+}
+
+/// Draws it, with every core that has nothing better to do.
+fn draw_film(v: FilmView, d: PictureDecoder, picture: u64) needs { System, std.tasks.Tasks } {
+    let parts: Vec<u64> = []
+    for i in 0..DRAWING_PARTS { parts.push(i) }
+    let _ = std.tasks.par_map(parts, |part: u64| -> bool { draw_film_rows(v, d, picture, v.down * part / DRAWING_PARTS, v.down * (part + 1) / DRAWING_PARTS); true })
+}
+const DRAWING_PARTS: u64 = 8
+
+@overflow(wrap)
+fn draw_film_rows(v: FilmView, d: PictureDecoder, picture: u64, from: u64, until: u64) needs { System } {
+    let line = d.columns * 16
+    let crop = d.film.crop
+    let film_height = d.rows * 16 - crop.2 - crop.3
+    let rules = colour_rules(d.film)
+    let black = if d.film.full_range { 0i32 } else { 16 }
+    let bright = d.kept[picture].bright[0..line * d.rows * 16]
+    let blue = d.kept[picture].blue[0..line * d.rows * 4]
+    let red = d.kept[picture].red[0..line * d.rows * 4]
+    let columns = v.columns[0..v.across]
+    for y in from..until {
+        let place = film_place(y, v.down, film_height)
+        let row = crop.2 + (place >> 8)
+        let below = if row + 1 < d.rows * 16 - crop.3 { row + 1 } else { row }
+        let fy = (place & 255).to_i32()
+        let a = bright[row * line..row * line + line]
+        let b = bright[below * line..below * line + line]
+        let colour_row = ((place + 128) >> 8) + crop.2
+        let half = smaller(colour_row, d.rows * 16 - 1) / 2 * (line / 2)
+        let blues = blue[half..half + line / 2]
+        let reds = red[half..half + line / 2]
+        let to = v.pixels + ((v.top + y) * v.width + v.left) * 4
+        for x in 0..columns.len() {
+            let c = columns[x]
+            let i = (c >> 8).to_u64() + crop.0
+            let fx = (c & 255).to_i32()
+            let l = a[i].to_i32()
+            if fx | fy != 0 {
+                let j = if i + 1 < line { i + 1 } else { i }
+                let upper = l * 256 + (a[j].to_i32() - l) * fx
+                let m = b[i].to_i32()
+                let lower = m * 256 + (b[j].to_i32() - m) * fx
+                l = (upper * 256 + (lower - upper) * fy + 32768) >> 16
+            }
+            let h = (i + (fx >> 7).to_u64()) / 2
+            let k = if h < line / 2 { h } else { h - 1 }
+            let u = blues[k].to_i32() - 128
+            let w = reds[k].to_i32() - 128
+            let base = (l - black) * rules[0] + 512
+            let r = to_pixel((base + w * rules[1]) >> 10).to_u64()
+            let g = to_pixel((base - u * rules[2] - w * rules[3]) >> 10).to_u64()
+            let e = to_pixel((base + u * rules[4]) >> 10).to_u64()
+            System.store32(to + x * 4, r << 16 | g << 8 | e)
+        }
+    }
+}

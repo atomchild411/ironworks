@@ -1,0 +1,149 @@
+/// Turns the numbers of a block into pixels, and adds them to what was guessed.
+namespace programs
+
+/// How much each step of quality is worth, for three kinds of places in a block of 4 by 4, and six in one of 8 by 8.
+const STEPS_4X4: [u64; 18] = [10, 16, 13, 11, 18, 14, 13, 20, 16, 14, 23, 18, 16, 25, 20, 18, 29, 23]
+const STEPS_8X8: [u64; 36] = [
+    20, 18, 32, 19, 25, 24, 22, 19, 35, 21, 28, 26, 26, 23, 42, 24, 33, 31, 28, 25, 45, 26, 35, 33, 32, 28, 51, 30, 40, 38, 36, 32, 58, 34, 46, 43,
+]
+
+/// What to multiply each number with: for six lists and 52 qualities of 4 by 4, then two lists of 8 by 8.
+fn block_steps(scales: [u64]) -> Vec<i32> {
+    let steps: Vec<i32> = []
+    for list in 0..6 {
+        for q in 0..52 {
+            for i in 0..16 {
+                let x = i & 1
+                let y = i >> 2 & 1
+                let kind: u64 = if x == 0 && y == 0 { 0 } else if x == 1 && y == 1 { 1 } else { 2 }
+                steps.push((scales[list * 16 + i] * STEPS_4X4[q % 6 * 3 + kind] << (q / 6)).to_i32())
+            }
+        }
+    }
+    for list in 0..2 {
+        for q in 0..52 {
+            for i in 0..64 {
+                let x = i & 7
+                let y = i >> 3
+                let kind: u64 = if x % 4 == 0 && y % 4 == 0 { 0 } else if x % 2 == 1 && y % 2 == 1 { 1 } else if x % 4 == 2 && y % 4 == 2 { 2 }
+                    else if x % 4 == 0 && y % 2 == 1 || x % 2 == 1 && y % 4 == 0 { 3 } else if x % 4 == 0 && y % 4 == 2 || x % 4 == 2 && y % 4 == 0 { 4 } else { 5 }
+                steps.push((scales[96 + list * 64 + i] * STEPS_8X8[q % 6 * 6 + kind] << (q / 6)).to_i32())
+            }
+        }
+    }
+    steps
+}
+const STEPS_8X8_START: u64 = 4992 // 6 * 52 * 16
+
+@inline
+fn to_pixel(v: i32) -> u8 { (if v < 0 { 0i32 } else if v > 255 { 255 } else { v }).to_u8() }
+
+/// Adds a block of 4 by 4 to the pixels, and empties it.
+@overflow(wrap)
+fn add_block_4x4(mut pixels: [u8], at: u64, line: u64, mut block: [i32], from: u64) {
+    let b = block[from..from + 16]
+    let t: [i32; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    for i in 0..4 {
+        let e = b[i * 4] + b[i * 4 + 2]
+        let f = b[i * 4] - b[i * 4 + 2]
+        let g = (b[i * 4 + 1] >> 1) - b[i * 4 + 3]
+        let h = b[i * 4 + 1] + (b[i * 4 + 3] >> 1)
+        t[i * 4] = e + h
+        t[i * 4 + 1] = f + g
+        t[i * 4 + 2] = f - g
+        t[i * 4 + 3] = e - h
+    }
+    for i in 0..4 {
+        let e = t[i] + t[8 + i] + 32
+        let f = t[i] - t[8 + i] + 32
+        let g = (t[4 + i] >> 1) - t[12 + i]
+        let h = t[4 + i] + (t[12 + i] >> 1)
+        let p = at + i
+        pixels[p] = to_pixel(pixels[p].to_i32() + ((e + h) >> 6))
+        pixels[p + line] = to_pixel(pixels[p + line].to_i32() + ((f + g) >> 6))
+        pixels[p + 2 * line] = to_pixel(pixels[p + 2 * line].to_i32() + ((f - g) >> 6))
+        pixels[p + 3 * line] = to_pixel(pixels[p + 3 * line].to_i32() + ((e - h) >> 6))
+    }
+    for i in 0..16 { block[from + i] = 0 }
+}
+
+/// When only the first number isn't 0, the whole block gets the same change.
+@overflow(wrap)
+fn add_flat_block(mut pixels: [u8], at: u64, line: u64, v: i32, size: u64) {
+    let change = (v + 32) >> 6
+    for y in 0..size { for x in 0..size { let p = at + y * line + x; pixels[p] = to_pixel(pixels[p].to_i32() + change) } }
+}
+
+@overflow(wrap)
+@inline
+fn eight_waves(mut t: [i32], i: u64, step: u64) {
+    let x0 = t[i]; let x1 = t[i + step]; let x2 = t[i + 2 * step]; let x3 = t[i + 3 * step]
+    let x4 = t[i + 4 * step]; let x5 = t[i + 5 * step]; let x6 = t[i + 6 * step]; let x7 = t[i + 7 * step]
+    let a0 = x0 + x4
+    let a2 = x0 - x4
+    let a4 = (x2 >> 1) - x6
+    let a6 = x2 + (x6 >> 1)
+    let b0 = a0 + a6
+    let b2 = a2 + a4
+    let b4 = a2 - a4
+    let b6 = a0 - a6
+    let a1 = x5 - x3 - x7 - (x7 >> 1)
+    let a3 = x1 + x7 - x3 - (x3 >> 1)
+    let a5 = x7 - x1 + x5 + (x5 >> 1)
+    let a7 = x3 + x5 + x1 + (x1 >> 1)
+    let b1 = a1 + (a7 >> 2)
+    let b7 = a7 - (a1 >> 2)
+    let b3 = a3 + (a5 >> 2)
+    let b5 = (a3 >> 2) - a5
+    t[i] = b0 + b7
+    t[i + step] = b2 + b5
+    t[i + 2 * step] = b4 + b3
+    t[i + 3 * step] = b6 + b1
+    t[i + 4 * step] = b6 - b1
+    t[i + 5 * step] = b4 - b3
+    t[i + 6 * step] = b2 - b5
+    t[i + 7 * step] = b0 - b7
+}
+
+@overflow(wrap)
+fn add_block_8x8(mut pixels: [u8], at: u64, line: u64, mut block: [i32], from: u64) {
+    for i in 0..8 { eight_waves(mut block, from + i * 8, 1) }
+    for i in 0..8 { eight_waves(mut block, from + i, 8) }
+    for y in 0..8 {
+        for x in 0..8 {
+            let p = at + y * line + x
+            pixels[p] = to_pixel(pixels[p].to_i32() + ((block[from + y * 8 + x] + 32) >> 6))
+            block[from + y * 8 + x] = 0
+        }
+    }
+}
+
+/// The averages of the 16 blocks are stored on their own, as a block too. This puts each where its block starts.
+@overflow(wrap)
+fn spread_averages(mut averages: [i32], mut blocks: [i32], step: i32) {
+    for i in 0..4 {
+        let a = averages[i * 4] + averages[i * 4 + 1]
+        let b = averages[i * 4] - averages[i * 4 + 1]
+        let c = averages[i * 4 + 2] + averages[i * 4 + 3]
+        let d = averages[i * 4 + 2] - averages[i * 4 + 3]
+        averages[i * 4] = a + c
+        averages[i * 4 + 1] = a - c
+        averages[i * 4 + 2] = b - d
+        averages[i * 4 + 3] = b + d
+    }
+    for i in 0..4 {
+        let a = averages[i] + averages[4 + i]
+        let b = averages[i] - averages[4 + i]
+        let c = averages[8 + i] + averages[12 + i]
+        let d = averages[8 + i] - averages[12 + i]
+        blocks[block_place(i, 0) * 16] = ((a + c) * step + 32) >> 6
+        blocks[block_place(i, 1) * 16] = ((a - c) * step + 32) >> 6
+        blocks[block_place(i, 2) * 16] = ((b - d) * step + 32) >> 6
+        blocks[block_place(i, 3) * 16] = ((b + d) * step + 32) >> 6
+    }
+    for i in 0..16 { averages[i] = 0 }
+}
+
+/// Blocks of 4 by 4 come in an order like a Z, in fours. This is the number of the one in this column and row.
+@inline
+fn block_place(x: u64, y: u64) -> u64 { x & 1 | (y & 1) << 1 | (x & 2) << 1 | (y & 2) << 2 }

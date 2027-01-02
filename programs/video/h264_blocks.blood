@@ -1,0 +1,528 @@
+/// Decodes the blocks of a slice, one after the other. Each is 16 by 16 pixels, with 8 by 8 for each of the two colours.
+///
+/// A block is guessed from its neighbours or from other pictures, and then corrected with the numbers that follow.
+namespace programs
+
+const MADE_4X4: u8 = 1 // from its neighbours, in blocks of 4 by 4 or 8 by 8
+const MADE_WHOLE: u8 = 2
+const MADE_PLAIN: u8 = 3 // just pixels
+const MOVED: u8 = 4
+const MOVED_SILENTLY: u8 = 5 // nothing was said about it
+const MOVED_AS_BEFORE: u8 = 6 // it moves like the blocks around it, or like the one in the next picture
+
+/// The block that's being decoded, and which neighbours belong to the same slice. Each number counts in its own size of block.
+struct Here { block: u64, x: u64, y: u64, grid: u64, eighth: u64, left: bool, top: bool, right: bool, corner: bool }
+
+/// For blocks in B slices: which lists the two halves use, 1 for the first, 2 for the second and 3 for both.
+const HALVES: [u64; 18] = [1, 1, 2, 2, 1, 2, 2, 1, 1, 3, 2, 3, 3, 1, 3, 2, 3, 3]
+const QUARTER_LISTS: [u64; 13] = [0, 1, 2, 3, 1, 1, 2, 2, 3, 3, 1, 2, 3]
+const QUARTER_SHAPES: [u64; 13] = [0, 0, 0, 0, 1, 2, 1, 2, 1, 2, 3, 3, 3]
+const COLOUR_QUALITY: [u64; 22] = [29, 30, 31, 32, 32, 33, 34, 34, 35, 35, 36, 36, 37, 37, 37, 38, 38, 38, 39, 39, 39, 39]
+const SCAN_4X4: [u8; 16] = [0, 1, 4, 8, 5, 2, 3, 6, 9, 12, 13, 10, 7, 11, 14, 15]
+const SCAN_REST: [u8; 15] = [1, 4, 8, 5, 2, 3, 6, 9, 12, 13, 10, 7, 11, 14, 15]
+const SCAN_COLOUR: [u8; 4] = [0, 1, 2, 3]
+const ONE_EACH: [i32; 16] = [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+
+fn colour_quality(quality: i64, shift: i64) -> u64 {
+    let q = quality + shift
+    if q < 0 { 0 } else if q < 30 { q.to_u64() } else { COLOUR_QUALITY[if q > 51 { 21u64 } else { (q - 30).to_u64() }] }
+}
+
+/// Decodes all blocks of a slice. False if the slice is damaged.
+fn decode_blocks(mut d: PictureDecoder, mut c: SliceReader) -> bool {
+    let block = d.slice.first
+    let all = d.columns * d.rows
+    if block >= all { return false }
+    let moves = d.slice.kind != SLICE_I
+    d.quality = d.slice.quality
+    d.last_change = 0
+    if d.facts.arithmetic {
+        c.start()
+        start_chances(mut d.chances, d.slice.arithmetic_start, d.slice.quality)
+        while true {
+            go_to_block(mut d, block)
+            let silent = false
+            if moves {
+                let a = d.here.left && d.kinds[block - 1] < MOVED_SILENTLY || d.here.left && d.kinds[block - 1] == MOVED_AS_BEFORE
+                let b = d.here.top && d.kinds[block - d.columns] < MOVED_SILENTLY || d.here.top && d.kinds[block - d.columns] == MOVED_AS_BEFORE
+                silent = learned(mut c, mut d.chances, (if d.slice.kind == SLICE_P { 11u64 } else { 24 }) + if a { 1u64 } else { 0 } + if b { 1u64 } else { 0 }) == 1
+            }
+            if silent { move_silently(mut d) } else if !read_block(mut d, mut c) { return false }
+            if c.bits.at > c.bits.data.len() * 8 + 64 { return false }
+            block += 1
+            if is_over(mut c) { return true }
+            if block >= all { return false }
+        }
+    }
+    while true {
+        if moves {
+            let count = c.bits.count()
+            if count > all - block { return false }
+            for _ in 0..count { go_to_block(mut d, block); move_silently(mut d); block += 1 }
+            if !has_more(c.bits.data, c.bits) { return true }
+        }
+        if block >= all { return false }
+        go_to_block(mut d, block)
+        if !read_block(mut d, mut c) || c.bits.ran_out() { return false }
+        block += 1
+        if !has_more(c.bits.data, c.bits) { return true }
+    }
+    true
+}
+
+fn go_to_block(mut d: PictureDecoder, block: u64) {
+    let x = block % d.columns
+    let y = block / d.columns
+    let n = d.slice_number
+    d.here = Here {
+        block, x, y, grid: y * 4 * d.columns * 4 + x * 4, eighth: y * 2 * d.columns * 2 + x * 2,
+        left: x > 0 && d.slice_of[block - 1] == n,
+        top: y > 0 && d.slice_of[block - d.columns] == n,
+        right: y > 0 && x + 1 < d.columns && d.slice_of[block - d.columns + 1] == n,
+        corner: y > 0 && x > 0 && d.slice_of[block - d.columns - 1] == n,
+    }
+    d.slice_of[block] = n
+    d.is_8x8[block] = false
+    d.patterns[block] = 0
+    d.in_one[block] = false
+    d.colour_ways[block] = 0
+    d.averages_there[block] = 0
+}
+
+/// Sets how many numbers each small block has.
+fn set_counts(mut d: PictureDecoder, n: u8) {
+    let line = d.columns * 4
+    for y in 0..4 { for x in 0..4 { d.counts[d.here.grid + y * line + x] = n } }
+    for y in 0..2 { for x in 0..2 { d.blue_counts[d.here.eighth + y * line / 2 + x] = n; d.red_counts[d.here.eighth + y * line / 2 + x] = n } }
+}
+
+fn set_ways(mut d: PictureDecoder, n: u8) { for y in 0..4 { for x in 0..4 { d.ways[d.here.grid + y * d.columns * 4 + x] = n } } }
+
+/// A block made from this picture doesn't move.
+fn set_still(mut d: PictureDecoder) {
+    let line = d.columns * 4
+    for list in 0..if d.slice.kind == SLICE_B { 2u64 } else { 1 } {
+        for y in 0..4 { for x in 0..4 { d.now.moves[list * d.grid_size + d.here.grid + y * line + x] = 0; d.steps_said[list * d.grid_size + d.here.grid + y * line + x] = 0 } }
+        for y in 0..2 {
+            for x in 0..2 {
+                let e = list * d.grid_size / 4 + d.here.eighth + y * line / 2 + x
+                d.now.pictures[e] = -1
+                d.now.ids[e] = -1
+                d.not_first[e] = 0
+            }
+        }
+    }
+}
+
+fn read_block(mut d: PictureDecoder, mut c: SliceReader) -> bool {
+    let kind = read_kind(mut d, mut c)
+    if kind < 100 { read_made(mut d, mut c, kind) } else { read_moved(mut d, mut c, kind - 100) }
+}
+
+/// Which kind of block: 0 to 25 for one made from this picture, or 100 and up for one that moved.
+fn read_kind(mut d: PictureDecoder, mut c: SliceReader) -> u64 {
+    let b = d.here.block
+    if !d.facts.arithmetic {
+        let n = c.bits.count()
+        let moving: u64 = if d.slice.kind == SLICE_P { 5 } else if d.slice.kind == SLICE_B { 23 } else { 0 }
+        return if n < moving { 100 + n } else if n > moving + 25 { 99 } else { n - moving } // there's no kind 99
+    }
+    if d.slice.kind == SLICE_I {
+        let a = d.here.left && d.kinds[b - 1] != MADE_4X4
+        let t = d.here.top && d.kinds[b - d.columns] != MADE_4X4
+        return read_made_kind(mut d, mut c, 3 + if a { 1u64 } else { 0 } + if t { 1u64 } else { 0 }, [6, 7, 8, 9, 10])
+    }
+    if d.slice.kind == SLICE_P {
+        if learned(mut c, mut d.chances, 14) == 1 { return read_made_kind(mut d, mut c, 17, [18, 19, 19, 20, 20]) }
+        if learned(mut c, mut d.chances, 15) == 0 { return if learned(mut c, mut d.chances, 16) == 0 { 100 } else { 103 } }
+        return if learned(mut c, mut d.chances, 17) == 0 { 102 } else { 101 }
+    }
+    let a = d.here.left && d.kinds[b - 1] < MOVED_SILENTLY
+    let t = d.here.top && d.kinds[b - d.columns] < MOVED_SILENTLY
+    if learned(mut c, mut d.chances, 27 + if a { 1u64 } else { 0 } + if t { 1u64 } else { 0 }) == 0 { return 100 }
+    if learned(mut c, mut d.chances, 30) == 0 { return 101 + learned(mut c, mut d.chances, 32) }
+    let n = learned(mut c, mut d.chances, 31)
+    for _ in 0..3 { n = n << 1 | learned(mut c, mut d.chances, 32) }
+    if n < 8 { return 103 + n }
+    if n == 13 { return read_made_kind(mut d, mut c, 32, [33, 34, 34, 35, 35]) }
+    if n == 14 { return 111 }
+    if n == 15 { return 122 }
+    96 + (n << 1 | learned(mut c, mut d.chances, 32))
+}
+
+fn read_made_kind(mut d: PictureDecoder, mut c: SliceReader, first: u64, next: [u64; 5]) -> u64 {
+    if learned(mut c, mut d.chances, first) == 0 { return 0 }
+    if is_over(mut c) { return 25 }
+    let kind = 1 + 12 * learned(mut c, mut d.chances, next[0])
+    if learned(mut c, mut d.chances, next[1]) == 1 { kind += 4 + 4 * learned(mut c, mut d.chances, next[2]) }
+    kind += 2 * learned(mut c, mut d.chances, next[3])
+    kind + learned(mut c, mut d.chances, next[4])
+}
+
+/// Whether a neighbour's pixels may be used. Some films don't let blocks that stand alone use blocks that moved.
+fn may_use(d: PictureDecoder, there: bool, block: u64) -> bool { there && (!d.facts.only_whole || d.kinds[block] < MOVED) }
+
+fn read_made(mut d: PictureDecoder, mut c: SliceReader, kind: u64) -> bool {
+    let b = d.here.block
+    if kind > 25 { return false }
+    set_still(mut d)
+    if kind == 25 { return read_plain(mut d, mut c) }
+    d.kinds[b] = if kind == 0 { MADE_4X4 } else { MADE_WHOLE }
+    let pattern: u64 = 0
+    if kind == 0 {
+        if d.facts.may_use_8x8 {
+            d.is_8x8[b] = if d.facts.arithmetic { read_is_8x8(mut d, mut c) } else { c.bits.flag() }
+        }
+        let step: u64 = if d.is_8x8[b] { 2 } else { 1 }
+        for n in 0..16 / (step * step) {
+            let i = n * step * step
+            let x = i & 1 | i >> 1 & 2
+            let y = i >> 1 & 1 | i >> 2 & 2
+            let usual = usual_way(d, x, y)
+            let same = false
+            let rest: u64 = 0
+            if d.facts.arithmetic {
+                same = learned(mut c, mut d.chances, 68) == 1
+                if !same { for k in 0..3 { rest = rest | learned(mut c, mut d.chances, 69) << k } }
+            } else {
+                same = c.bits.flag()
+                if !same { rest = c.bits.take(3) }
+            }
+            let way = if same { usual } else if rest < usual { rest } else { rest + 1 }
+            for v in 0..step { for w in 0..step { d.ways[d.here.grid + (y + v) * d.columns * 4 + x + w] = way.to_u8() } }
+        }
+    } else {
+        set_ways(mut d, 2)
+        pattern = (kind - 1) / 4 % 3 * 16 + if kind > 12 { 15u64 } else { 0 }
+    }
+    let colour_way: u64 = 0
+    if d.facts.arithmetic {
+        let a = d.here.left && d.colour_ways[b - 1] != 0
+        let t = d.here.top && d.colour_ways[b - d.columns] != 0
+        if learned(mut c, mut d.chances, 64 + if a { 1u64 } else { 0 } + if t { 1u64 } else { 0 }) == 1 {
+            colour_way = 1
+            while colour_way < 3 && learned(mut c, mut d.chances, 67) == 1 { colour_way += 1 }
+        }
+    } else { colour_way = c.bits.count() }
+    if colour_way > 3 { return false }
+    d.colour_ways[b] = colour_way.to_u8()
+    if kind == 0 { pattern = read_pattern(mut d, mut c, true) }
+    if pattern > 47 { return false }
+    d.patterns[b] = pattern.to_u8()
+    if !read_numbers(mut d, mut c, pattern, kind != 0, true) { return false }
+
+    let left = may_use(d, d.here.left, if b > 0 { b - 1 } else { 0 })
+    let top = may_use(d, d.here.top, if d.here.top { b - d.columns } else { 0 })
+    let corner = may_use(d, d.here.corner, if d.here.corner { b - d.columns - 1 } else { 0 })
+    let line = d.columns * 16
+    let at = d.here.y * 16 * line + d.here.x * 16
+    if kind == 0 {
+        if !make_small_blocks(mut d, left, top, corner) { return false }
+    } else {
+        let way = (kind - 1) % 4
+        if !guess_big(mut d.now.bright, at, line, 16, way, left, top, corner) { return false }
+        add_bright(mut d)
+    }
+    let half = line / 2
+    let colour_at = d.here.y * 8 * half + d.here.x * 8
+    let way: u64 = if colour_way == 0 { 2 } else if colour_way == 2 { 0 } else { colour_way }
+    if !guess_big(mut d.now.blue, colour_at, half, 8, way, left, top, corner) || !guess_big(mut d.now.red, colour_at, half, 8, way, left, top, corner) { return false }
+    add_colours(mut d)
+    true
+}
+
+/// Just the pixels, without any guessing.
+fn read_plain(mut d: PictureDecoder, mut c: SliceReader) -> bool {
+    let b = d.here.block
+    let from = if d.facts.arithmetic { plain_bytes_at(c) } else { (c.bits.at + 7) / 8 }
+    if from + 384 > c.bits.data.len() { return false }
+    let line = d.columns * 16
+    for y in 0..16 { for x in 0..16 { d.now.bright[(d.here.y * 16 + y) * line + d.here.x * 16 + x] = c.bits.data[from + y * 16 + x] } }
+    for y in 0..8 {
+        for x in 0..8 {
+            let p = (d.here.y * 8 + y) * line / 2 + d.here.x * 8 + x
+            d.now.blue[p] = c.bits.data[from + 256 + y * 8 + x]
+            d.now.red[p] = c.bits.data[from + 320 + y * 8 + x]
+        }
+    }
+    c.bits.at = (from + 384) * 8
+    if d.facts.arithmetic { c.start() }
+    d.kinds[b] = MADE_PLAIN
+    d.patterns[b] = 47
+    d.averages_there[b] = 7
+    d.qualities[b] = 0
+    d.last_change = 0
+    set_counts(mut d, 16)
+    set_ways(mut d, 2)
+    true
+}
+
+/// The way that a small block is most likely made: the lower of its neighbours'.
+fn usual_way(d: PictureDecoder, x: u64, y: u64) -> u64 {
+    let g = d.here.grid + y * d.columns * 4 + x
+    if x == 0 && !d.here.left || y == 0 && !d.here.top { return 2 }
+    let a = d.ways[g - 1]
+    let b = d.ways[g - d.columns * 4]
+    if a == 255 || b == 255 { return 2 }
+    (if a < b { a } else { b }).to_u64()
+}
+
+fn read_is_8x8(mut d: PictureDecoder, mut c: SliceReader) -> bool {
+    let b = d.here.block
+    let a = d.here.left && d.is_8x8[b - 1]
+    let t = d.here.top && d.is_8x8[b - d.columns]
+    learned(mut c, mut d.chances, 399 + if a { 1u64 } else { 0 } + if t { 1u64 } else { 0 }) == 1
+}
+
+/// Which quarters have numbers, in 4 bits, and then 1 if the colours have averages and 2 if they have more.
+fn read_pattern(mut d: PictureDecoder, mut c: SliceReader, is_made: bool) -> u64 {
+    if !d.facts.arithmetic {
+        let n = c.bits.count()
+        return if n > 47 { 99 } else { PATTERNS[n * 2 + if is_made { 0 } else { 1 }].to_u64() }
+    }
+    let b = d.here.block
+    let left = if d.here.left { d.patterns[b - 1].to_u64() } else { 47 }
+    let top = if d.here.top { d.patterns[b - d.columns].to_u64() } else { 47 }
+    let p: u64 = 0
+    for i in 0..4 {
+        let a = if i & 1 == 1 { p >> (i - 1) & 1 } else { left >> (i + 1) & 1 }
+        let t = if i > 1 { p >> (i - 2) & 1 } else { top >> (i + 2) & 1 }
+        p = p | learned(mut c, mut d.chances, 73 + (1 - a) + 2 * (1 - t)) << i
+    }
+    let a = d.here.left && left > 15
+    let t = d.here.top && top > 15
+    if learned(mut c, mut d.chances, 77 + if a { 1u64 } else { 0 } + if t { 2u64 } else { 0 }) == 1 {
+        let a2 = d.here.left && left > 31
+        let t2 = d.here.top && top > 31
+        p += 16 + 16 * learned(mut c, mut d.chances, 81 + if a2 { 1u64 } else { 0 } + if t2 { 2u64 } else { 0 })
+    }
+    p
+}
+
+/// All the numbers of a block.
+fn read_numbers(mut d: PictureDecoder, mut c: SliceReader, pattern: u64, is_whole: bool, is_made: bool) -> bool {
+    let b = d.here.block
+    set_counts(mut d, 0)
+    if pattern == 0 && !is_whole {
+        d.qualities[b] = d.quality.to_u8()
+        d.last_change = 0
+        return true
+    }
+    let change: i64 = 0
+    if d.facts.arithmetic {
+        if learned(mut c, mut d.chances, 60 + if d.last_change != 0 { 1u64 } else { 0 }) == 1 {
+            let n: u64 = 1
+            let i: u64 = 62
+            while n < 110 && learned(mut c, mut d.chances, i) == 1 { n += 1; i = 63 }
+            change = if n & 1 == 1 { ((n + 1) / 2).to_i64() } else { 0 - (n / 2).to_i64() }
+        }
+    } else { change = c.bits.signed() }
+    if change < -26 || change > 25 { return false }
+    d.last_change = change
+    d.quality = (d.quality + change + 52) % 52
+    d.qualities[b] = d.quality.to_u8()
+
+    let list: u64 = if is_made { 0 } else { 3 }
+    let q = d.quality.to_u64()
+    let arithmetic = d.facts.arithmetic
+    let line = d.columns * 4
+    if is_whole {
+        if arithmetic {
+            let a = if d.here.left { (d.averages_there[b - 1] & 1).to_u64() } else { 1 }
+            let t = if d.here.top { (d.averages_there[b - d.columns] & 1).to_u64() } else { 1 }
+            if learned(mut c, mut d.chances, 85 + a + 2 * t) == 1 {
+                let _ = read_learned_block(mut c, mut d.chances, 0, 16, mut d.averages, 0, SCAN_4X4, ONE_EACH, 0, 0)
+                d.averages_there[b] = d.averages_there[b] | 1
+            }
+        } else if read_coded_block(d.answers, mut c.bits, around(d, 0, 0), 16, mut d.averages, 0, SCAN_4X4, ONE_EACH, 0, 0) > 0 {
+            d.averages_there[b] = d.averages_there[b] | 1
+        }
+        if d.averages_there[b] & 1 == 1 { spread_averages(mut d.averages, mut d.blocks, d.steps[q * 16]) }
+    }
+    for i in 0..16 {
+        if pattern >> (i / 4) & 1 == 0 { continue }
+        let x = i & 1 | i >> 1 & 2
+        let y = i >> 1 & 1 | i >> 2 & 2
+        let g = d.here.grid + y * line + x
+        if d.is_8x8[b] {
+            let first = STEPS_8X8_START + ((if is_made { 0u64 } else { 52 }) + q) * 64
+            if arithmetic {
+                if i & 3 != 0 { continue }
+                let n = read_learned_block(mut c, mut d.chances, 5, 64, mut d.blocks, i * 16, ZIGZAG_8X8, d.steps[first..first + 64], 32, 6).to_u8()
+                d.counts[g] = n
+                d.counts[g + 1] = n
+                d.counts[g + line] = n
+                d.counts[g + line + 1] = n
+            } else {
+                // Here the 64 numbers are dealt out to four blocks, like cards.
+                let scan: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+                for k in 0..16 { scan[k] = ZIGZAG_8X8[k * 4 + (i & 3)] }
+                d.counts[g] = read_coded_block(d.answers, mut c.bits, around(d, x, y), 16, mut d.blocks, i / 4 * 64, scan, d.steps[first..first + 64], 32, 6).to_u8()
+            }
+            continue
+        }
+        let first = (list * 52 + q) * 16
+        let steps = d.steps[first..first + 16]
+        if arithmetic {
+            let a = if x > 0 || d.here.left { d.counts[g - 1] != 0 } else { is_made }
+            let t = if y > 0 || d.here.top { d.counts[g - line] != 0 } else { is_made }
+            let there = (if is_whole { 89u64 } else { 93 }) + if a { 1u64 } else { 0 } + if t { 2u64 } else { 0 }
+            if learned(mut c, mut d.chances, there) == 0 { continue }
+            d.counts[g] = (if is_whole { read_learned_block(mut c, mut d.chances, 1, 15, mut d.blocks, i * 16, SCAN_REST, steps, 8, 4) }
+                else { read_learned_block(mut c, mut d.chances, 2, 16, mut d.blocks, i * 16, SCAN_4X4, steps, 8, 4) }).to_u8()
+        } else {
+            d.counts[g] = (if is_whole { read_coded_block(d.answers, mut c.bits, around(d, x, y), 15, mut d.blocks, i * 16, SCAN_REST, steps, 8, 4) }
+                else { read_coded_block(d.answers, mut c.bits, around(d, x, y), 16, mut d.blocks, i * 16, SCAN_4X4, steps, 8, 4) }).to_u8()
+        }
+    }
+    if pattern < 16 { return true }
+    for colour in 0..2 {
+        let bit = (2 << colour).to_u8()
+        let averages: [i32; 4] = [0, 0, 0, 0]
+        let qc = colour_quality(d.quality, if colour == 0 { d.facts.colour_shift.0 } else { d.facts.colour_shift.1 })
+        let n: u64 = 0
+        if arithmetic {
+            let a = if d.here.left { d.averages_there[b - 1] & bit != 0 } else { is_made }
+            let t = if d.here.top { d.averages_there[b - d.columns] & bit != 0 } else { is_made }
+            if learned(mut c, mut d.chances, 97 + if a { 1u64 } else { 0 } + if t { 2u64 } else { 0 }) == 1 {
+                n = read_learned_block(mut c, mut d.chances, 3, 4, mut averages, 0, SCAN_COLOUR, ONE_EACH, 0, 0)
+            }
+        } else { n = read_coded_block(d.answers, mut c.bits, -1, 4, mut averages, 0, SCAN_COLOUR, ONE_EACH, 0, 0) }
+        if n == 0 { continue }
+        d.averages_there[b] = d.averages_there[b] | bit
+        put_colour_averages(mut d.blocks, 256 + colour * 64, averages, d.steps[((list + 1 + colour) * 52 + qc) * 16])
+    }
+    if pattern < 32 { return true }
+    for colour in 0..2 {
+        let qc = colour_quality(d.quality, if colour == 0 { d.facts.colour_shift.0 } else { d.facts.colour_shift.1 })
+        let first = ((list + 1 + colour) * 52 + qc) * 16
+        for i in 0..4 {
+            let n = read_colour_rest(mut d, mut c, colour, i, first, is_made)
+            let g = d.here.eighth + i / 2 * line / 2 + i % 2
+            if colour == 0 { d.blue_counts[g] = n.to_u8() } else { d.red_counts[g] = n.to_u8() }
+        }
+    }
+    true
+}
+
+@overflow(wrap)
+fn put_colour_averages(mut blocks: [i32], at: u64, v: [i32; 4], step: i32) {
+    let a = v[0] + v[1]
+    let b = v[0] - v[1]
+    let c = v[2] + v[3]
+    let e = v[2] - v[3]
+    blocks[at] = ((a + c) * step) >> 5
+    blocks[at + 16] = ((b + e) * step) >> 5
+    blocks[at + 32] = ((a - c) * step) >> 5
+    blocks[at + 48] = ((b - e) * step) >> 5
+}
+
+fn read_colour_rest(mut d: PictureDecoder, mut c: SliceReader, colour: u64, i: u64, first: u64, is_made: bool) -> u64 {
+    let half = d.columns * 2
+    let g = d.here.eighth + i / 2 * half + i % 2
+    let has_left = i % 2 == 1 || d.here.left
+    let has_top = i > 1 || d.here.top
+    let a = if !has_left { 0u64 } else if colour == 0 { d.blue_counts[g - 1].to_u64() } else { d.red_counts[g - 1].to_u64() }
+    let t = if !has_top { 0u64 } else if colour == 0 { d.blue_counts[g - half].to_u64() } else { d.red_counts[g - half].to_u64() }
+    let at = 256 + colour * 64 + i * 16
+    if d.facts.arithmetic {
+        let there = (if has_left { a != 0 } else { is_made }, if has_top { t != 0 } else { is_made })
+        if learned(mut c, mut d.chances, 101 + if there.0 { 1u64 } else { 0 } + if there.1 { 2u64 } else { 0 }) == 0 { return 0 }
+        return read_learned_block(mut c, mut d.chances, 4, 15, mut d.blocks, at, SCAN_REST, d.steps[first..first + 16], 8, 4)
+    }
+    let n = if has_left && has_top { (a + t + 1) / 2 } else { a + t }
+    read_coded_block(d.answers, mut c.bits, n.to_i64(), 15, mut d.blocks, at, SCAN_REST, d.steps[first..first + 16], 8, 4)
+}
+
+/// How many numbers the small blocks to the left and above have, on average.
+fn around(d: PictureDecoder, x: u64, y: u64) -> i64 {
+    let g = d.here.grid + y * d.columns * 4 + x
+    let has_left = x > 0 || d.here.left
+    let has_top = y > 0 || d.here.top
+    let a = if has_left { d.counts[g - 1].to_i64() } else { 0 }
+    let b = if has_top { d.counts[g - d.columns * 4].to_i64() } else { 0 }
+    if has_left && has_top { (a + b + 1) >> 1 } else { a + b }
+}
+
+fn add_bright(mut d: PictureDecoder) {
+    let line = d.columns * 16
+    let b = d.here.block
+    if d.is_8x8[b] {
+        for i in 0..4 {
+            let g = d.here.grid + i / 2 * 2 * d.columns * 4 + i % 2 * 2
+            let wide = d.columns * 4
+            if d.counts[g] | d.counts[g + 1] | d.counts[g + wide] | d.counts[g + wide + 1] == 0 { continue }
+            add_block_8x8(mut d.now.bright, (d.here.y * 16 + i / 2 * 8) * line + d.here.x * 16 + i % 2 * 8, line, mut d.blocks, i * 64)
+        }
+        return
+    }
+    for i in 0..16 {
+        let x = i & 1 | i >> 1 & 2
+        let y = i >> 1 & 1 | i >> 2 & 2
+        add_small(mut d.now.bright, (d.here.y * 16 + y * 4) * line + d.here.x * 16 + x * 4, line, mut d.blocks, i * 16, d.counts[d.here.grid + y * d.columns * 4 + x])
+    }
+}
+
+@inline
+fn add_small(mut pixels: [u8], at: u64, line: u64, mut blocks: [i32], from: u64, count: u8) {
+    if count != 0 { add_block_4x4(mut pixels, at, line, mut blocks, from) }
+    else if blocks[from] != 0 { add_flat_block(mut pixels, at, line, blocks[from], 4); blocks[from] = 0 }
+}
+
+fn add_colours(mut d: PictureDecoder) {
+    if d.patterns[d.here.block] < 16 { return }
+    let line = d.columns * 8
+    for i in 0..4 {
+        let at = (d.here.y * 8 + i / 2 * 4) * line + d.here.x * 8 + i % 2 * 4
+        let g = d.here.eighth + i / 2 * d.columns * 2 + i % 2
+        add_small(mut d.now.blue, at, line, mut d.blocks, 256 + i * 16, d.blue_counts[g])
+        add_small(mut d.now.red, at, line, mut d.blocks, 320 + i * 16, d.red_counts[g])
+    }
+}
+
+/// Blocks of 4 by 4 or 8 by 8 are each guessed from the finished ones around, so guessing and correcting take turns.
+fn make_small_blocks(mut d: PictureDecoder, left: bool, top: bool, corner: bool) -> bool {
+    let b = d.here.block
+    let line = d.columns * 16
+    let right = may_use(d, d.here.right, if d.here.right { b - d.columns + 1 } else { 0 })
+    let size: u64 = if d.is_8x8[b] { 8 } else { 4 }
+    let across = 16 / size
+    for n in 0..across * across {
+        let x = if size == 8 { n & 1 } else { n & 1 | n >> 1 & 2 }
+        let y = if size == 8 { n >> 1 } else { n >> 1 & 1 | n >> 2 & 2 }
+        let has_left = x > 0 || left
+        let has_top = y > 0 || top
+        let has_corner = if x > 0 && y > 0 { true } else if x > 0 { top } else if y > 0 { left } else { corner }
+        // What's above and to the right may be another block, one that comes later, or nothing.
+        let has_right = if y == 0 { if x + 1 < across { top } else { right } }
+            else if x + 1 == across { false } else if size == 8 { true } else { block_place(x + 1, y - 1) < n }
+        let at = (d.here.y * 16 + y * size) * line + d.here.x * 16 + x * size
+        let e: [i32; 40] = [
+            128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128,
+            128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128,
+        ]
+        if has_corner { e[CORNER] = d.now.bright[at - line - 1].to_i32() }
+        if has_left {
+            for i in 0..size { e[CORNER - 1 - i] = d.now.bright[at + i * line - 1].to_i32() }
+            for i in size..size + 3 { e[CORNER - 1 - i] = e[CORNER - size] }
+        }
+        if has_top {
+            for i in 0..size { e[CORNER + 1 + i] = d.now.bright[at - line + i].to_i32() }
+            for i in size..2 * size { e[CORNER + 1 + i] = if has_right { d.now.bright[at - line + i].to_i32() } else { e[CORNER + size] } }
+            e[CORNER + 1 + 2 * size] = e[CORNER + 2 * size]
+        }
+        let way = d.ways[d.here.grid + (y * d.columns * 4 + x) * (size / 4)].to_u64()
+        let needs_left = way == 1 || way == 4 || way == 5 || way == 6 || way == 8
+        let needs_top = way == 0 || way > 2 && way < 8
+        if needs_left && !has_left || needs_top && !has_top || way > 3 && way < 7 && !has_corner || way > 8 { return false }
+        if size == 8 { e = smooth_around(e, has_left, has_top, has_corner) }
+        guess_block(mut d.now.bright, at, line, size, way, e, has_left, has_top)
+        if size == 4 { add_small(mut d.now.bright, at, line, mut d.blocks, n * 16, d.counts[d.here.grid + y * d.columns * 4 + x]) }
+        else {
+            let wide = d.columns * 4
+            let g = d.here.grid + y * 2 * wide + x * 2
+            if d.counts[g] | d.counts[g + 1] | d.counts[g + wide] | d.counts[g + wide + 1] != 0 { add_block_8x8(mut d.now.bright, at, line, mut d.blocks, n * 64) }
+        }
+    }
+    true
+}

@@ -1,0 +1,185 @@
+/// Takes blocks from other pictures. A block can have moved by quarters of a pixel, so there's a rule for what's in between.
+namespace programs
+
+const WORK_LINE: u64 = 32
+
+@inline
+@overflow(wrap)
+fn six(a: i32, b: i32, c: i32, d: i32, e: i32, f: i32) -> i32 { a - 5 * b + 20 * c + 20 * d - 5 * e + f }
+
+/// Copies a part of a picture with what's around it. Past the edges it repeats the last pixel.
+@overflow(wrap)
+fn copy_with_edges(from: [u8], line: u64, width: u64, height: u64, x: i64, y: i64, across: u64, down: u64, mut to: [u8]) {
+    for j in 0..down {
+        let row = y + j.to_i64()
+        let first = (if row < 0 { 0u64 } else if row >= height.to_i64() { height - 1 } else { row.to_u64() }) * line
+        for i in 0..across {
+            let column = x + i.to_i64()
+            to[j * WORK_LINE + i] = from[first + if column < 0 { 0u64 } else if column >= width.to_i64() { width - 1 } else { column.to_u64() }]
+        }
+    }
+}
+
+/// Halfway between pixels to the left and right.
+@overflow(wrap)
+fn half_across(from: [u8], at: u64, line: u64, w: u64, h: u64, mut to: [u8], to_at: u64, to_line: u64) {
+    for y in 0..h {
+        let f = from[at + y * line - 2..at + y * line + w + 3]
+        for x in 0..w {
+            let v = six(f[x].to_i32(), f[x + 1].to_i32(), f[x + 2].to_i32(), f[x + 3].to_i32(), f[x + 4].to_i32(), f[x + 5].to_i32())
+            to[to_at + y * to_line + x] = to_pixel((v + 16) >> 5)
+        }
+    }
+}
+
+/// Halfway between pixels above and below.
+@overflow(wrap)
+fn half_down(from: [u8], at: u64, line: u64, w: u64, h: u64, mut to: [u8], to_at: u64, to_line: u64) {
+    for y in 0..h {
+        let p = at + y * line - 2 * line
+        for x in 0..w {
+            let v = six(from[p + x].to_i32(), from[p + line + x].to_i32(), from[p + 2 * line + x].to_i32(), from[p + 3 * line + x].to_i32(), from[p + 4 * line + x].to_i32(), from[p + 5 * line + x].to_i32())
+            to[to_at + y * to_line + x] = to_pixel((v + 16) >> 5)
+        }
+    }
+}
+
+/// Halfway both ways.
+@overflow(wrap)
+fn half_both(from: [u8], at: u64, line: u64, w: u64, h: u64, mut to: [u8], to_at: u64, to_line: u64, mut wide: [i32]) {
+    for y in 0..h + 5 {
+        let f = from[at + y * line - 2 * line - 2..at + y * line - 2 * line + w + 3]
+        for x in 0..w {
+            wide[y * 16 + x] = six(f[x].to_i32(), f[x + 1].to_i32(), f[x + 2].to_i32(), f[x + 3].to_i32(), f[x + 4].to_i32(), f[x + 5].to_i32())
+        }
+    }
+    for y in 0..h {
+        for x in 0..w {
+            let p = y * 16 + x
+            let v = six(wide[p], wide[p + 16], wide[p + 32], wide[p + 48], wide[p + 64], wide[p + 80])
+            to[to_at + y * to_line + x] = to_pixel((v + 512) >> 10)
+        }
+    }
+}
+
+@overflow(wrap)
+fn mix_in(mut to: [u8], to_at: u64, to_line: u64, from: [u8], at: u64, line: u64, w: u64, h: u64) {
+    if w > 7 {
+        // Eight at a time: a + b + 1 is twice what both have, plus what one has.
+        for y in 0..h {
+            for k in 0..w >> 3 {
+                let p = to_at + y * to_line + k * 8
+                let a = std.bytes.load_u64_le(to, p)
+                let b = std.bytes.load_u64_le(from, at + y * line + k * 8)
+                std.bytes.store_u64_le_slice(mut to, p, (a | b) - ((a ^ b) >> 1 & 0x7f7f7f7f7f7f7f7f))
+            }
+        }
+        return
+    }
+    for y in 0..h {
+        for x in 0..w {
+            let p = to_at + y * to_line + x
+            to[p] = ((to[p].to_u32() + from[at + y * line + x].to_u32() + 1) >> 1).to_u8()
+        }
+    }
+}
+
+fn copy_block(mut to: [u8], to_at: u64, to_line: u64, from: [u8], at: u64, line: u64, w: u64, h: u64) {
+    if w > 7 { for y in 0..h { for k in 0..w >> 3 { std.bytes.store_u64_le_slice(mut to, to_at + y * to_line + k * 8, std.bytes.load_u64_le(from, at + y * line + k * 8)) } }; return }
+    for y in 0..h { for x in 0..w { to[to_at + y * to_line + x] = from[at + y * line + x] } }
+}
+
+/// Memory for the steps in between.
+struct MoveWork { edges: Vec<u8>, half: Vec<u8>, wide: Vec<i32>, second: Vec<u8>, second_blue: Vec<u8>, second_red: Vec<u8> }
+
+fn new_move_work() -> MoveWork {
+    MoveWork {
+        edges: Vec.filled(WORK_LINE * 24, 0), half: Vec.filled(WORK_LINE * 16, 0), wide: Vec.filled(16 * 24, 0),
+        second: Vec.filled(WORK_LINE * 16, 0), second_blue: Vec.filled(WORK_LINE * 8, 0), second_red: Vec.filled(WORK_LINE * 8, 0),
+    }
+}
+
+/// A block of brightness from another picture. `x` and `y` are in quarters of a pixel.
+fn move_bright(from: [u8], line: u64, height: u64, x: i64, y: i64, w: u64, h: u64, mut to: [u8], to_at: u64, to_line: u64, mut edges: [u8], mut half: [u8], mut wide: [i32]) {
+    let px = x >> 2
+    let py = y >> 2
+    let fx = (x & 3).to_u64()
+    let fy = (y & 3).to_u64()
+    if px < 2 || py < 2 || px + w.to_i64() + 3 > line.to_i64() || py + h.to_i64() + 3 > height.to_i64() {
+        copy_with_edges(from, line, line, height, px - 2, py - 2, w + 5, h + 5, mut edges)
+        move_bright_inside(edges, 2 * WORK_LINE + 2, WORK_LINE, fx, fy, w, h, mut to, to_at, to_line, mut half, mut wide)
+    } else {
+        move_bright_inside(from, py.to_u64() * line + px.to_u64(), line, fx, fy, w, h, mut to, to_at, to_line, mut half, mut wide)
+    }
+}
+
+fn move_bright_inside(from: [u8], at: u64, line: u64, fx: u64, fy: u64, w: u64, h: u64, mut to: [u8], to_at: u64, to_line: u64, mut half: [u8], mut wide: [i32]) {
+    if fx == 0 && fy == 0 { copy_block(mut to, to_at, to_line, from, at, line, w, h); return }
+    if fy == 0 {
+        half_across(from, at, line, w, h, mut to, to_at, to_line)
+        if fx != 2 { mix_in(mut to, to_at, to_line, from, at + fx / 2, line, w, h) }
+    } else if fx == 0 {
+        half_down(from, at, line, w, h, mut to, to_at, to_line)
+        if fy != 2 { mix_in(mut to, to_at, to_line, from, at + fy / 2 * line, line, w, h) }
+    } else if fx == 2 || fy == 2 {
+        half_both(from, at, line, w, h, mut to, to_at, to_line, mut wide)
+        if fx == 2 && fy == 2 { return }
+        if fx == 2 { half_across(from, at + fy / 2 * line, line, w, h, mut half, 0, WORK_LINE) }
+        else { half_down(from, at + fx / 2, line, w, h, mut half, 0, WORK_LINE) }
+        mix_in(mut to, to_at, to_line, half, 0, WORK_LINE, w, h)
+    } else {
+        half_across(from, at + fy / 2 * line, line, w, h, mut to, to_at, to_line)
+        half_down(from, at + fx / 2, line, w, h, mut half, 0, WORK_LINE)
+        mix_in(mut to, to_at, to_line, half, 0, WORK_LINE, w, h)
+    }
+}
+
+/// A block of one colour, from another picture. `x` and `y` are in eighths of a pixel.
+@overflow(wrap)
+fn move_colour(from: [u8], line: u64, height: u64, x: i64, y: i64, w: u64, h: u64, mut to: [u8], to_at: u64, to_line: u64, mut edges: [u8]) {
+    let px = x >> 3
+    let py = y >> 3
+    let fx = (x & 7).to_u32()
+    let fy = (y & 7).to_u32()
+    if px < 0 || py < 0 || px + w.to_i64() + 1 > line.to_i64() || py + h.to_i64() + 1 > height.to_i64() {
+        copy_with_edges(from, line, line, height, px, py, w + 1, h + 1, mut edges)
+        move_colour_inside(edges, 0, WORK_LINE, fx, fy, w, h, mut to, to_at, to_line)
+    } else {
+        move_colour_inside(from, py.to_u64() * line + px.to_u64(), line, fx, fy, w, h, mut to, to_at, to_line)
+    }
+}
+
+@overflow(wrap)
+fn move_colour_inside(from: [u8], at: u64, line: u64, fx: u32, fy: u32, w: u64, h: u64, mut to: [u8], to_at: u64, to_line: u64) {
+    if fx == 0 && fy == 0 { copy_block(mut to, to_at, to_line, from, at, line, w, h); return }
+    let a = (8 - fx) * (8 - fy)
+    let b = fx * (8 - fy)
+    let c = (8 - fx) * fy
+    let d = fx * fy
+    for y in 0..h {
+        let p = at + y * line
+        let f = from[p..p + w + 1]
+        let g = from[p + line..p + line + w + 1]
+        for x in 0..w {
+            to[to_at + y * to_line + x] = ((a * f[x].to_u32() + b * f[x + 1].to_u32() + c * g[x].to_u32() + d * g[x + 1].to_u32() + 32) >> 6).to_u8()
+        }
+    }
+}
+
+/// Makes a block brighter or darker, for films that fade.
+@overflow(wrap)
+fn weigh(mut to: [u8], at: u64, line: u64, w: u64, h: u64, weight: i32, offset: i32, bits: u32) {
+    let rounding = if bits == 0 { 0i32 } else { (1u32 << (bits - 1)).to_i32() }
+    for y in 0..h { for x in 0..w { let p = at + y * line + x; to[p] = to_pixel(((to[p].to_i32() * weight + rounding) >> bits.to_i32()) + offset) } }
+}
+
+@overflow(wrap)
+fn weigh_both(mut to: [u8], at: u64, line: u64, from: [u8], w: u64, h: u64, first: i32, second: i32, offset: i32, bits: u32) {
+    let rounding = (1u32 << bits).to_i32()
+    for y in 0..h {
+        for x in 0..w {
+            let p = at + y * line + x
+            to[p] = to_pixel(((to[p].to_i32() * first + from[y * WORK_LINE + x].to_i32() * second + rounding) >> (bits + 1).to_i32()) + offset)
+        }
+    }
+}

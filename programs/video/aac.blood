@@ -1,0 +1,593 @@
+/// Decodes AAC, the sound in most films: the kind called LC, with up to 8 channels.
+///
+/// Sound comes in packets of 1024 moments. A packet says how loud each pitch is, and `to_moments` adds up those waves. Each
+/// packet overlaps the one before, so that there are no clicks. This follows the standard, ISO/IEC 14496-3.
+///
+/// The kind called HE-AAC has an extra part for the highest pitches. That's left out, so it sounds duller.
+namespace programs
+
+const PACKET: u64 = 1024
+const MOST_BANDS: u64 = 64
+const QUICK_BITS: u64 = 10
+const BOOK_ESCAPE: u64 = 11
+const BOOK_LOUDNESS: u64 = 11 // in the table of codes, where books count from 0
+const BOOK_NOISE: u64 = 13
+const BOOK_OPPOSITE: u64 = 14
+const BOOK_SAME: u64 = 15
+const ONE_START: u64 = 1
+const EIGHT_SHORT: u64 = 2
+const ONE_STOP: u64 = 3
+const POWER_ZERO: i64 = 400
+
+struct SoundDecoder {
+    rate: u64
+    rate_index: u64
+    layout: u64
+    quick: Vec<u32>
+    powers: Vec<f32>
+    quarters: Vec<f32>
+    windows: Vec<Vec<f32>>
+    turns: Vec<f32>
+    re: Vec<f32>
+    im: Vec<f32>
+    sums: Vec<f32>
+    later: Vec<Vec<f32>>
+    last_shape: Vec<u64>
+    noise: u64
+}
+
+/// How one channel's packet is divided, and its numbers.
+struct SoundPart {
+    sequence: u64
+    shape: u64
+    bands: u64
+    groups: Vec<u64>
+    gain: u64
+    books: Vec<u64>
+    scales: Vec<i64>
+    lines: Vec<f32>
+    filters: Vec<SoundFilter>
+}
+
+/// Shapes the noise over time. It's for the bands from `bottom` up to `top`.
+struct SoundFilter { window: u64, bottom: u64, top: u64, backwards: bool, weights: Vec<f32> }
+
+const SOUND_RATES: [u64; 13] = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350]
+const MOST_FILTERED_LONG: [u64; 12] = [31, 31, 34, 40, 42, 51, 46, 46, 42, 42, 42, 39]
+const MOST_FILTERED_SHORT: [u64; 12] = [9, 9, 10, 14, 14, 14, 14, 14, 14, 14, 14, 14]
+
+/// Gets ready for a track. None if it's a kind that this can't decode.
+fn new_sound_decoder(setup: [u8]) -> Option<SoundDecoder> {
+    let r = read_bits_of(setup)
+    let kind = read_sound_kind(mut r)
+    let index = read_sound_rate(mut r)
+    let layout = r.take(4)
+    if kind == 5 || kind == 29 { // HE-AAC: what's inside comes now
+        let _ = read_sound_rate(mut r)
+        kind = read_sound_kind(mut r)
+    }
+    let other_length = r.flag()
+    if r.flag() { let _ = r.take(14) }
+    if kind != 2 || other_length || layout == 0 || layout > 7 || index.0 > 11 || r.ran_out() { return .None }
+
+    let windows: Vec<Vec<f32>> = [sine_window(1024), sine_window(128), bell_window(1024, 4.0), bell_window(128, 6.0)]
+    let turns: Vec<f32> = []
+    for i in 0..8192 { turns.push(std.f64.cos(std.f64.PI * i.to_f64() / 4096.0).to_f32()) }
+    let powers: Vec<f32> = []
+    for i in 0..8192 { powers.push((i.to_f64() * cube_root(i.to_f64())).to_f32()) }
+    let quarters: Vec<f32> = []
+    let power: f64 = 1.0
+    for _ in 0..100 { power = power / 2.0 }
+    for _ in 0..800 { quarters.push(power.to_f32()); power = power * 1.189207115002721 }
+    let later: Vec<Vec<f32>> = []
+    for _ in 0..8 { later.push(Vec.filled(PACKET, 0.0)) }
+    .Some(SoundDecoder {
+        rate: index.1, rate_index: index.0, layout, quick: quick_codes(), powers, quarters, windows, turns,
+        re: Vec.filled(512, 0.0), im: Vec.filled(512, 0.0), sums: Vec.filled(2048, 0.0),
+        later, last_shape: Vec.filled(8, 0), noise: 1,
+    })
+}
+
+fn read_sound_kind(mut r: BitReader) -> u64 {
+    let kind = r.take(5)
+    if kind == 31 { 32 + r.take(6) } else { kind }
+}
+
+/// Which of the usual rates, and the rate itself. An unusual one uses the bands of the nearest.
+fn read_sound_rate(mut r: BitReader) -> (u64, u64) {
+    let index = r.take(4)
+    if index < 13 { return (if index > 11 { 11u64 } else { index }, SOUND_RATES[index]) }
+    if index != 15 { return (99, 0) }
+    let rate = r.take(24)
+    let nearest: u64 = 0
+    while nearest < 11 && rate < (SOUND_RATES[nearest] + SOUND_RATES[nearest + 1]) / 2 { nearest += 1 }
+    (if rate < 4000 || rate > 192000 { 99u64 } else { nearest }, rate)
+}
+
+fn sine_window(size: u64) -> Vec<f32> {
+    let window: Vec<f32> = []
+    for i in 0..size { window.push(std.f64.sin(std.f64.PI * (i.to_f64() + 0.5) / (2 * size).to_f64()).to_f32()) }
+    window
+}
+
+/// The other shape, named after Kaiser and Bessel.
+fn bell_window(size: u64, alpha: f64) -> Vec<f32> {
+    let sums: Vec<f64> = []
+    let sum: f64 = 0.0
+    for i in 0..size + 1 {
+        let x = 2.0 * i.to_f64() / size.to_f64() - 1.0
+        let inside = 1.0 - x * x
+        let half = std.f64.PI * alpha * std.f64.sqrt(if inside > 0.0 { inside } else { 0.0 }) / 2.0
+        let term: f64 = 1.0
+        let bessel: f64 = 1.0
+        for k in 1..60 { term = term * (half / k.to_f64()) * (half / k.to_f64()); bessel += term }
+        sum += bessel
+        sums.push(sum)
+    }
+    let window: Vec<f32> = []
+    for i in 0..size { window.push(std.f64.sqrt(sums[i] / sum).to_f32()) }
+    window
+}
+
+fn cube_root(x: f64) -> f64 {
+    if x == 0.0 { return 0.0 }
+    let root: f64 = if x > 512.0 { 14.0 } else if x > 27.0 { 5.0 } else { 1.5 }
+    for _ in 0..12 { root = (2.0 * root + x / (root * root)) / 3.0 }
+    root
+}
+
+/// For each book and the next 10 bits, which value it is and how many bits it takes. 0 if the code is longer than that.
+fn quick_codes() -> Vec<u32> {
+    let quick: Vec<u32> = Vec.filled(12 << QUICK_BITS, 0)
+    for book in 0..12 {
+        for i in SOUND_CODES_START[book]..SOUND_CODES_START[book + 1] {
+            let size = SOUND_CODES[i] >> 19 & 31
+            if size > QUICK_BITS { continue }
+            let first = (SOUND_CODES[i] & 0x7ffff) << (QUICK_BITS - size)
+            for k in 0..1 << (QUICK_BITS - size) { quick[(book << QUICK_BITS) + first + k] = (SOUND_CODES[i] >> 24 << 5 | size).to_u32() }
+        }
+    }
+    quick
+}
+
+@inline
+fn read_code(quick: [u32], mut r: BitReader, book: u64) -> u64 {
+    let found = quick[(book << QUICK_BITS) + r.peek(QUICK_BITS)].to_u64()
+    if found == 0 { return read_long_code(mut r, book) }
+    r.at += found & 31
+    found >> 5
+}
+
+fn read_long_code(mut r: BitReader, book: u64) -> u64 {
+    let next = r.peek(19)
+    for i in SOUND_CODES_START[book]..SOUND_CODES_START[book + 1] {
+        let size = SOUND_CODES[i] >> 19 & 31
+        if size > QUICK_BITS && next >> (19 - size) == SOUND_CODES[i] & 0x7ffff {
+            r.at += size
+            return SOUND_CODES[i] >> 24
+        }
+    }
+    r.at += 1 << 40 // no code is like that, so the packet is damaged
+    0
+}
+
+/// Decodes one packet. It adds 1024 numbers from -1 to 1 for each channel, one channel after the other, and returns how many
+/// channels. 0 means the packet is damaged.
+fn decode_sound(mut d: SoundDecoder, packet: [u8], mut out: Vec<f32>) -> u64 {
+    let r = read_bits_of(packet)
+    let channels: u64 = 0
+    while !r.ran_out() {
+        let what = r.take(3)
+        if what == 7 { return channels }
+        if what == 6 { // filling, or extras
+            let size = r.take(4)
+            if size == 15 { size += r.take(8) - 1 }
+            r.at += size * 8
+        } else if what == 4 { // data for something else
+            let _ = r.take(4)
+            let align = r.flag()
+            let size = r.take(8)
+            if size == 255 { size += r.take(8) }
+            if align { r.at = (r.at + 7) / 8 * 8 }
+            r.at += size * 8
+        } else if what == 0 || what == 3 {
+            let _ = r.take(4)
+            if channels + 1 > 8 { return 0 }
+            let part = new_part()
+            if !read_part_of_sound(mut d, mut r, mut part, false) || r.ran_out() { return 0 }
+            finish_part(mut d, mut part, channels, mut out)
+            channels += 1
+        } else if what == 1 {
+            let _ = r.take(4)
+            if channels + 2 > 8 || !read_pair(mut d, mut r, channels, mut out) { return 0 }
+            channels += 2
+        } else {
+            return 0
+        }
+    }
+    0
+}
+
+fn new_part() -> SoundPart {
+    SoundPart {
+        sequence: 0, shape: 0, bands: 0, groups: [], gain: 0,
+        books: Vec.filled(8 * MOST_BANDS, 0), scales: Vec.filled(8 * MOST_BANDS, 0), lines: Vec.filled(PACKET, 0.0), filters: [],
+    }
+}
+
+fn read_pair(mut d: SoundDecoder, mut r: BitReader, channel: u64, mut out: Vec<f32>) -> bool {
+    let left = new_part()
+    let right = new_part()
+    let together = r.flag()
+    let middle: Vec<bool> = Vec.filled(8 * MOST_BANDS, false)
+    let how: u64 = 0
+    if together {
+        if !read_division(mut r, mut left, d.rate_index) { return false }
+        right.sequence = left.sequence
+        right.shape = left.shape
+        right.bands = left.bands
+        right.groups = left.groups.clone()
+        how = r.take(2)
+        if how == 3 { return false }
+        for g in 0..left.groups.len() { for b in 0..left.bands { middle[g * MOST_BANDS + b] = how == 2 || how == 1 && r.flag() } }
+    }
+    let noise = d.noise
+    if !read_part_of_sound(mut d, mut r, mut left, together) { return false }
+    let after = d.noise
+    if !read_part_of_sound(mut d, mut r, mut right, together) || r.ran_out() { return false }
+
+    // The two can be stored as their middle and their difference, or as one with a direction.
+    let window: u64 = 0
+    let size: u64 = if left.sequence == EIGHT_SHORT { 128 } else { PACKET }
+    if together {
+        let _ = noise
+        let _ = after
+        for g in 0..left.groups.len() {
+            for b in 0..left.bands {
+                let i = g * MOST_BANDS + b
+                let from = band_start(d.rate_index, size, b)
+                let end = band_start(d.rate_index, size, b + 1)
+                let book = right.books[i]
+                if book == BOOK_SAME || book == BOOK_OPPOSITE {
+                    let scale = quarter_power(d.quarters, 0 - right.scales[i])
+                    if (book == BOOK_OPPOSITE) != (how == 1 && middle[i]) { scale = 0.0 - scale }
+                    for w in window..window + left.groups[g] { for k in w * size + from..w * size + end { right.lines[k] = left.lines[k] * scale } }
+                } else if middle[i] && book < BOOK_NOISE && left.books[i] < BOOK_NOISE {
+                    for w in window..window + left.groups[g] {
+                        for k in w * size + from..w * size + end {
+                            let m = left.lines[k]
+                            let s = right.lines[k]
+                            left.lines[k] = m + s
+                            right.lines[k] = m - s
+                        }
+                    }
+                }
+            }
+            window += left.groups[g]
+        }
+    }
+    finish_part(mut d, mut left, channel, mut out)
+    finish_part(mut d, mut right, channel + 1, mut out)
+    true
+}
+
+fn band_start(rate_index: u64, size: u64, band: u64) -> u64 {
+    if size == PACKET { LONG_BANDS[LONG_BANDS_START[rate_index] + band] } else { SHORT_BANDS[SHORT_BANDS_START[rate_index] + band] }
+}
+
+/// One long stretch or eight short ones, and how those are grouped.
+fn read_division(mut r: BitReader, mut part: SoundPart, rate_index: u64) -> bool {
+    let _ = r.take(1)
+    part.sequence = r.take(2)
+    part.shape = r.take(1)
+    part.groups = [1]
+    if part.sequence == EIGHT_SHORT {
+        part.bands = r.take(4)
+        let same = r.take(7)
+        for i in 0..7 {
+            if same >> (6 - i) & 1 == 1 { part.groups[part.groups.len() - 1] += 1 } else { part.groups.push(1) }
+        }
+        return part.bands < SHORT_BANDS_START[rate_index + 1] - SHORT_BANDS_START[rate_index]
+    }
+    part.bands = r.take(6)
+    if r.flag() { return false } // guessing from earlier packets isn't in this kind of AAC
+    part.bands < LONG_BANDS_START[rate_index + 1] - LONG_BANDS_START[rate_index]
+}
+
+fn read_part_of_sound(mut d: SoundDecoder, mut r: BitReader, mut part: SoundPart, divided: bool) -> bool {
+    part.gain = r.take(8)
+    if !divided && !read_division(mut r, mut part, d.rate_index) { return false }
+    let is_short = part.sequence == EIGHT_SHORT
+
+    // Which book each band uses. Neighbours often have the same one.
+    let bits: u64 = if is_short { 3 } else { 5 }
+    for g in 0..part.groups.len() {
+        let b: u64 = 0
+        while b < part.bands {
+            let book = r.take(4)
+            let count: u64 = 0
+            while true {
+                let more = r.take(bits)
+                count += more
+                if more != (1 << bits) - 1 || count > MOST_BANDS { break }
+            }
+            if book == 12 || count > part.bands - b || count == 0 && r.ran_out() { return false }
+            for _ in 0..count { part.books[g * MOST_BANDS + b] = book; b += 1 }
+            if r.ran_out() { return false }
+        }
+    }
+
+    // How loud each band is, as steps from the one before.
+    let loud = part.gain.to_i64()
+    let noise = part.gain.to_i64() - 90
+    let direction: i64 = 0
+    let is_first_noise = true
+    for g in 0..part.groups.len() {
+        for b in 0..part.bands {
+            let i = g * MOST_BANDS + b
+            let book = part.books[i]
+            if book == 0 { continue }
+            if book == BOOK_NOISE && is_first_noise {
+                is_first_noise = false
+                noise += r.take(9).to_i64() - 256
+                part.scales[i] = noise
+                continue
+            }
+            let step = read_code(d.quick, mut r, BOOK_LOUDNESS).to_i64() - 60
+            if book == BOOK_NOISE { noise += step; part.scales[i] = noise }
+            else if book > BOOK_NOISE { direction += step; part.scales[i] = direction }
+            else { loud += step; part.scales[i] = loud }
+        }
+    }
+
+    let pulses: Vec<(u64, u64)> = []
+    if r.flag() {
+        if is_short { return false }
+        let count = r.take(2) + 1
+        let band = r.take(6)
+        if band > part.bands { return false }
+        let at = band_start(d.rate_index, PACKET, band)
+        for _ in 0..count {
+            at += r.take(5)
+            pulses.push((at, r.take(4)))
+            if at >= PACKET { return false }
+        }
+    }
+    if r.flag() && !read_filters(mut r, mut part, d.rate_index) { return false }
+    if r.flag() { return false } // another kind of AAC
+    read_lines(mut d, mut r, mut part, pulses)
+    !r.ran_out()
+}
+
+fn read_filters(mut r: BitReader, mut part: SoundPart, rate_index: u64) -> bool {
+    let is_short = part.sequence == EIGHT_SHORT
+    let size: u64 = if is_short { 128 } else { PACKET }
+    let all_bands = if is_short { SHORT_BANDS_START[rate_index + 1] - SHORT_BANDS_START[rate_index] - 1 } else { LONG_BANDS_START[rate_index + 1] - LONG_BANDS_START[rate_index] - 1 }
+    let most = if is_short { MOST_FILTERED_SHORT[rate_index] } else { MOST_FILTERED_LONG[rate_index] }
+    if most > part.bands { most = part.bands }
+    for w in 0..if is_short { 8u64 } else { 1 } {
+        let count = r.take(if is_short { 1 } else { 2 })
+        if count == 0 { continue }
+        let fine = r.take(1)
+        let top = all_bands
+        for _ in 0..count {
+            let length = r.take(if is_short { 4 } else { 6 })
+            let order = r.take(if is_short { 3 } else { 5 })
+            let bottom = if length < top { top - length } else { 0 }
+            if order > 20 { return false }
+            if order > 0 {
+                let backwards = r.flag()
+                let bits = 3 + fine - r.take(1)
+                // The numbers are sines of angles, and have to be turned into weights.
+                let weights: Vec<f32> = Vec.filled(order + 1, 0.0)
+                for m in 1..order + 1 {
+                    let c = r.take(bits).to_i64()
+                    let all = (1u64 << bits).to_i64()
+                    if c >= all / 2 { c -= all }
+                    let steps = (1 << (2 + fine)).to_f64()
+                    let angle = c.to_f64() * (std.f64.PI / 2.0) / if c >= 0 { steps - 0.5 } else { steps + 0.5 }
+                    let sine = std.f64.sin(angle).to_f32()
+                    let before = weights.clone()
+                    for i in 1..m { weights[i] = before[i] + sine * before[m - i] }
+                    weights[m] = sine
+                }
+                let from = band_start(rate_index, size, if bottom < most { bottom } else { most })
+                let end = band_start(rate_index, size, if top < most { top } else { most })
+                part.filters.push(SoundFilter { window: w, bottom: from, top: end, backwards, weights })
+            }
+            top = bottom
+        }
+    }
+    true
+}
+
+fn quarter_power(quarters: [f32], n: i64) -> f32 {
+    let i = n + POWER_ZERO
+    quarters[if i < 0 { 0u64 } else if i > 799 { 799 } else { i.to_u64() }]
+}
+
+/// The numbers themselves. Louder ones are stored more roughly.
+fn read_lines(mut d: SoundDecoder, mut r: BitReader, mut part: SoundPart, pulses: Vec<(u64, u64)>) {
+    let size: u64 = if part.sequence == EIGHT_SHORT { 128 } else { PACKET }
+    let window: u64 = 0
+    for g in 0..part.groups.len() {
+        for b in 0..part.bands {
+            let i = g * MOST_BANDS + b
+            let book = part.books[i]
+            if book == 0 || book > BOOK_NOISE { continue }
+            let from = band_start(d.rate_index, size, b)
+            let end = band_start(d.rate_index, size, b + 1)
+            for w in window..window + part.groups[g] {
+                if book == BOOK_NOISE {
+                    add_noise(mut d, mut part.lines, w * size + from, w * size + end, part.scales[i])
+                    continue
+                }
+                let scale = quarter_power(d.quarters, part.scales[i] - 100) / 32768.0
+                let k = w * size + from
+                if book < 5 {
+                    while k < w * size + end {
+                        let code = read_code(d.quick, mut r, book - 1)
+                        for n in 0..4 {
+                            let v = (code >> (n * 3) & 7).to_i64() - 2
+                            if book > 2 && v != 0 && r.flag() { v = 0 - v }
+                            part.lines[k + n] = (if v < 0 { 0.0 - d.powers[(0 - v).to_u64()] } else { d.powers[v.to_u64()] }) * scale
+                        }
+                        k += 4
+                    }
+                } else {
+                    while k < w * size + end {
+                        let code = read_code(d.quick, mut r, book - 1)
+                        let x = (code & 63).to_i64() - 32
+                        let y = (code >> 6 & 63).to_i64() - 32
+                        let x_minus = x < 0 || book > 6 && x != 0 && r.flag()
+                        let y_minus = y < 0 || book > 6 && y != 0 && r.flag()
+                        let first = (if x < 0 { 0 - x } else { x }).to_u64()
+                        let second = (if y < 0 { 0 - y } else { y }).to_u64()
+                        if book == BOOK_ESCAPE {
+                            if first == 16 { first = read_big(mut r) }
+                            if second == 16 { second = read_big(mut r) }
+                        }
+                        part.lines[k] = (if x_minus { 0.0 - d.powers[first] } else { d.powers[first] }) * scale
+                        part.lines[k + 1] = (if y_minus { 0.0 - d.powers[second] } else { d.powers[second] }) * scale
+                        k += 2
+                    }
+                }
+                if r.ran_out() { return }
+            }
+        }
+        window += part.groups[g]
+    }
+    // A few single numbers can be stored smaller than they are, with the rest here.
+    for p in pulses {
+        let band: u64 = 0
+        while band + 1 < part.bands && band_start(d.rate_index, PACKET, band + 1) <= p.0 { band += 1 }
+        let book = part.books[band]
+        if book == 0 || book >= BOOK_NOISE { continue }
+        let scale = quarter_power(d.quarters, part.scales[band] - 100) / 32768.0
+        let now = part.lines[p.0] / scale
+        let size_now = if now < 0.0 { 0.0 - now } else { now }
+        let n: u64 = 0
+        while n < 8000 && d.powers[n] + 0.25 < size_now { n += 1 }
+        let bigger = d.powers[if n + p.1 > 8191 { 8191 } else { n + p.1 }] * scale
+        part.lines[p.0] = if now > 0.0 { bigger } else { 0.0 - bigger }
+    }
+}
+
+/// A number too big for the book: some ones, and then that many bits and four more.
+fn read_big(mut r: BitReader) -> u64 {
+    let bits: u64 = 4
+    while bits < 13 && r.flag() { bits += 1 }
+    if bits == 13 { r.at += 1 << 40; return 0 }
+    (1 << bits) + r.take(bits)
+}
+
+/// Some bands only hiss, so the packet says how loud and nothing else.
+fn add_noise(mut d: SoundDecoder, mut lines: Vec<f32>, from: u64, end: u64, loud: i64) {
+    let energy: f32 = 0.0
+    for k in from..end {
+        d.noise = (d.noise * 1664525 + 1013904223) & 0xffffffff
+        let n = ((d.noise >> 8).to_i64() - 0x800000).to_f32() / 8388608.0
+        lines[k] = n
+        energy += n * n
+    }
+    if energy == 0.0 { return }
+    let scale = quarter_power(d.quarters, loud) / std.f32.sqrt(energy) / 32768.0
+    for k in from..end { lines[k] = lines[k] * scale }
+}
+
+/// From how loud the pitches are to sound.
+fn finish_part(mut d: SoundDecoder, mut part: SoundPart, channel: u64, mut out: Vec<f32>) {
+    let is_short = part.sequence == EIGHT_SHORT
+    for f in part.filters {
+        let first = f.window * (if is_short { 128u64 } else { PACKET })
+        let order = f.weights.len() - 1
+        for n in 0..f.top - f.bottom {
+            let k = first + if f.backwards { f.top - 1 - n } else { f.bottom + n }
+            let sum = part.lines[k]
+            for i in 1..(if order < n { order } else { n }) + 1 {
+                sum -= f.weights[i] * part.lines[if f.backwards { k + i } else { k - i }]
+            }
+            part.lines[k] = sum
+        }
+    }
+    let before = d.last_shape[channel] * 2
+    let now = part.shape * 2
+    d.last_shape[channel] = part.shape
+    let start = out.len()
+    for i in 0..PACKET { out.push(d.later[channel][i]); d.later[channel][i] = 0.0 }
+    if is_short {
+        for w in 0..8 {
+            to_moments(mut d, part.lines, w * 128, 128)
+            let rising = if w == 0 { before + 1 } else { now + 1 }
+            for i in 0..256 {
+                let v = d.sums[i] * if i < 128 { d.windows[rising][i] } else { d.windows[now + 1][255 - i] }
+                let at = 448 + w * 128 + i
+                if at < PACKET { out[start + at] += v } else { d.later[channel][at - PACKET] += v }
+            }
+        }
+        return
+    }
+    to_moments(mut d, part.lines, 0, PACKET)
+    for i in 0..PACKET {
+        let rise: f32 = if part.sequence != ONE_STOP { d.windows[before][i] }
+            else if i < 448 { 0.0 } else if i < 576 { d.windows[before + 1][i - 448] } else { 1.0 }
+        out[start + i] += d.sums[i] * rise
+        let fall: f32 = if part.sequence != ONE_START { d.windows[now][1023 - i] }
+            else if i < 448 { 1.0 } else if i < 576 { d.windows[now + 1][575 - i] } else { 0.0 }
+        d.later[channel][i] = d.sums[PACKET + i] * fall
+    }
+}
+
+/// Adds up the waves: twice as many moments as there are lines, into `sums`. Doing it one by one would take a million steps.
+/// This is the usual quick way: turn the numbers a bit, in pairs, do a Fourier transform a quarter as long, and turn them again.
+fn to_moments(mut d: SoundDecoder, lines: Vec<f32>, from: u64, size: u64) {
+    let half = size / 2
+    // `turns` is a whole circle in 8192 steps of cosines, and a sine is a cosine a quarter earlier.
+    let step = 1024 / size
+    let bits: u64 = if size == 128 { 6 } else { 9 }
+    for n in 0..half {
+        let a = lines[from + 2 * n]
+        let b = lines[from + size - 1 - 2 * n]
+        let c = d.turns[(4 * n + 1) * step]
+        let s = d.turns[((4 * n + 1) * step + 6144) & 8191]
+        let to: u64 = 0
+        for i in 0..bits { to = to << 1 | n >> i & 1 }
+        d.re[to] = a * c + b * s
+        d.im[to] = b * c - a * s
+    }
+    let width: u64 = 1
+    while width < half {
+        let turn = 4096 / width
+        for k in 0..width {
+            let c = d.turns[k * turn]
+            let s = d.turns[(k * turn + 6144) & 8191]
+            let i = k
+            while i < half {
+                let j = i + width
+                let x = d.re[j] * c + d.im[j] * s
+                let y = d.im[j] * c - d.re[j] * s
+                d.re[j] = d.re[i] - x
+                d.im[j] = d.im[i] - y
+                d.re[i] += x
+                d.im[i] += y
+                i += 2 * width
+            }
+        }
+        width = width * 2
+    }
+    let scale = 1.0 / size.to_f32()
+    for k in 0..half {
+        let c = d.turns[4 * k * step]
+        let s = d.turns[(4 * k * step + 6144) & 8191]
+        put_moment(mut d.sums, size, 2 * k, (d.re[k] * c + d.im[k] * s) * scale)
+        put_moment(mut d.sums, size, size - 1 - 2 * k, (d.re[k] * s - d.im[k] * c) * scale)
+    }
+}
+
+/// Each sum stands for two moments, because the waves are the same forwards and backwards around some points.
+@inline
+fn put_moment(mut sums: Vec<f32>, size: u64, n: u64, v: f32) {
+    let half = size / 2
+    if n >= half { sums[n - half] = v; sums[3 * half - 1 - n] = 0.0 - v }
+    else { sums[3 * half - 1 - n] = 0.0 - v; sums[3 * half + n] = 0.0 - v }
+}

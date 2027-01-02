@@ -1,0 +1,419 @@
+/// How blocks moved. A block's move is guessed from those of its neighbours, and only the difference is stored.
+///
+/// A move is one number: how far down in the upper 16 bits, and how far right in the lower ones, in quarters of a pixel.
+namespace programs
+
+@overflow(wrap)
+@inline
+fn move_of(x: i64, y: i64) -> i32 { let n = (y & 0xffff) << 16 | x & 0xffff; (if n > 0x7fffffff { n - 0x100000000 } else { n }).to_i32() }
+@inline
+fn move_x(m: i32) -> i64 { let n = m.to_i64() & 0xffff; if n > 0x7fff { n - 0x10000 } else { n } }
+@inline
+fn move_y(m: i32) -> i64 { m.to_i64() >> 16 }
+
+/// The neighbour that holds this small block, counted from the current block's corner: which picture it's from, or -2 if it isn't
+/// there, and its move.
+fn neighbour(d: PictureDecoder, list: u64, x: i64, y: i64) -> (i32, i32) {
+    let there = if y < 0 { if x < 0 { d.here.corner } else if x > 3 { d.here.right } else { d.here.top } } else if x < 0 { d.here.left } else { x < 4 }
+    if !there { return (-2, 0) }
+    let line = (d.columns * 4).to_i64()
+    let g = (d.here.grid.to_i64() + y * line + x).to_u64()
+    let e = (d.here.eighth.to_i64() + (y >> 1) * line / 2 + (x >> 1)).to_u64()
+    (d.now.pictures[list * d.grid_size / 4 + e], d.now.moves[list * d.grid_size + g])
+}
+
+fn middle_of(a: i64, b: i64, c: i64) -> i64 {
+    let low = if a < b { a } else { b }
+    let high = if a < b { b } else { a }
+    if c < low { low } else if c > high { high } else { c }
+}
+
+/// The likely move of a part that's `w` by `h` small blocks. Parts that are half of the block prefer one neighbour.
+fn likely_move(d: PictureDecoder, list: u64, x: u64, y: u64, w: u64, h: u64, picture: i32) -> i32 {
+    let bx = x.to_i64()
+    let by = y.to_i64()
+    let a = neighbour(d, list, bx - 1, by)
+    let b = neighbour(d, list, bx, by - 1)
+    let later = y > 0 && (x + w > 3 || block_place(x + w, y - 1) > block_place(x, y))
+    let c = if later { (-2i32, 0i32) } else { neighbour(d, list, bx + w.to_i64(), by - 1) }
+    if c.0 == -2 { c = neighbour(d, list, bx - 1, by - 1) }
+    if w == 4 && h == 2 {
+        if y == 0 && b.0 == picture { return b.1 }
+        if y == 2 && a.0 == picture { return a.1 }
+    }
+    if w == 2 && h == 4 {
+        if x == 0 && a.0 == picture { return a.1 }
+        if x == 2 && c.0 == picture { return c.1 }
+    }
+    middle_move(a, b, c, picture)
+}
+
+fn middle_move(a: (i32, i32), b: (i32, i32), c: (i32, i32), picture: i32) -> i32 {
+    if b.0 == -2 && c.0 == -2 && a.0 != -2 { return a.1 }
+    let sa = a.0 == picture
+    let sb = b.0 == picture
+    let sc = c.0 == picture
+    if sa && !sb && !sc { return a.1 }
+    if sb && !sa && !sc { return b.1 }
+    if sc && !sa && !sb { return c.1 }
+    move_of(middle_of(move_x(a.1), move_x(b.1), move_x(c.1)), middle_of(move_y(a.1), move_y(b.1), move_y(c.1)))
+}
+
+fn set_move(mut d: PictureDecoder, list: u64, x: u64, y: u64, w: u64, h: u64, m: i32) {
+    for j in 0..h { for i in 0..w { d.now.moves[list * d.grid_size + d.here.grid + (y + j) * d.columns * 4 + x + i] = m } }
+}
+
+/// Sets which picture a quarter comes from. `x` and `y` are 0 or 1.
+fn set_picture(mut d: PictureDecoder, list: u64, x: u64, y: u64, picture: i32) {
+    let e = list * d.grid_size / 4 + d.here.eighth + y * d.columns * 2 + x
+    d.now.pictures[e] = picture
+    d.now.ids[e] = if picture < 0 { -1 } else { d.kept[d.lists[list * 32 + picture.to_u64()]].id }
+}
+
+fn set_kind_moved(mut d: PictureDecoder, kind: u8) {
+    d.kinds[d.here.block] = kind
+    set_ways(mut d, if d.facts.only_whole { 255 } else { 2 })
+}
+
+/// A block that the slice says nothing about: it moves as its neighbours do.
+fn move_silently(mut d: PictureDecoder) {
+    let b = d.here.block
+    set_still(mut d)
+    set_counts(mut d, 0)
+    set_kind_moved(mut d, MOVED_SILENTLY)
+    d.qualities[b] = d.quality.to_u8()
+    d.last_change = 0
+    if d.slice.kind == SLICE_B {
+        move_as_before(mut d, 15)
+        fetch_quarters(mut d, [0, 0, 0, 0], 15)
+        return
+    }
+    let a = neighbour(d, 0, -1, 0)
+    let t = neighbour(d, 0, 0, -1)
+    let m = if a.0 == -2 || t.0 == -2 || a.0 == 0 && a.1 == 0 || t.0 == 0 && t.1 == 0 { 0i32 } else { likely_move(d, 0, 0, 0, 4, 4, 0) }
+    for i in 0..4 { set_picture(mut d, 0, i & 1, i >> 1, 0) }
+    set_move(mut d, 0, 0, 0, 4, 4, m)
+    d.in_one[b] = true
+    fetch(mut d, 0, 0, 4, 4)
+}
+
+/// Works out the quarters in `which` without being told: from the neighbours, or from the same place in the next picture.
+fn move_as_before(mut d: PictureDecoder, which: u64) {
+    let next = d.lists[32]
+    let line = d.columns * 4
+    let wide = d.direct_by_8
+    if d.slice.spatial {
+        let pictures: [i32; 2] = [-1, -1]
+        let likely: [i32; 2] = [0, 0]
+        for list in 0..2 {
+            let a = neighbour(d, list, -1, 0)
+            let b = neighbour(d, list, 0, -1)
+            let c = neighbour(d, list, 4, -1)
+            if c.0 == -2 { c = neighbour(d, list, -1, -1) }
+            let low: i32 = -1
+            for p in [a.0, b.0, c.0] { if p >= 0 && (low < 0 || p < low) { low = p } }
+            pictures[list] = low
+            if low >= 0 { likely[list] = middle_move(a, b, c, low) }
+        }
+        let none = pictures[0] < 0 && pictures[1] < 0
+        if none { pictures = [0, 0] }
+        let can_stay = d.kept[next].kept == 1
+        for q in 0..4 {
+            if which >> q & 1 == 0 { continue }
+            for list in 0..2 { set_picture(mut d, list, q & 1, q >> 1, pictures[list]) }
+            for k in 0..4 {
+                let x = (q & 1) * 2 + (k & 1)
+                let y = (q >> 1) * 2 + (k >> 1)
+                // Where the next picture hasn't moved, this one doesn't either.
+                let stays = false
+                if can_stay && !none {
+                    let was = before(d, next, if wide { (q & 1) * 3 } else { x }, if wide { (q >> 1) * 3 } else { y })
+                    stays = was.0 == 0 && move_x(was.1) >= -1 && move_x(was.1) <= 1 && move_y(was.1) >= -1 && move_y(was.1) <= 1
+                }
+                for list in 0..2 {
+                    let m = if pictures[list] < 0 || none || stays && pictures[list] == 0 { 0 } else { likely[list] }
+                    d.now.moves[list * d.grid_size + d.here.grid + y * line + x] = m
+                }
+            }
+        }
+        return
+    }
+    for q in 0..4 {
+        if which >> q & 1 == 0 { continue }
+        for k in 0..4 {
+            let x = (q & 1) * 2 + (k & 1)
+            let y = (q >> 1) * 2 + (k >> 1)
+            let was = before(d, next, if wide { (q & 1) * 3 } else { x }, if wide { (q >> 1) * 3 } else { y })
+            let picture: u64 = 0
+            if was.0 >= 0 {
+                while picture < d.slice.counts.0 && d.kept[d.lists[picture]].id != was.2 { picture += 1 }
+                if picture == d.slice.counts.0 { picture = 0 }
+            }
+            if k == 0 { set_picture(mut d, 0, q & 1, q >> 1, picture.to_i32()); set_picture(mut d, 1, q & 1, q >> 1, 0) }
+            let share = d.shares[picture * 32]
+            let m = was.1
+            let first = if share == NO_SHARE { m } else { move_of((share * move_x(m) + 128) >> 8, (share * move_y(m) + 128) >> 8) }
+            d.now.moves[d.here.grid + y * line + x] = first
+            d.now.moves[d.grid_size + d.here.grid + y * line + x] = if share == NO_SHARE { 0 } else { move_of(move_x(first) - move_x(m), move_y(first) - move_y(m)) }
+        }
+    }
+}
+
+/// How this small block moved in another picture: which of its pictures it came from, the move, and that picture's own number.
+fn before(d: PictureDecoder, picture: u64, x: u64, y: u64) -> (i32, i32, i32) {
+    let g = d.here.grid + y * d.columns * 4 + x
+    let e = d.here.eighth + y / 2 * d.columns * 2 + x / 2
+    let first = d.kept[picture].pictures[e]
+    if first >= 0 { return (first, d.kept[picture].moves[g], d.kept[picture].ids[e]) }
+    let second = d.grid_size / 4 + e
+    if d.kept[picture].pictures[second] >= 0 { return (d.kept[picture].pictures[second], d.kept[picture].moves[d.grid_size + g], d.kept[picture].ids[second]) }
+    (-1, 0, -1)
+}
+
+/// Fetches quarters that were worked out with `move_as_before`, or have a shape: 0 whole, 1 two wide, 2 two tall, 3 four small.
+fn fetch_quarters(mut d: PictureDecoder, shapes: [u64; 4], as_before: u64) {
+    if as_before == 15 && all_move_alike(d) { d.in_one[d.here.block] = true; fetch(mut d, 0, 0, 4, 4); return }
+    for q in 0..4 {
+        let x = (q & 1) * 2
+        let y = (q >> 1) * 2
+        let shape = if as_before >> q & 1 == 1 { if d.direct_by_8 { 0u64 } else { 3 } } else { shapes[q] }
+        if shape == 0 { fetch(mut d, x, y, 2, 2) }
+        else if shape == 1 { fetch(mut d, x, y, 2, 1); fetch(mut d, x, y + 1, 2, 1) }
+        else if shape == 2 { fetch(mut d, x, y, 1, 2); fetch(mut d, x + 1, y, 1, 2) }
+        else { for k in 0..4 { fetch(mut d, x + (k & 1), y + (k >> 1), 1, 1) } }
+    }
+}
+
+fn all_move_alike(d: PictureDecoder) -> bool {
+    for list in 0..2 {
+        let e = list * d.grid_size / 4 + d.here.eighth
+        let p = d.now.pictures[e]
+        if d.now.pictures[e + 1] != p || d.now.pictures[e + d.columns * 2] != p || d.now.pictures[e + d.columns * 2 + 1] != p { return false }
+        let g = list * d.grid_size + d.here.grid
+        for y in 0..4 { for x in 0..4 { if d.now.moves[g + y * d.columns * 4 + x] != d.now.moves[g] { return false } } }
+    }
+    true
+}
+
+/// Reads a block that moved: its parts, where each comes from, and the corrections.
+fn read_moved(mut d: PictureDecoder, mut c: SliceReader, kind: u64) -> bool {
+    let b = d.here.block
+    set_still(mut d)
+    set_kind_moved(mut d, MOVED)
+    let is_b = d.slice.kind == SLICE_B
+    let shapes: [u64; 4] = [0, 0, 0, 0]
+    let as_before: u64 = 0
+    let may_be_8x8 = true
+    // Which lists each quarter uses, and the shape of the whole: 0 one part, 1 two wide ones, 2 two tall ones, 3 quarters.
+    let lists: [u64; 4] = [1, 1, 1, 1]
+    let shape: u64 = 0
+    if !is_b { shape = if kind == 4 { 3 } else { kind } }
+    else if kind == 0 { as_before = 15; d.kinds[b] = MOVED_AS_BEFORE; may_be_8x8 = d.direct_by_8 }
+    else if kind < 4 { lists = [kind, kind, kind, kind] }
+    else if kind == 22 { shape = 3 }
+    else {
+        shape = if kind & 1 == 0 { 1 } else { 2 }
+        let first = HALVES[(kind - 4) / 2 * 2]
+        let second = HALVES[(kind - 4) / 2 * 2 + 1]
+        lists = if shape == 1 { [first, first, second, second] } else { [first, second, first, second] }
+    }
+    if shape == 3 {
+        for q in 0..4 {
+            let part = read_quarter_kind(mut d, mut c)
+            if part > (if is_b { 12 } else { 3 }) { return false }
+            if is_b {
+                if part == 0 { as_before = as_before | 1 << q }
+                lists[q] = QUARTER_LISTS[part]
+                shapes[q] = QUARTER_SHAPES[part]
+                if if part == 0 { !d.direct_by_8 } else { shapes[q] != 0 } { may_be_8x8 = false }
+            } else {
+                shapes[q] = part
+                if part != 0 { may_be_8x8 = false }
+            }
+        }
+    }
+    if as_before != 0 { move_as_before(mut d, as_before) }
+    if as_before != 15 || shape == 3 {
+        // First which pictures, then the moves, and the first list before the second.
+        for list in 0..if is_b { 2u64 } else { 1 } {
+            let count = if list == 0 { d.slice.counts.0 } else { d.slice.counts.1 }
+            for q in 0..4 {
+                if as_before >> q & 1 == 1 || shape == 0 && q > 0 || shape == 1 && q & 1 == 1 || shape == 2 && q > 1 { continue }
+                if lists[q] >> list & 1 == 0 { continue }
+                let picture: u64 = 0
+                if count > 1 && (is_b || kind != 4) { picture = read_which_picture(mut d, mut c, list, q & 1, q >> 1, count) }
+                if picture >= count { return false }
+                for k in q..4 {
+                    if k != q && (shape == 3 || shape == 1 && k != q + 1 || shape == 2 && k != q + 2) { continue }
+                    set_picture(mut d, list, k & 1, k >> 1, picture.to_i32())
+                    d.not_first[list * d.grid_size / 4 + d.here.eighth + (k >> 1) * d.columns * 2 + (k & 1)] = if picture > 0 { 1 } else { 0 }
+                }
+            }
+        }
+        for list in 0..if is_b { 2u64 } else { 1 } {
+            for q in 0..4 {
+                if as_before >> q & 1 == 1 || lists[q] >> list & 1 == 0 { continue }
+                let x = (q & 1) * 2
+                let y = (q >> 1) * 2
+                if shape == 0 { if q == 0 { read_move(mut d, mut c, list, 0, 0, 4, 4) } }
+                else if shape == 1 { if x == 0 { read_move(mut d, mut c, list, 0, y, 4, 2) } }
+                else if shape == 2 { if y == 0 { read_move(mut d, mut c, list, x, 0, 2, 4) } }
+                else if shapes[q] == 0 { read_move(mut d, mut c, list, x, y, 2, 2) }
+                else if shapes[q] == 1 { read_move(mut d, mut c, list, x, y, 2, 1); read_move(mut d, mut c, list, x, y + 1, 2, 1) }
+                else if shapes[q] == 2 { read_move(mut d, mut c, list, x, y, 1, 2); read_move(mut d, mut c, list, x + 1, y, 1, 2) }
+                else { for k in 0..4 { read_move(mut d, mut c, list, x + (k & 1), y + (k >> 1), 1, 1) } }
+            }
+        }
+    }
+    let pattern = read_pattern(mut d, mut c, false)
+    if pattern > 47 { return false }
+    d.patterns[b] = pattern.to_u8()
+    if pattern & 15 != 0 && d.facts.may_use_8x8 && may_be_8x8 {
+        d.is_8x8[b] = if d.facts.arithmetic { read_is_8x8(mut d, mut c) } else { c.bits.flag() }
+    }
+    if !read_numbers(mut d, mut c, pattern, false, false) { return false }
+
+    if as_before == 15 || shape == 3 { fetch_quarters(mut d, shapes, as_before) }
+    else if shape == 0 { d.in_one[b] = true; fetch(mut d, 0, 0, 4, 4) }
+    else if shape == 1 { fetch(mut d, 0, 0, 4, 2); fetch(mut d, 0, 2, 4, 2) }
+    else { fetch(mut d, 0, 0, 2, 4); fetch(mut d, 2, 0, 2, 4) }
+    if pattern & 15 != 0 { add_bright(mut d) }
+    add_colours(mut d)
+    true
+}
+
+fn read_quarter_kind(mut d: PictureDecoder, mut c: SliceReader) -> u64 {
+    if !d.facts.arithmetic { return c.bits.count() }
+    if d.slice.kind == SLICE_P {
+        if learned(mut c, mut d.chances, 21) == 1 { return 0 }
+        if learned(mut c, mut d.chances, 22) == 0 { return 1 }
+        return 3 - learned(mut c, mut d.chances, 23)
+    }
+    if learned(mut c, mut d.chances, 36) == 0 { return 0 }
+    if learned(mut c, mut d.chances, 37) == 0 { return 1 + learned(mut c, mut d.chances, 39) }
+    let n: u64 = 3
+    if learned(mut c, mut d.chances, 38) == 1 {
+        if learned(mut c, mut d.chances, 39) == 1 { return 11 + learned(mut c, mut d.chances, 39) }
+        n = 7
+    }
+    n += 2 * learned(mut c, mut d.chances, 39)
+    n + learned(mut c, mut d.chances, 39)
+}
+
+fn read_which_picture(mut d: PictureDecoder, mut c: SliceReader, list: u64, x: u64, y: u64, count: u64) -> u64 {
+    if !d.facts.arithmetic { return if count == 2 { 1 - c.bits.take(1) } else { c.bits.count() } }
+    let e = list * d.grid_size / 4 + d.here.eighth + y * d.columns * 2 + x
+    let a = (x > 0 || d.here.left) && d.not_first[e - 1] != 0
+    let t = (y > 0 || d.here.top) && d.not_first[e - d.columns * 2] != 0
+    let i = if a { 1u64 } else { 0 } + if t { 2u64 } else { 0 }
+    let n: u64 = 0
+    while n < 32 && learned(mut c, mut d.chances, 54 + i) == 1 { n += 1; i = (i >> 2) + 4 }
+    n
+}
+
+fn read_move(mut d: PictureDecoder, mut c: SliceReader, list: u64, x: u64, y: u64, w: u64, h: u64) {
+    let line = d.columns * 4
+    let picture = d.now.pictures[list * d.grid_size / 4 + d.here.eighth + y / 2 * d.columns * 2 + x / 2]
+    let likely = likely_move(d, list, x, y, w, h, picture)
+    let across: i64 = 0
+    let down: i64 = 0
+    if d.facts.arithmetic {
+        let g = list * d.grid_size + d.here.grid + y * line + x
+        let a = if x > 0 || d.here.left { d.steps_said[g - 1] } else { 0 }
+        let t = if y > 0 || d.here.top { d.steps_said[g - line] } else { 0 }
+        across = read_step(mut c, mut d.chances, 40, ((a & 255) + (t & 255)).to_u64())
+        down = read_step(mut c, mut d.chances, 47, ((a >> 8) + (t >> 8)).to_u64())
+        let said = smaller_than_200(across) | smaller_than_200(down) << 8
+        for j in 0..h { for i in 0..w { d.steps_said[g + j * line + i] = said } }
+    } else {
+        across = c.bits.signed()
+        down = c.bits.signed()
+    }
+    set_move(mut d, list, x, y, w, h, move_of(move_x(likely) + across, move_y(likely) + down))
+}
+
+/// How long a step is, but not more than 100: after that, longer doesn't matter.
+fn smaller_than_200(n: i64) -> u16 { let size = if n < 0 { 0 - n } else { n }; (if size > 100 { 100i64 } else { size }).to_u16() }
+
+@overflow(wrap)
+fn read_step(mut c: SliceReader, mut chances: [u8], first: u64, around: u64) -> i64 {
+    if learned(mut c, mut chances, first + if around < 3 { 0 } else if around > 32 { 2 } else { 1 }) == 0 { return 0 }
+    let n: i64 = 1
+    let i: u64 = 3
+    while n < 9 && learned(mut c, mut chances, first + i) == 1 { n += 1; if i < 6 { i += 1 } }
+    if n == 9 {
+        let k: u64 = 3
+        while k < 20 && even_chance(mut c) == 1 { n += (1u64 << k).to_i64(); k += 1 }
+        while k > 0 { k -= 1; n += (even_chance(mut c) << k).to_i64() }
+    }
+    if even_chance(mut c) == 1 { 0 - n } else { n }
+}
+
+/// Fetches a part from the one or two pictures it comes from. All sizes are in small blocks of 4 by 4.
+fn fetch(mut d: PictureDecoder, x: u64, y: u64, w: u64, h: u64) {
+    let line = d.columns * 16
+    let height = d.rows * 16
+    let g = d.here.grid + y * d.columns * 4 + x
+    let e = d.here.eighth + y / 2 * d.columns * 2 + x / 2
+    let pictures: [i32; 2] = [d.now.pictures[e], if d.slice.kind == SLICE_B { d.now.pictures[d.grid_size / 4 + e] } else { -1 }]
+    let px = d.here.x * 16 + x * 4
+    let py = d.here.y * 16 + y * 4
+    let at = py * line + px
+    let colour_at = py / 2 * (line / 2) + px / 2
+    let is_second = false
+    for list in 0..2 {
+        if pictures[list] < 0 { continue }
+        let from = d.lists[list * 32 + pictures[list].to_u64()]
+        let m = d.now.moves[list * d.grid_size + g]
+        let sx = px.to_i64() * 4 + move_x(m)
+        let sy = py.to_i64() * 4 + move_y(m)
+        if is_second {
+            move_bright(d.kept[from].bright, line, height, sx, sy, w * 4, h * 4, mut d.work.second, 0, WORK_LINE, mut d.work.edges, mut d.work.half, mut d.work.wide)
+            move_colour(d.kept[from].blue, line / 2, height / 2, sx, sy, w * 2, h * 2, mut d.work.second_blue, 0, WORK_LINE, mut d.work.edges)
+            move_colour(d.kept[from].red, line / 2, height / 2, sx, sy, w * 2, h * 2, mut d.work.second_red, 0, WORK_LINE, mut d.work.edges)
+        } else {
+            move_bright(d.kept[from].bright, line, height, sx, sy, w * 4, h * 4, mut d.now.bright, at, line, mut d.work.edges, mut d.work.half, mut d.work.wide)
+            move_colour(d.kept[from].blue, line / 2, height / 2, sx, sy, w * 2, h * 2, mut d.now.blue, colour_at, line / 2, mut d.work.edges)
+            move_colour(d.kept[from].red, line / 2, height / 2, sx, sy, w * 2, h * 2, mut d.now.red, colour_at, line / 2, mut d.work.edges)
+        }
+        is_second = true
+    }
+    let both = pictures[0] >= 0 && pictures[1] >= 0
+    let first = if pictures[0] >= 0 { pictures[0].to_u64() } else { 0 }
+    let second = if pictures[1] >= 0 { pictures[1].to_u64() } else { 0 }
+    if d.slice.weights.len() > 0 {
+        for colour in 0..3 {
+            let bits = (if colour == 0 { d.slice.weight_bits.0 } else { d.slice.weight_bits.1 }).to_u32()
+            let a = first * 6 + colour * 2
+            let b = 192 + second * 6 + colour * 2
+            if both {
+                let offset = ((d.slice.weights[a + 1] + d.slice.weights[b + 1] + 1) >> 1).to_i32()
+                mix_weighed(mut d, colour, at, colour_at, w, h, d.slice.weights[a].to_i32(), d.slice.weights[b].to_i32(), offset, bits)
+            } else {
+                let k = if pictures[0] >= 0 { a } else { b }
+                let weight = d.slice.weights[k].to_i32()
+                let offset = d.slice.weights[k + 1].to_i32()
+                if weight == (1u32 << bits).to_i32() && offset == 0 { continue }
+                if colour == 0 { weigh(mut d.now.bright, at, line, w * 4, h * 4, weight, offset, bits) }
+                else if colour == 1 { weigh(mut d.now.blue, colour_at, line / 2, w * 2, h * 2, weight, offset, bits) }
+                else { weigh(mut d.now.red, colour_at, line / 2, w * 2, h * 2, weight, offset, bits) }
+            }
+        }
+    } else if both {
+        let weight = if d.facts.weighted_both == 2 { d.time_weights[first * 32 + second] } else { 32 }
+        if weight == 32 {
+            mix_in(mut d.now.bright, at, line, d.work.second, 0, WORK_LINE, w * 4, h * 4)
+            mix_in(mut d.now.blue, colour_at, line / 2, d.work.second_blue, 0, WORK_LINE, w * 2, h * 2)
+            mix_in(mut d.now.red, colour_at, line / 2, d.work.second_red, 0, WORK_LINE, w * 2, h * 2)
+        } else {
+            for colour in 0..3 { mix_weighed(mut d, colour, at, colour_at, w, h, 64 - weight, weight, 0, 5) }
+        }
+    }
+}
+
+fn mix_weighed(mut d: PictureDecoder, colour: u64, at: u64, colour_at: u64, w: u64, h: u64, first: i32, second: i32, offset: i32, bits: u32) {
+    let line = d.columns * 16
+    if colour == 0 { weigh_both(mut d.now.bright, at, line, d.work.second, w * 4, h * 4, first, second, offset, bits) }
+    else if colour == 1 { weigh_both(mut d.now.blue, colour_at, line / 2, d.work.second_blue, w * 2, h * 2, first, second, offset, bits) }
+    else { weigh_both(mut d.now.red, colour_at, line / 2, d.work.second_red, w * 2, h * 2, first, second, offset, bits) }
+}
