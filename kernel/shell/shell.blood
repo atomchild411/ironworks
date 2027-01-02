@@ -21,6 +21,7 @@ extern service Command {
     @c_symbol("blood_cube") fn cube() -> std.ffi.CFn<u64>
     @c_symbol("blood_network_command") fn network() -> std.ffi.CFn<u64>
     @c_symbol("blood_file_command") fn files() -> std.ffi.CFn<u64>
+    @c_symbol("blood_sound") fn sound() -> std.ffi.CFn<u64>
     @c_symbol("blood_oops") fn crash() -> std.ffi.CFn<u64>
 }
 
@@ -135,6 +136,9 @@ fn run_command(line: Vec<u64>) needs { Cpu, Place, Command, DiskCommand, EditorT
         show_threads()
     } else if is_word(line, start, end, "devices") {
         show_devices()
+    } else if is_word(line, start, end, "sound") {
+        run_thread_and_wait(Command.sound(), 0)
+        done_with_sound() // here, in case it crashed
     } else if is_word(line, start, end, "cube") {
         if machine(CARD_3D) == 1 {
             run_thread_and_wait(Command.cube(), 0)
@@ -245,6 +249,7 @@ fn help() needs { Cpu, Place } {
     print("  sort N    sort a list of N numbers\n")
     print("  demo      show off timers, threads and cores\n")
     print("  cube      spin a cube in 3D. Any key stops it\n")
+    print("  sound     play three quiet notes, to check that sound works\n")
     print("  threads   list the threads\n")
     print("  devices   show what is plugged in\n")
     print("  files     list the files. Add a folder's name to see inside it. Or type ls\n")

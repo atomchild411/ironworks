@@ -12,7 +12,7 @@ fn run_initializers() needs { Cpu, Place, Runtime } {
 }
 
 @c_fn("k_main", signal_safe: true)
-pub fn kmain() needs { Cpu, Place, Runtime, Shell, UsbThread, DiskThread, GraphicsThread, NetworkThread, TimeThread, SettingsThread, HeldThread } {
+pub fn kmain() needs { Cpu, Place, Runtime, Shell, UsbThread, DiskThread, GraphicsThread, NetworkThread, TimeThread, SoundThread, SettingsThread, HeldThread } {
     init_thread_locals(Place.tls_base().raw())
     run_initializers()
     start_console()
@@ -38,6 +38,7 @@ pub fn kmain() needs { Cpu, Place, Runtime, Shell, UsbThread, DiskThread, Graphi
     let _ = start_thread(HeldThread.run(), 0)
     let _ = start_thread(NetworkThread.network(), 0)
     let _ = start_thread(TimeThread.keep(), 0)
+    let _ = start_thread(SoundThread.find_sound(), 0)
 
     print("Type help for a list of commands, or off to switch off.\n")
 

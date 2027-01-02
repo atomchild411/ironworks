@@ -1,0 +1,53 @@
+/// The `sound` command: says what there is to play sound with, and plays three short, quiet notes. The first
+/// is on the left, the second on the right, and the third on both sides.
+namespace ironworks
+
+const NOTE_PAIRS: u64 = 19200 // 0.4 seconds
+const NOTE_FADE: u64 = 960 // at both ends, because a sudden start or stop clicks
+
+// For each note, two numbers that make the next point of a smooth wave out of the last two: see play_note.
+const NOTES: [(i64, i64); 3] = [
+    (2143922726, 11317548),
+    (2141831858, 14254707),
+    (2139492282, 16945616),
+]
+
+@export("blood_sound")
+pub fn blood_sound(_unused: u64) needs { Cpu, Place } {
+    let sound = begin_sound()
+    if sound.size == 0 { print("This machine has no sound that Ironworks can use.\n"); return }
+    let plug = get64(sound, SOUND_PLUG)
+    print(if plug == PLUG_SPEAKER { "Sound comes out of the speaker." } else if plug == PLUG_HEADPHONES { "Sound comes out of the headphones." } else { "Sound comes out of the line out plug." })
+    print(" Playing a note on the left, one on the right, and one on both.\n")
+    let note = take_memory(NOTE_PAIRS * 4)
+    if note.size == 0 { print("Not enough memory.\n"); return }
+    let worked = true
+    for i: u64 in 0..3 {
+        make_note(note, i)
+        worked = worked && play_sound(sound, note)
+    }
+    worked = worked && finish_sound(sound)
+    return_memory(note)
+    let gaps = get64(sound, SOUND_GAPS)
+    if !worked { print("The sound controller stopped before the end.\n") }
+    if gaps > 0 { print("There were gaps, because Ironworks was too busy: "); print_decimal(gaps); print("\n") }
+}
+
+/// On a smooth wave, each point is the one before times a fixed number, minus the one before that.
+/// The fixed number decides how high the note is. It's times 2 to the power of 30, and the points times 65536.
+fn make_note(note: Memory, which: u64) needs { Cpu } {
+    let (next, first) = NOTES[which]
+    let before: i64 = 0
+    let now = first
+    for i: u64 in 0..NOTE_PAIRS {
+        let end = NOTE_PAIRS - i
+        let edge = if i < end { i } else { end }
+        let loud: u64 = if edge < NOTE_FADE { edge } else { NOTE_FADE }
+        let point = (((before >> 16) * loud.to_i64() / NOTE_FADE.to_i64()) & 0xffff).to_u64()
+        set16(note, i * 4, if which == 1 { 0 } else { point })
+        set16(note, i * 4 + 2, if which == 0 { 0 } else { point })
+        let new = (next * now >> 30) - before
+        before = now
+        now = new
+    }
+}

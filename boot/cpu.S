@@ -434,6 +434,7 @@ cpu_machine:
     .quad 0                         // no older rows of terminals yet
     .quad 0                         // nobody has logged in yet
     .quad 0                         // the wallpapers' shapes aren't ready yet
+    .quad 0                         // no sound controller yet
 
 // The list of environment variables: empty.
 .balign 8

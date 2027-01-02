@@ -27,6 +27,7 @@ the commands, `demo` for a tour, and `off` or Ctrl-C to quit. Backspace works, C
 | `fetch.blood` | The `fetch` command: gets web pages, and shows or saves them |
 | `network_commands.blood` | The commands for the network |
 | `cube.blood` | The `cube` command, which draws in 3D |
+| `sound_command.blood` | The `sound` command, which plays three notes |
 | **`kernel/files/`** | **Files** |
 | `files.blood` | Reading, saving and deleting, for the rest of Ironworks |
 | `folders.blood` | Folders and names |
@@ -60,6 +61,8 @@ the commands, `demo` for a tour, and `off` or Ctrl-C to quit. Backspace works, C
 | `graphics/resolution.blood` | Changes the screen's resolution |
 | `graphics/virgl.blood` | Drawing in 3D, by sending the card VirGL commands |
 | `network/network_card.blood` | The virtio network card, in its old and new styles |
+| `sound/controller.blood` | The sound controller: plays what we put in its memory |
+| `sound/codec.blood` | Finds the speaker, and opens the way to it |
 | `pci.blood` | Finds devices that are plugged into the machine |
 | `usb/controller.blood` | The USB controller: queues of commands and events |
 | `usb/devices.blood` | Notices USB devices being plugged in and out, and sets them up |
@@ -384,6 +387,15 @@ working, Ironworks draws the desktop itself, one pixel at a time, and `cube` isn
 `kernel/shell/cube.blood` is the example to copy: it makes a list of points, two small shader
 programs, and a list of commands for each frame.
 
+## Sound
+
+`sound` plays three short, quiet notes: one on the left, one on the right and one on both sides. Ironworks uses the
+"High Definition Audio" controller that Parallels and most PCs have. It starts with the line out plug, then tries a speaker, then
+headphones. `kernel/shell/sound_command.blood` is the example to copy: `begin_sound`, `play_sound`, `finish_sound`, `done_with_sound`.
+
+Only one thing plays at a time, and the next one waits. Programs in `/bin` can't play anything yet, there's no volume control, and
+Ironworks can't record.
+
 ## Threads
 
 `start_thread` runs any `@export` function that takes one number, and `wait_for_thread` waits for it
@@ -610,7 +622,7 @@ programs, which use handles instead. `docs/userland.md` has the plan for what co
 
 ## Limits
 
-- There's no sound yet. It's planned.
+- Programs can't play sound yet, and there's no volume control. They're planned.
 - Wait for every thread you start, once. Until then its memory can't be used again.
 - The functions marked `signal_safe` have no crash recovery: a failed check in one stops the machine with a CPU fault.
 - A thread that crashes loses about 2 MB of memory until Ironworks restarts, because Blood's runtime doesn't give it back.

@@ -48,6 +48,7 @@ as before.
 | `kernel/hardware/disks/disks.blood` | Says what its thread function is |
 | `kernel/hardware/graphics/card.blood` | Says what its thread functions are |
 | `kernel/hardware/graphics/gpu_screen.blood` | Reads a copy of the terminals' text |
+| `kernel/hardware/sound/controller.blood` | Says what its thread function is |
 | `kernel/hardware/usb/devices.blood` | Says what its thread function is |
 | `kernel/threads/scheduler.blood` | Threads' records and stacks |
 | `kernel/threads/thread.blood` | Threads' records and stacks |

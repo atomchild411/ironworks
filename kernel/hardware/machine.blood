@@ -48,6 +48,7 @@ const PICTURES: u64 = 280 // the records in kernel/windows/pictures.blood
 const HISTORY: u64 = 288 // the rows in kernel/windows/history.blood
 const LOGIN: u64 = 296 // the record in kernel/programs/login.blood
 const LARGE_SHAPES: u64 = 304 // what the large shapes in kernel/windows/draw.blood look like
+const SOUND: u64 = 312 // the record in kernel/hardware/sound/controller.blood; 0 if there's no sound we can use
 
 const ACPI_CORE: u64 = 11 // an entry about a core
 

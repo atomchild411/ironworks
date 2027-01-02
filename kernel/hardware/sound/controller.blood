@@ -1,0 +1,293 @@
+/// The sound controller: "High Definition Audio", which Parallels, QEMU and most PCs have.
+///
+/// The controller itself can't make a sound. It carries commands to a second chip, the codec, which has
+/// the plugs: see codec.blood. And it keeps reading a ring of memory and sends that to the codec. We
+/// write ahead of the place where it's reading.
+///
+/// Sound is 48,000 pairs of 16-bit numbers a second, for the left and right side.
+///
+/// Only one thread plays at a time. It has the record's turn, which protects everything here. Before
+/// the record is in the machine's description, only the thread that finds the controller knows it.
+namespace ironworks
+
+const SOUND_CLASS: u64 = 0x040300
+
+// The controller's registers.
+const SOUND_ABILITIES: u64 = 0x00
+const SOUND_CONTROL: u64 = 0x08 // bit 0 is off while it starts over
+const SOUND_CODECS: u64 = 0x0e // a bit for each codec that's there
+const SOUND_INTERRUPTS: u64 = 0x20
+const ASK_LOW: u64 = 0x40 // where the queue of commands is
+const ASK_WRITTEN: u64 = 0x48
+const ASK_READ: u64 = 0x4a
+const ASK_CONTROL: u64 = 0x4c
+const ASK_SIZE: u64 = 0x4e
+const ANSWER_LOW: u64 = 0x50 // where the queue of answers is
+const ANSWER_WRITTEN: u64 = 0x58
+const ANSWER_INTERRUPT: u64 = 0x5a
+const ANSWER_CONTROL: u64 = 0x5c
+const ANSWER_STATE: u64 = 0x5d
+const ANSWER_SIZE: u64 = 0x5e
+const SOUND_STREAMS: u64 = 0x80
+
+// A stream's registers, from where they start. The ones for recording come first.
+const STREAM_SIZE: u64 = 0x20
+const STREAM_CONTROL: u64 = 0x00
+const STREAM_NUMBER: u64 = 0x02 // the codec looks for this number
+const STREAM_POSITION: u64 = 0x04
+const STREAM_LENGTH: u64 = 0x08
+const STREAM_LAST: u64 = 0x0c
+const STREAM_FORMAT: u64 = 0x12
+const STREAM_LIST: u64 = 0x18
+const STREAM_RESET: u64 = 1
+const STREAM_RUN: u64 = 2
+
+const OUR_STREAM: u64 = 1
+const OUR_FORMAT: u64 = 0x0011 // 48 kHz, 16 bits, two sides
+
+// The ring, in pieces as the controller wants it. It lasts for 170 ms.
+const SOUND_RING_SIZE: u64 = 0x8000
+const SOUND_RING_PIECE: u64 = 0x1000
+const SOUND_RING_MARGIN: u64 = 512 // the controller reads a little ahead of the place it tells us
+const SOUND_PER_SECOND: u64 = 192000 // bytes
+
+// Our record about it.
+const SOUND_TURN: u64 = 0
+const SOUND_REGISTERS: u64 = 8
+const SOUND_REGISTERS_SIZE: u64 = 16
+const SOUND_QUEUES: u64 = 24 // a page: commands, then the list of the ring's pieces, then answers
+const SOUND_RING: u64 = 32
+const SOUND_STREAM: u64 = 40 // where the stream's registers are
+const ASK_COUNT: u64 = 48 // how many commands fit
+const ASK_AT: u64 = 56
+const ANSWER_COUNT: u64 = 64
+const ANSWER_AT: u64 = 72
+const SOUND_STUCK: u64 = 80 // 1 once it has stopped answering, so that we stop waiting for it
+const SOUND_CODEC: u64 = 88
+const SOUND_CONVERTER: u64 = 96 // the part of the codec that makes sound out of numbers
+const SOUND_PLUG: u64 = 104 // what kind of plug it comes out of
+const SOUND_VISITS: u64 = 112 // how many parts of the codec we may still look at
+// While playing, in bytes since the start:
+const SOUND_WRITTEN: u64 = 120
+const SOUND_PLAYED: u64 = 128
+const SOUND_LAST_POSITION: u64 = 136
+const SOUND_RUNNING: u64 = 144
+const SOUND_GAPS: u64 = 152 // how many times we wrote too late
+const SOUND_MAKER: u64 = 160
+
+const PIECES_AT: u64 = 0x400
+const ANSWERS_AT: u64 = 0x800
+
+extern service SoundThread { @c_symbol("blood_find_sound") fn find_sound() -> std.ffi.CFn<u64> }
+
+/// Nothing if there's no sound.
+fn sound_record() -> Memory needs { Cpu, Place } { record_at(machine(SOUND)) }
+
+fn sound_registers(sound: Memory) -> Memory needs { Cpu } { Memory { start: get64(sound, SOUND_REGISTERS), size: get64(sound, SOUND_REGISTERS_SIZE) } }
+fn sound_queues(sound: Memory) -> Memory needs { Cpu } { Memory { start: get64(sound, SOUND_QUEUES), size: PAGE_SIZE } }
+fn sound_ring(sound: Memory) -> Memory needs { Cpu } { Memory { start: get64(sound, SOUND_RING), size: SOUND_RING_SIZE } }
+fn sound_stream(sound: Memory) -> Memory needs { Cpu } { part_of(sound_registers(sound), get64(sound, SOUND_STREAM), STREAM_SIZE) }
+
+/// This runs once, as a thread, so that a problem here doesn't stop Ironworks.
+@export("blood_find_sound")
+pub fn blood_find_sound(_unused: u64) needs { Cpu, Place } {
+    let device = find_pci_device(SOUND_CLASS)
+    if device.size == 0 { return }
+    let registers = start_pci_device(device)
+    let abilities = if registers.size < SOUND_STREAMS { 0 } else { get16(registers, SOUND_ABILITIES) }
+    let stream = SOUND_STREAMS + (abilities >> 8 & 15) * STREAM_SIZE
+    if abilities >> 12 & 15 == 0 || part_or_none(registers, stream, STREAM_SIZE).size == 0 { return } // it can't play
+
+    let sound = shared_memory(PAGE_SIZE)
+    let queues = shared_memory(PAGE_SIZE)
+    let ring = shared_memory(SOUND_RING_SIZE)
+    if sound.size == 0 || queues.size == 0 || ring.size == 0 { return }
+    set64(sound, SOUND_REGISTERS, registers.start)
+    set64(sound, SOUND_REGISTERS_SIZE, registers.size)
+    set64(sound, SOUND_QUEUES, queues.start)
+    set64(sound, SOUND_RING, ring.start)
+    set64(sound, SOUND_STREAM, stream)
+    set64(sound, SOUND_MAKER, get32(device, PCI_ID))
+
+    // Start over. The codecs need a moment to say that they're there.
+    set32(registers, SOUND_CONTROL, 0)
+    let _ = wait_for_bits(registers, SOUND_CONTROL, 1, 0)
+    sleep_ms(1)
+    set32(registers, SOUND_CONTROL, 1)
+    if !wait_for_bits(registers, SOUND_CONTROL, 1, 1) { return }
+    sleep_ms(5)
+    set32(registers, SOUND_INTERRUPTS, 0)
+    if !start_sound_queues(sound) { return }
+
+    let codecs = get16(registers, SOUND_CODECS)
+    for codec: u64 in 0..15 {
+        if codecs >> codec & 1 == 1 && open_codec(sound, codec) {
+            set_up_stream(sound)
+            Cpu.finish_writes()
+            set_machine(SOUND, sound.start)
+            return
+        }
+    }
+}
+
+fn queue_size(code: u64) -> u64 { if code & 3 == 2 { 256 } else if code & 3 == 1 { 16 } else { 2 } }
+
+fn start_sound_queues(sound: Memory) -> bool needs { Cpu } {
+    let registers = sound_registers(sound)
+    let queues = sound_queues(sound)
+    set8(registers, ASK_CONTROL, 0)
+    set8(registers, ANSWER_CONTROL, 0)
+    write_address(registers, ASK_LOW, queues.start)
+    write_address(registers, ANSWER_LOW, queues.start + ANSWERS_AT)
+    set8(registers, ASK_SIZE, 2) // 256, or what it has if it can't do that
+    set8(registers, ANSWER_SIZE, 2)
+    set64(sound, ASK_COUNT, queue_size(get8(registers, ASK_SIZE)))
+    set64(sound, ANSWER_COUNT, queue_size(get8(registers, ANSWER_SIZE)))
+    // Back to the start. Some controllers never show that they did it, so don't insist.
+    set16(registers, ASK_READ, 0x8000)
+    sleep_ms(1)
+    set16(registers, ASK_READ, 0)
+    sleep_ms(1)
+    set16(registers, ASK_WRITTEN, 0)
+    set16(registers, ANSWER_WRITTEN, 0x8000)
+    set16(registers, ANSWER_INTERRUPT, 1)
+    set8(registers, ASK_CONTROL, 2)
+    set8(registers, ANSWER_CONTROL, 3) // with news of answers, or QEMU stops after one. SOUND_INTERRUPTS keeps it from interrupting
+    get16(registers, ASK_READ) & 0xff == 0
+}
+
+/// Sends a command to a part of a codec, and returns the answer. It's 0 if there's none.
+fn ask_codec(sound: Memory, codec: u64, part: u64, command: u64) -> u64 needs { Cpu } {
+    if get64(sound, SOUND_STUCK) == 1 { return 0 }
+    let registers = sound_registers(sound)
+    let queues = sound_queues(sound)
+    let at = (get64(sound, ASK_AT) + 1) % get64(sound, ASK_COUNT)
+    set32(queues, at * 4, (codec & 15) << 28 | (part & 0x7f) << 20 | command & 0xfffff)
+    Cpu.finish_writes()
+    set16(registers, ASK_WRITTEN, at)
+    set64(sound, ASK_AT, at)
+
+    let start = Cpu.clock()
+    while Cpu.clock() - start < Cpu.clock_speed() / 4 {
+        let read = get64(sound, ANSWER_AT)
+        if get16(registers, ANSWER_WRITTEN) & 0xff == read {
+            if Cpu.clock() - start > Cpu.clock_speed() / 1000 { sleep_ms(1) }
+            continue
+        }
+        Cpu.finish_writes() // don't read the answer itself early
+        let next = (read + 1) % get64(sound, ANSWER_COUNT)
+        let answer = get32(queues, ANSWERS_AT + next * 8)
+        let about = get32(queues, ANSWERS_AT + next * 8 + 4)
+        set64(sound, ANSWER_AT, next)
+        set8(registers, ANSWER_STATE, 5) // we've seen it
+        if about & 0x10 == 0 && about & 15 == codec { return answer } // not news that we didn't ask for
+    }
+    set64(sound, SOUND_STUCK, 1)
+    0
+}
+
+/// Gets our stream ready to play the ring over and over.
+fn set_up_stream(sound: Memory) needs { Cpu } {
+    let stream = sound_stream(sound)
+    let pieces = part_of(sound_queues(sound), PIECES_AT, SOUND_RING_SIZE / SOUND_RING_PIECE * 16)
+    for i: u64 in 0..SOUND_RING_SIZE / SOUND_RING_PIECE {
+        set64(pieces, i * 16, get64(sound, SOUND_RING) + i * SOUND_RING_PIECE)
+        set64(pieces, i * 16 + 8, SOUND_RING_PIECE)
+    }
+    Cpu.finish_writes()
+    set8(stream, STREAM_CONTROL, STREAM_RESET)
+    let _ = wait_for_bits(stream, STREAM_CONTROL, STREAM_RESET, STREAM_RESET)
+    set8(stream, STREAM_CONTROL, 0)
+    let _ = wait_for_bits(stream, STREAM_CONTROL, STREAM_RESET, 0)
+    set8(stream, STREAM_NUMBER, OUR_STREAM << 4)
+    set32(stream, STREAM_LENGTH, SOUND_RING_SIZE)
+    set16(stream, STREAM_LAST, SOUND_RING_SIZE / SOUND_RING_PIECE - 1)
+    set16(stream, STREAM_FORMAT, OUR_FORMAT)
+    write_address(stream, STREAM_LIST, pieces.start)
+}
+
+/// Waits for our turn to play. Returns nothing if there's no sound here. Always call done_with_sound
+/// afterwards, even if something went wrong in between.
+fn begin_sound() -> Memory needs { Cpu, Place } {
+    let sound = sound_record()
+    if sound.size == 0 { return sound }
+    take_turn(sound.start + SOUND_TURN)
+    set_up_stream(sound) // from the start of the ring
+    clear(sound_ring(sound))
+    for what in [SOUND_WRITTEN, SOUND_PLAYED, SOUND_LAST_POSITION, SOUND_RUNNING, SOUND_GAPS] { set64(sound, what, 0) }
+    sound
+}
+
+/// Stops at once, and lets others play. Does nothing if it isn't our turn.
+fn done_with_sound() needs { Cpu, Place } {
+    let sound = sound_record()
+    if sound.size == 0 || get64(sound, SOUND_TURN) != this_owner() + 1 { return }
+    set8(sound_stream(sound), STREAM_CONTROL, 0)
+    end_turn(sound.start + SOUND_TURN)
+}
+
+/// Works out how much has been played. Call it at least every 100 ms, or it misses a whole round.
+fn look_at_position(sound: Memory) needs { Cpu } {
+    if get64(sound, SOUND_RUNNING) == 0 { return }
+    let position = get32(sound_stream(sound), STREAM_POSITION) % SOUND_RING_SIZE
+    let moved = (position + SOUND_RING_SIZE - get64(sound, SOUND_LAST_POSITION)) % SOUND_RING_SIZE
+    set64(sound, SOUND_LAST_POSITION, position)
+    let played = get64(sound, SOUND_PLAYED) + moved
+    set64(sound, SOUND_PLAYED, played)
+    if played > get64(sound, SOUND_WRITTEN) { // it has overtaken us, so go on a little ahead of it
+        set64(sound, SOUND_WRITTEN, (played + SOUND_RING_PIECE) / 4 * 4)
+        set64(sound, SOUND_GAPS, get64(sound, SOUND_GAPS) + 1)
+    }
+}
+
+fn run_sound(sound: Memory) needs { Cpu } {
+    if get64(sound, SOUND_RUNNING) == 1 { return }
+    Cpu.finish_writes()
+    set64(sound, SOUND_RUNNING, 1)
+    set8(sound_stream(sound), STREAM_CONTROL, STREAM_RUN)
+}
+
+/// Waits until at most `most` bytes are still to be played. Returns false if the controller stopped.
+fn wait_for_sound(sound: Memory, most: u64) -> bool needs { Cpu } {
+    let since = Cpu.clock()
+    let before = get64(sound, SOUND_PLAYED)
+    while true {
+        look_at_position(sound)
+        let played = get64(sound, SOUND_PLAYED)
+        if get64(sound, SOUND_WRITTEN) - played <= most { return true }
+        run_sound(sound)
+        if played != before { since = Cpu.clock(); before = played }
+        if Cpu.clock() - since > Cpu.clock_speed() { return false }
+        sleep_ms(4)
+    }
+    false
+}
+
+/// Plays what's in `from`, whole pairs, after what came before. Returns once it's in the ring, which is
+/// before you hear it. Returns false if the controller has stopped.
+fn play_sound(sound: Memory, from: Memory) -> bool needs { Cpu } {
+    let done: u64 = 0
+    while done < from.size {
+        let size = if from.size - done < SOUND_RING_PIECE { from.size - done } else { SOUND_RING_PIECE }
+        if !wait_for_sound(sound, SOUND_RING_SIZE - SOUND_RING_MARGIN - size) { return false }
+        let at = get64(sound, SOUND_WRITTEN) % SOUND_RING_SIZE
+        if size > SOUND_RING_SIZE - at { size = SOUND_RING_SIZE - at }
+        copy_into(sound_ring(sound), at, part_of(from, done, size))
+        Cpu.finish_writes()
+        set64(sound, SOUND_WRITTEN, get64(sound, SOUND_WRITTEN) + size)
+        done += size
+    }
+    true
+}
+
+/// Waits until everything has been heard. Silence follows it, or the ring would start to repeat.
+fn finish_sound(sound: Memory) -> bool needs { Cpu, Place } {
+    let end = get64(sound, SOUND_WRITTEN)
+    let silence = take_memory(SOUND_RING_PIECE)
+    if silence.size == 0 { return false }
+    clear(silence)
+    let worked = true
+    while worked && get64(sound, SOUND_PLAYED) < end + SOUND_RING_MARGIN * 4 { worked = play_sound(sound, silence) }
+    return_memory(silence)
+    worked
+}

@@ -1,0 +1,139 @@
+/// The sound codec: the chip that turns numbers into sound, and has the plugs.
+///
+/// It's made of numbered parts that are wired together: plugs, mixers, switches, and converters, which
+/// make the sound. Each machine wires them differently, so look for a way from a plug back to a
+/// converter, then open everything along it.
+namespace ironworks
+
+// Questions about a part. They're a command with the number of what to tell.
+const TELL: u64 = 0xf0000
+const ABOUT_PARTS: u64 = 0x04
+const ABOUT_GROUP: u64 = 0x05
+const ABOUT_KIND: u64 = 0x09
+const ABOUT_PLUG: u64 = 0x0c
+const ABOUT_GAIN_IN: u64 = 0x0d
+const ABOUT_WIRES: u64 = 0x0e
+const ABOUT_GAIN_OUT: u64 = 0x12
+const TELL_WIRE: u64 = 0xf0200
+const TELL_SETTING: u64 = 0xf1c00 // what the maker of the machine says is plugged in there
+
+const PICK_WIRE: u64 = 0x70100
+const SWITCH_ON: u64 = 0x70500
+const TAKE_STREAM: u64 = 0x70600
+const TAKE_FORMAT: u64 = 0x20000
+const SET_PLUG: u64 = 0x70700
+const SET_AMPLIFIER: u64 = 0x70c00
+const SET_GAIN: u64 = 0x30000
+
+const PART_CONVERTER: u64 = 0
+const PART_MIXER: u64 = 2
+const PART_SWITCH: u64 = 3
+const PART_PLUG: u64 = 4
+
+const PLUG_LINE: u64 = 0
+const PLUG_SPEAKER: u64 = 1
+const PLUG_HEADPHONES: u64 = 2
+
+const LONGEST_WAY: u64 = 5
+const MOST_PARTS_SEEN: u64 = 300 // so that strange wiring can't keep us busy for long
+
+fn ask_about(sound: Memory, codec: u64, part: u64, what: u64) -> u64 needs { Cpu } { ask_codec(sound, codec, part, TELL | what) }
+
+/// The first part inside this one, and the number after the last.
+fn parts_inside(sound: Memory, codec: u64, part: u64) -> (u64, u64) needs { Cpu } {
+    let answer = ask_about(sound, codec, part, ABOUT_PARTS)
+    let first = answer >> 16 & 0xff
+    let end = first + (answer & 0xff)
+    if first == 0 { (0, 0) } else { (first, if end > 128 { 128 } else { end }) }
+}
+
+/// Finds the best plug and makes it ready to play. Returns false if there's no way to play with this codec.
+fn open_codec(sound: Memory, codec: u64) -> bool needs { Cpu } {
+    set64(sound, SOUND_VISITS, MOST_PARTS_SEEN)
+    let (first_group, last_group) = parts_inside(sound, codec, 0)
+    for group: u64 in first_group..last_group {
+        if ask_about(sound, codec, group, ABOUT_GROUP) & 0xff != 1 { continue } // such as a modem
+        let _ = ask_codec(sound, codec, group, SWITCH_ON)
+        let (first, end) = parts_inside(sound, codec, group)
+        for plug in [PLUG_LINE, PLUG_SPEAKER, PLUG_HEADPHONES] {
+            for part: u64 in first..end {
+                if ask_about(sound, codec, part, ABOUT_KIND) >> 20 & 15 != PART_PLUG { continue }
+                let setting = ask_codec(sound, codec, part, TELL_SETTING)
+                if setting >> 30 == 1 || setting >> 20 & 15 != plug { continue } // nothing there, or something else
+                let abilities = ask_about(sound, codec, part, ABOUT_PLUG)
+                if abilities & 0x10 == 0 { continue } // only for recording
+                let converter = open_way(sound, codec, group, part, 0)
+                if converter == 0 { continue }
+                let _ = ask_codec(sound, codec, part, SET_PLUG | 0x40 | if plug == PLUG_HEADPHONES { 0x80 } else { 0 })
+                if abilities & 0x10000 != 0 { let _ = ask_codec(sound, codec, part, SET_AMPLIFIER | 2) }
+                let _ = ask_codec(sound, codec, converter, TAKE_FORMAT | OUR_FORMAT)
+                let _ = ask_codec(sound, codec, converter, TAKE_STREAM | OUR_STREAM << 4)
+                set64(sound, SOUND_CODEC, codec)
+                set64(sound, SOUND_CONVERTER, converter)
+                set64(sound, SOUND_PLUG, plug)
+                return get64(sound, SOUND_STUCK) == 0
+            }
+        }
+    }
+    false
+}
+
+/// Follows the wires from a part to a converter, and opens the parts along the way. Returns the converter, or 0.
+fn open_way(sound: Memory, codec: u64, group: u64, part: u64, steps: u64) -> u64 needs { Cpu } {
+    let left = get64(sound, SOUND_VISITS)
+    if left == 0 || steps > LONGEST_WAY || part == 0 || part > 127 { return 0 }
+    set64(sound, SOUND_VISITS, left - 1)
+    let about = ask_about(sound, codec, part, ABOUT_KIND)
+    let kind = about >> 20 & 15
+    if about & 0x200 != 0 { return 0 } // digital, which has no volume
+    if kind == PART_CONVERTER {
+        open_part(sound, codec, group, part, about, 0)
+        return part
+    }
+    if kind != PART_MIXER && kind != PART_SWITCH && !(kind == PART_PLUG && steps == 0) || about & 0x100 == 0 { return 0 }
+
+    // The list of wires. An entry with its top bit set means all the parts from the one before it.
+    let wires = ask_about(sound, codec, part, ABOUT_WIRES)
+    let count = wires & 0x7f
+    let bits: u64 = if wires & 0x80 == 0 { 8 } else { 16 }
+    let wire: u64 = 0
+    let before: u64 = 0
+    for i: u64 in 0..count {
+        let in_answer = 32 / bits
+        let four = ask_codec(sound, codec, part, TELL_WIRE | i / in_answer * in_answer)
+        let entry = four >> (i % in_answer * bits) & ((1 << bits) - 1)
+        let to = entry & ((1 << (bits - 1)) - 1)
+        let from = if entry >> (bits - 1) == 1 && before < to && i > 0 { before + 1 } else { to }
+        before = to
+        if to > 127 { return 0 }
+        for next: u64 in from..to + 1 {
+            let converter = open_way(sound, codec, group, next, steps + 1)
+            if converter != 0 {
+                if kind != PART_MIXER && (count > 1 || from < to) { let _ = ask_codec(sound, codec, part, PICK_WIRE | wire & 0xff) }
+                open_part(sound, codec, group, part, about, wire)
+                return converter
+            }
+            wire += 1
+        }
+    }
+    0
+}
+
+/// Switches a part on, and lets sound through as loud as it came in.
+fn open_part(sound: Memory, codec: u64, group: u64, part: u64, about: u64, wire: u64) needs { Cpu } {
+    if about & 0x400 != 0 { let _ = ask_codec(sound, codec, part, SWITCH_ON) }
+    let gains = if about & 8 != 0 { part } else { group } // who knows about its gain
+    if about & 4 != 0 {
+        let _ = ask_codec(sound, codec, part, SET_GAIN | 0xb000 | plain_gain(ask_about(sound, codec, gains, ABOUT_GAIN_OUT)))
+    }
+    if about & 2 != 0 {
+        let _ = ask_codec(sound, codec, part, SET_GAIN | 0x7000 | (wire & 15) << 8 | plain_gain(ask_about(sound, codec, gains, ABOUT_GAIN_IN)))
+    }
+}
+
+/// The gain that makes it neither louder nor quieter.
+fn plain_gain(about: u64) -> u64 {
+    let same = about & 0x7f
+    let most = about >> 8 & 0x7f
+    if same > most { most } else { same }
+}
