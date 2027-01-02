@@ -154,7 +154,7 @@ always does, and also needs Homebrew's `llvm@23` and Rust: our compiler and link
 
 ## Windows
 
-Ironworks starts by asking who you are: see People, below. After that, a terminal opens, and Ctrl-N opens more, up to six.
+Ironworks starts by asking who you are: see People, below. After that, a terminal opens, and Ctrl-N opens more, up to 14.
 `exit` closes it, and `logout` closes them all and asks again who you are.
 
 The drop at the top left opens a menu: About Ironworks, System Settings (the program `admin`), New Terminal, Restart, Shut Down,
@@ -367,7 +367,7 @@ Without that file, `git push` asks for the token, doesn't show it and doesn't sa
 
 `get`, `git`, `login`, `browser` and `browse` aren't made by `./run.sh`. `tools/secure/build.sh` makes the first two and `login`, and `tools/browser/build.sh` the others. Put them in `/bin`, with `library/certificates.pem`.
 
-`fetch.blood` is the example to copy: `connect`, `send_data`, `wait_for_data`, then `hang_up`.
+`fetch.blood` is the example to copy: `take_connection`, `open_connection`, `add_to_send`, `take_arrived`, then `let_go_of_connection`. `docs/userland.md` says how fast it is.
 
 Like disks, the network needs UEFI, so not plain `./run.sh`.
 
@@ -576,7 +576,7 @@ wait for them and stop them. When it ends, whatever it started is stopped too, a
 `programs/time.blood`.
 
 Programs are ordinary Blood, with lists, maps and tasks. If one fails a safety check, it says where, and ends. It can have
-64 threads, and ask for as much memory as there is. Memory only counts once it's used, and a little is kept back for the
+256 threads, and ask for as much memory as there is. Memory only counts once it's used, and a little is kept back for the
 kernel. What a program has finished with goes back while it runs, apart from some it keeps to use again.
 
 What a program writes is saved when it closes the file or ends. If it crashes or you stop it first, the file stays as
@@ -655,7 +655,7 @@ programs, which use handles instead. `docs/userland.md` has the plan for what co
 - If the whole machine stops because of a CPU fault, only the serial port says why.
 - Only tested in QEMU's `virt` machine and in Parallels Desktop 27 on Apple Silicon, not on a real board.
 - USB works only when started through UEFI, so not with plain `./run.sh`, and not for devices behind a hub. Keyboards are treated as US ones.
-- It uses at most 63 GB of memory, one network card and one screen of up to 3840 by 2160, and there can be six terminals.
+- It uses at most 63 GB of memory, one network card and one screen of up to 3840 by 2160, and there can be 14 windows.
 - It doesn't look for devices behind PCI bridges, which real computers have.
 - Blood doesn't support bare metal, so a new Blood version may need new stand-ins in `kernel/runtime/system.blood` and `programs/program.ld`.
 

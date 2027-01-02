@@ -64,7 +64,6 @@ as before.
 | `kernel/network/inbox.blood` | Packets waiting for a thread |
 | `kernel/network/dhcp.blood` | The network's record |
 | `kernel/network/names.blood` | The network's record |
-| `kernel/network/tcp.blood` | The network's record |
 | `kernel/network/packets.blood` | Hands a finished packet to the card |
 | `kernel/network/time_server.blood` | Says what its thread functions are |
 | `kernel/windows/settings.blood` | Says what its thread functions are |

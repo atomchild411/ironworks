@@ -3,6 +3,9 @@
 /// In messages, a name is a list of parts, each with its length before it, and a 0 at the end. To save
 /// space, the rest of a name can be a pointer to somewhere earlier in the message. A name can also be
 /// another way to say a second name, so the answer may take a few steps to follow.
+///
+/// We remember answers for as long as they say they're good, but only in memory. So a page that wants twenty things from one place asks
+/// once. If several threads want the same name, one asks and the others wait.
 namespace ironworks
 
 const NAME_PORT: u64 = 53
@@ -39,9 +42,84 @@ fn name_parts(text: Vec<u64>) -> Vec<u8> {
 
 fn lower_case(letter: u64) -> u64 { if letter >= 65 && letter <= 90 { letter + 32 } else { letter } }
 
+// The names we know. N_NAMES_LOCK protects them.
+const MOST_NAMES: u64 = 256
+const NAME_SIZE: u64 = 320
+const NAME_STATE: u64 = 0 // 0 if unused, or:
+const NAME_ASKED: u64 = 1 // some thread is asking
+const NAME_KNOWN: u64 = 2
+const NAME_ADDRESS: u64 = 8 // 0 if there's no such name
+const NAME_UNTIL: u64 = 16 // by the clock
+const NAME_LENGTH: u64 = 24
+const NAME_TEXT: u64 = 32 // as in messages
+const LONGEST_WAIT_FOR_NAME: u64 = 15 // seconds
+const SHORTEST_MEMORY: u64 = 10 // seconds
+const LONGEST_MEMORY: u64 = 3600
+const NOBODY_MEMORY: u64 = 30 // for names that don't exist
+
+fn known_name(i: u64) -> Memory needs { Cpu, Place } { part_of(Memory { start: get64(network_room(), N_NAMES), size: MOST_NAMES * NAME_SIZE }, i * NAME_SIZE, NAME_SIZE) }
+
+fn has_name(entry: Memory, parts: Vec<u8>) -> bool needs { Cpu } {
+    if get64(entry, NAME_STATE) == 0 || get64(entry, NAME_LENGTH) != parts.len() { return false }
+    for i: u64 in 0..parts.len() { if get8(entry, NAME_TEXT + i) != parts[i].to_u64() { return false } }
+    true
+}
+
+/// On another network, names can mean something else.
+fn forget_names() needs { Cpu, Place } {
+    let lock = machine(CONNECTIONS) + N_NAMES_LOCK
+    let saved = Cpu.lock(lock)
+    for i: u64 in 0..MOST_NAMES { set64(known_name(i), NAME_STATE, 0) }
+    Cpu.unlock(lock, saved)
+}
+
 fn look_up(card: u64, text: Vec<u64>) -> Lookup needs { Cpu, Place } {
     let parts = name_parts(text)
-    if parts.len() == 0 { return Lookup.NotAName }
+    if parts.len() == 0 || parts.len() > NAME_SIZE - NAME_TEXT { return Lookup.NotAName }
+    let lock = machine(CONNECTIONS) + N_NAMES_LOCK
+    while true {
+        let now = Cpu.clock()
+        let saved = Cpu.lock(lock)
+        let place: u64 = 0 // the name, or else the one that ends first
+        let is_there = false
+        for i: u64 in 0..MOST_NAMES {
+            if has_name(known_name(i), parts) { place = i; is_there = true; break }
+            let ends = if get64(known_name(i), NAME_STATE) == 0 { 0 } else { get64(known_name(i), NAME_UNTIL) }
+            if ends < if get64(known_name(place), NAME_STATE) == 0 { 0 } else { get64(known_name(place), NAME_UNTIL) } { place = i }
+        }
+        let entry = known_name(place)
+        let is_good = is_there && now < get64(entry, NAME_UNTIL)
+        let state = get64(entry, NAME_STATE)
+        let address = get64(entry, NAME_ADDRESS)
+        if !is_good {
+            set64(entry, NAME_STATE, NAME_ASKED)
+            set64(entry, NAME_UNTIL, now + Cpu.clock_speed() * LONGEST_WAIT_FOR_NAME)
+            set64(entry, NAME_LENGTH, parts.len())
+            for i: u64 in 0..parts.len() { set8(entry, NAME_TEXT + i, parts[i].to_u64()) }
+        }
+        Cpu.unlock(lock, saved)
+        if is_good && state == NAME_KNOWN { return if address == 0 { Lookup.NoSuchName } else { Lookup.Address(address) } }
+        if !is_good { break }
+        if is_program_ending(Cpu.this_thread()) { return Lookup.NoAnswer }
+        sleep_ms(1)
+    }
+
+    let seconds: u64 = 0
+    let answer = ask_for_name(card, parts, mut seconds)
+    let saved = Cpu.lock(lock)
+    for i: u64 in 0..MOST_NAMES {
+        let entry = known_name(i)
+        if !has_name(entry, parts) || get64(entry, NAME_STATE) != NAME_ASKED { continue }
+        set64(entry, NAME_STATE, if seconds == 0 { 0 } else { NAME_KNOWN })
+        set64(entry, NAME_ADDRESS, if answer is Lookup.Address(address) { address } else { 0 })
+        set64(entry, NAME_UNTIL, Cpu.clock() + Cpu.clock_speed() * seconds)
+    }
+    Cpu.unlock(lock, saved)
+    answer
+}
+
+/// Asks the name server. `seconds` becomes how long to remember the answer.
+fn ask_for_name(card: u64, parts: Vec<u8>, mut seconds: u64) -> Lookup needs { Cpu, Place } {
     let server = Cpu.load64(card + NET_NAME_SERVER)
     if server == 0 { return Lookup.NoAnswer }
     let to_card = find_card(card, server)
@@ -70,8 +148,8 @@ fn look_up(card: u64, text: Vec<u64>) -> Lookup needs { Cpu, Place } {
             match read_answer(message, id, parts) {
                 Lookup.NotAName => {} // not an answer to this. Keep waiting.
                 Lookup.NoAnswer => { break } // the server has a problem. Ask again.
-                Lookup.Address(address) => { close_inbox(inbox); return Lookup.Address(address) }
-                Lookup.NoSuchName => { close_inbox(inbox); return Lookup.NoSuchName }
+                Lookup.Address(address) => { close_inbox(inbox); seconds = answer_memory(message, parts); return Lookup.Address(address) }
+                Lookup.NoSuchName => { close_inbox(inbox); seconds = NOBODY_MEMORY; return Lookup.NoSuchName }
             }
         }
         close_inbox(inbox)
@@ -119,6 +197,19 @@ fn read_answer(m: Vec<u8>, id: u64, parts: Vec<u8>) -> Lookup {
         if !moved { break }
     }
     Lookup.NoSuchName // the name exists, but has no address of the kind we can use
+}
+
+/// For how many seconds a good answer may be remembered: the shortest of what its records say.
+fn answer_memory(m: Vec<u8>, parts: Vec<u8>) -> u64 {
+    let least = LONGEST_MEMORY
+    let at = read_name(m, NAME_START + NAME_HEADER).next + 4
+    for i: u64 in 0..number_at(m, NAME_START + 6, 2) {
+        let name = read_name(m, at)
+        if name.next == 0 || name.next + 10 > m.len() { break }
+        least = smaller(least, number_at(m, name.next + 4, 4))
+        at = name.next + 10 + number_at(m, name.next + 8, 2)
+    }
+    if least < SHORTEST_MEMORY { SHORTEST_MEMORY } else { least }
 }
 
 /// Reads a name in a message, following pointers. Only a few, or a loop would keep us here forever.

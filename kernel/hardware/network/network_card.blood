@@ -31,17 +31,38 @@ const NET_RECEIVED: u64 = 1048
 const NET_SENT: u64 = 1056
 // More follow in kernel/network/network.blood.
 
-const RECEIVE_BUFFERS: u64 = 64 // or as many as the card's queue holds, if that's less
+const NET_SEND_LOCK: u64 = 1184 // for the fields below and the sending queue. It may be taken while holding a connection's lock
+const NET_SEND_BUFFERS: u64 = 1192 // where frames are put together
+const NET_SEND_COUNT: u64 = 1200 // how many of those there are
+const NET_FREE: u64 = 1208 // the list of those nobody uses, and how many that is
+const NET_FREE_COUNT: u64 = 1216
+const NET_SEND_DONE: u64 = 1224 // frames the card is done with
+const NET_RUNG: u64 = 1232 // frames it has been told about
+const NET_RECEIVE_COUNT: u64 = 1240 // how many buffers there are to receive in
+
+const MOST_NET_BUFFERS: u64 = 1024 // in each direction, or as many as the card's queues hold
 const BUFFER_SIZE: u64 = 2048
+const FRAME_AT: u64 = 16 // where the frame starts in a buffer for sending. The card's notes come before it
+const NO_BUFFER: u64 = 0xffff
 const SHORTEST_FRAME: u64 = 60
 const LONGEST_FRAME: u64 = 1514
+
+/// A frame that came in, where the card put it. Nobody changes it until `give_back_frame`, if the card keeps to the rules. So
+/// don't rely on reading the same twice.
+@derive(Copy)
+struct Arrived { number: u64, frame: Memory }
 
 fn receive_queue(card: u64) -> Memory { part_of(record_at(card), RECEIVE_QUEUE, VQ_RECORD) }
 fn send_queue(card: u64) -> Memory { part_of(record_at(card), SEND_QUEUE, VQ_RECORD) }
 
 /// One of the buffers that frames arrive in.
 fn receive_buffer(card: u64, number: u64) -> Memory needs { Cpu } {
-    let all = Memory { start: get64(record_at(card), NET_BUFFERS), size: RECEIVE_BUFFERS * BUFFER_SIZE }
+    let all = Memory { start: get64(record_at(card), NET_BUFFERS), size: get64(record_at(card), NET_RECEIVE_COUNT) * BUFFER_SIZE }
+    part_of(all, number * BUFFER_SIZE, BUFFER_SIZE)
+}
+
+fn send_buffer(card: u64, number: u64) -> Memory needs { Cpu } {
+    let all = Memory { start: get64(record_at(card), NET_SEND_BUFFERS), size: get64(record_at(card), NET_SEND_COUNT) * BUFFER_SIZE }
     part_of(all, number * BUFFER_SIZE, BUFFER_SIZE)
 }
 
@@ -54,13 +75,10 @@ fn start_network_card() -> u64 needs { Cpu, Place } {
         if id != NETWORK_CARD_ID && id != NETWORK_CARD_OLD_ID { continue }
 
         let record = new_controller()
-        let buffers = shared_memory(RECEIVE_BUFFERS * BUFFER_SIZE)
-        if record.size == 0 || buffers.size == 0 { return 0 }
-        set64(record, NET_BUFFERS, buffers.start)
+        if record.size == 0 { return 0 }
         let card = record.start
         let good = if find_virtio_place(device, VIRTIO_SETUP) != 0 { start_new_card(device, card) } else { start_old_card(device, card) }
-        if !good { return 0 }
-        for b: u64 in 0..smaller(RECEIVE_BUFFERS, get64(receive_queue(card), VQ_SIZE)) { offer_buffer(card, b) }
+        if !good || !make_net_buffers(card) { return 0 }
         return card
     }
     0
@@ -69,8 +87,8 @@ fn start_network_card() -> u64 needs { Cpu, Place } {
 fn start_new_card(device: Memory, card: u64) -> bool needs { Cpu, Place } {
     let virtio = start_virtio(device, HAS_ADDRESS)
     if virtio.details.size < 6 || accepted_features(virtio) & HAS_ADDRESS == 0 { return false }
-    if !start_virtio_queue(virtio, 0, receive_queue(card), LONG_QUEUE) { return false }
-    if !start_virtio_queue(virtio, 1, send_queue(card), LONG_QUEUE) { return false }
+    if !start_virtio_queue(virtio, 0, receive_queue(card), LARGEST_QUEUE) { return false }
+    if !start_virtio_queue(virtio, 1, send_queue(card), LARGEST_QUEUE) { return false }
     set8(virtio.setup, VIRTIO_STATUS, WORKING)
     set64(record_at(card), NET_NOTES, 12)
     set64(record_at(card), NET_CARD_ADDRESS, get_big(virtio.details, 0, 6))
@@ -99,48 +117,131 @@ fn start_old_queue(registers: Memory, number: u64, queue: Memory) -> bool needs 
     true
 }
 
-/// Lets the card put a frame in one of the buffers.
-fn offer_buffer(card: u64, number: u64) needs { Cpu } {
-    let queue = receive_queue(card)
-    describe_piece(queue_pieces(queue), number * PIECE_SIZE, receive_buffer(card, number), true)
-    hand_over(queue, number)
+/// Each frame we send takes two pieces of the queue, because old cards want their notes in a piece of their own.
+fn make_net_buffers(card: u64) -> bool needs { Cpu, Place } {
+    let record = record_at(card)
+    let incoming = smaller(MOST_NET_BUFFERS, get64(receive_queue(card), VQ_SIZE))
+    let outgoing = smaller(MOST_NET_BUFFERS, get64(send_queue(card), VQ_SIZE) / 2)
+    let received = shared_memory(incoming * BUFFER_SIZE)
+    let sending = shared_memory(outgoing * BUFFER_SIZE)
+    let free = shared_memory(outgoing * 2)
+    if received.size == 0 || sending.size == 0 || free.size == 0 { return false }
+    set64(record, NET_BUFFERS, received.start)
+    set64(record, NET_RECEIVE_COUNT, incoming)
+    set64(record, NET_SEND_BUFFERS, sending.start)
+    set64(record, NET_SEND_COUNT, outgoing)
+    set64(record, NET_FREE, free.start)
+    set64(record, NET_FREE_COUNT, outgoing)
+    for i: u64 in 0..outgoing { set16(free, i * 2, i) }
+    for i: u64 in 0..incoming { give_back_frame(card, i) }
+    ring_bell(receive_queue(card))
+    true
 }
 
-/// The next frame that arrived, or an empty list. Only the network thread calls this. It copies the
-/// frame, so the card can't change it any more.
-fn receive_frame(card: u64) -> Vec<u8> needs { Cpu, Place } {
-    let frame: Vec<u8> = []
+/// Lets the card put another frame in this buffer. It may not notice before `ring_bell`.
+fn give_back_frame(card: u64, number: u64) needs { Cpu } {
     let queue = receive_queue(card)
-    let taken = get64(record_at(card), NET_RECEIVED)
+    describe_piece(queue_pieces(queue), number * PIECE_SIZE, receive_buffer(card, number), true)
+    hand_over_quietly(queue, number)
+}
+
+/// The next frame that arrived, which may be too short to mean anything. None if `number` is NO_BUFFER. Only the network thread
+/// calls this, and gives each one back.
+fn next_frame(card: u64) -> Arrived needs { Cpu, Place } {
+    let none = Arrived { number: NO_BUFFER, frame: no_memory() }
+    let record = record_at(card)
+    let queue = receive_queue(card)
+    let taken = get64(record, NET_RECEIVED)
     let done = queue_done(queue)
-    if get16(done, 2) == taken & 0xffff { return frame }
+    if get16(done, 2) == taken & 0xffff { return none }
     Cpu.finish_writes() // don't read the entry itself early
 
     let entry = 4 + taken % get64(queue, VQ_SIZE) * 8
     let number = get32(done, entry)
     let size = smaller(get32(done, entry + 4), BUFFER_SIZE)
-    set64(record_at(card), NET_RECEIVED, taken + 1)
-    if number >= RECEIVE_BUFFERS { return frame }
-    let buffer = receive_buffer(card, number)
-    for i: u64 in get64(record_at(card), NET_NOTES)..size { frame.push(get8(buffer, i).to_u8()) }
-    offer_buffer(card, number)
-    count_activity(ACTIVITY_RECEIVED, frame.len())
-    frame
+    set64(record, NET_RECEIVED, taken + 1)
+    if number >= get64(record, NET_RECEIVE_COUNT) { return none }
+    let notes = get64(record, NET_NOTES)
+    if size <= notes { return Arrived { number: number, frame: no_memory() } }
+    count_activity(ACTIVITY_RECEIVED, size - notes)
+    Arrived { number: number, frame: part_of(receive_buffer(card, number), notes, size - notes) }
 }
 
-/// Sends a frame, and waits until the card has taken it.
+// ---- Sending ----
+//
+// Take a buffer, put the frame at FRAME_AT in it, post it, and ring the bell once after the last. Nobody waits for the card: a
+// buffer is used again once the card is done with it.
+
+/// A buffer for a frame, or NO_BUFFER if the card hasn't got round to sending the others.
+fn take_send_buffer(card: u64) -> u64 needs { Cpu } {
+    let record = record_at(card)
+    let queue = send_queue(card)
+    let count = get64(record, NET_SEND_COUNT)
+    let free = Memory { start: get64(record, NET_FREE), size: count * 2 }
+    let saved = Cpu.lock(card + NET_SEND_LOCK)
+    let left = get64(record, NET_FREE_COUNT)
+    let seen = get64(record, NET_SEND_DONE)
+    let done = queue_done(queue)
+    let tries: u64 = 0
+    while get16(done, 2) != seen & 0xffff && tries < count {
+        Cpu.finish_writes()
+        let number = get32(done, 4 + seen % get64(queue, VQ_SIZE) * 8) / 2
+        seen += 1
+        tries += 1
+        if number < count && left < count { set16(free, left * 2, number); left += 1 }
+    }
+    set64(record, NET_SEND_DONE, seen)
+    let number = NO_BUFFER
+    if left > 0 { left = left - 1; number = get16(free, left * 2) }
+    set64(record, NET_FREE_COUNT, left)
+    Cpu.unlock(card + NET_SEND_LOCK, saved)
+    number
+}
+
+/// Sends the frame in a buffer that take_send_buffer gave.
+fn post_frame(card: u64, number: u64, frame_size: u64) needs { Cpu, Place } {
+    let record = record_at(card)
+    let queue = send_queue(card)
+    let buffer = send_buffer(card, number)
+    let notes = part_of(buffer, 0, get64(record, NET_NOTES))
+    clear(notes)
+    let size = if frame_size < SHORTEST_FRAME { SHORTEST_FRAME } else { frame_size }
+    if size > frame_size { clear(part_of(buffer, FRAME_AT + frame_size, size - frame_size)) }
+    let pieces = queue_pieces(queue)
+    let at = number * 2 * PIECE_SIZE
+    describe_piece(pieces, at, notes, false)
+    set16(pieces, at + 12, PIECE_HAS_NEXT)
+    set16(pieces, at + 14, number * 2 + 1)
+    describe_piece(pieces, at + PIECE_SIZE, part_of(buffer, FRAME_AT, size), false)
+    let saved = Cpu.lock(card + NET_SEND_LOCK)
+    hand_over_quietly(queue, number * 2)
+    set64(record, NET_SENT, get64(record, NET_SENT) + 1)
+    Cpu.unlock(card + NET_SEND_LOCK, saved)
+    count_activity(ACTIVITY_SENT, frame_size)
+}
+
+/// Tells the card about the frames that were posted.
+fn ring_send_bell(card: u64) needs { Cpu } {
+    let record = record_at(card)
+    let queue = send_queue(card)
+    let saved = Cpu.lock(card + NET_SEND_LOCK)
+    let is_new = get64(record, NET_RUNG) != get64(queue, VQ_COUNT)
+    set64(record, NET_RUNG, get64(queue, VQ_COUNT))
+    Cpu.unlock(card + NET_SEND_LOCK, saved)
+    if is_new { ring_bell(queue) }
+}
+
+/// Sends one frame. Don't call this while holding a lock.
 fn send_frame(card: u64, frame: Vec<u8>) -> bool needs { Cpu, Place } {
     if frame.len() > LONGEST_FRAME { return false }
-    let record = record_at(card)
-    claim(record)
-    let notes = get64(record, NET_NOTES)
-    let buffer = controller_buffer(record)
-    clear(buffer)
-    for i: u64 in 0..frame.len() { set8(buffer, notes + i, frame[i].to_u64()) }
-    add_piece(send_queue(card), part_of(buffer, 0, notes), false)
-    add_piece(send_queue(card), part_of(buffer, notes, if frame.len() < SHORTEST_FRAME { SHORTEST_FRAME } else { frame.len() }), false)
-    let good = send_request(send_queue(card))
-    if good { set64(record, NET_SENT, get64(record, NET_SENT) + 1); count_activity(ACTIVITY_SENT, frame.len()) }
-    let_go(record)
-    good
+    for tries: u64 in 0..100 {
+        let number = take_send_buffer(card)
+        if number == NO_BUFFER { sleep_ms(1); continue }
+        let buffer = send_buffer(card, number)
+        for i: u64 in 0..frame.len() { set8(buffer, FRAME_AT + i, frame[i].to_u64()) }
+        post_frame(card, number, frame.len())
+        ring_send_bell(card)
+        return true
+    }
+    false
 }

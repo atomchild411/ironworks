@@ -46,7 +46,6 @@ const DESKTOP_READY: u64 = 184 // 1 once we know the settings. Before that, the 
 const SETTINGS_SAVED: u64 = 192 // what picked_settings() said when they were last loaded or saved
 const KEYS_HELD: u64 = 200 // Shift and so on, as the USB keyboard says it
 const SERIAL_PICKED: u64 = 208 // SERIAL_ON or SERIAL_OFF, or 0 if nobody picked one. Then it's on
-const WINDOW_ORDER: u64 = 216 // terminal numbers, from back to front. There's room for all of them
 const OFF_WANTED: u64 = 312 // SHUT_DOWN or RESTART once somebody picked that. It happens when the windows have closed
 // For the screensaver and the lock: see lock.blood.
 const LOCKED: u64 = 320 // 1 while the screen is locked
@@ -62,7 +61,8 @@ const DISPLAY_PAGE_WANTED: u64 = 392 // 1 if System Settings should start with t
 const VOLUME_PICKED: u64 = 400 // from 0 to 100, plus 1. 0 if nobody picked one: see volume.blood
 const MUTED: u64 = 408 // 1 if there should be no sound
 const VOLUME_NOTE: u64 = 416 // 1 to hear how loud it is now
-const DESKTOP_SIZE: u64 = 424 // boot/cpu.S has this number too
+const WINDOW_ORDER: u64 = 424 // terminal numbers, from back to front. There's room for MOST_TERMINALS of them
+const DESKTOP_SIZE: u64 = 552 // boot/cpu.S has this number too
 
 const SERIAL_ON: u64 = 1
 const SERIAL_FOR_CRASH: u64 = 3 // the kernel has crashed, and says so there

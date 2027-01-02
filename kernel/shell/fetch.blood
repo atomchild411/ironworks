@@ -64,8 +64,11 @@ fn fetch_command(card: u64, whole: Vec<u64>, from: u64) needs { Cpu, Place } {
     let start = Cpu.clock()
     let page: Vec<u8> = []
     let complete = false
-    let c = connect(card, to, web.port, 0)
-    if c.trouble is Trouble.None {
+    let c = take_connection(0, web.port)
+    if c.size == 0 { print("There are too many connections already, or too little memory.\n"); return }
+    open_connection(card, c, fine(to))
+    let trouble = wait_for_server(c, CAN_WRITE)
+    if trouble == FETCH_FINE {
         let request: Vec<u8> = []
         push_text(mut request, "GET ")
         push_keys(mut request, web.path)
@@ -76,17 +79,15 @@ fn fetch_command(card: u64, whole: Vec<u64>, from: u64) needs { Cpu, Place } {
             push_digits(mut request, web.port)
         }
         push_text(mut request, "\r\nUser-Agent: Ironworks\r\nAccept: */*\r\nConnection: close\r\n\r\n")
-        if send_data(mut c, request) { complete = show_page(mut c, start, saving, mut page) }
+        let data = memory_from(request)
+        if data.size > 0 { let _ = add_to_send(c, data); return_memory(data) } // it always fits
+        complete = show_page(c, start, saving, mut page, mut trouble)
     }
-    let trouble = c.trouble
-    hang_up(mut c)
-    match trouble {
-        Trouble.None => {}
-        Trouble.NoAnswer => { print("The server doesn't answer.\n") }
-        Trouble.Refused => { print("Nothing at that address accepts connections on that port.\n") }
-        Trouble.CutOff => { print("The server cut the connection off.\n") }
-        Trouble.Stopped => { let _ = read_key(); print("Stopped.\n") }
-    }
+    let_go_of_connection(c)
+    if trouble == ANSWER_NO_REPLY { print("The server doesn't answer.\n") }
+    if trouble == ANSWER_REFUSED { print("Nothing at that address accepts connections on that port.\n") }
+    if trouble == ANSWER_CUT_OFF { print("The server cut the connection off.\n") }
+    if trouble == FETCH_STOPPED { let _ = read_key(); print("Stopped.\n") }
     if !saving { return }
     if !complete { print("Not saved, because that isn't the whole page.\n"); return }
     let problem = save_file(file, page)
@@ -98,19 +99,38 @@ fn push_digits(mut data: Vec<u8>, n: u64) {
     data.push((48 + n % 10).to_u8())
 }
 
+const FETCH_FINE: u64 = 0
+const FETCH_STOPPED: u64 = 0xffffffff // by a key
+
+/// Waits until the connection can do this. Any key stops it, and so does half a minute without news.
+fn wait_for_server(c: Memory, wanted: u64) -> u64 needs { Cpu, Place } {
+    let start = Cpu.clock()
+    while ms_since(start) < 30000 {
+        let state = wait_for_connection(c, wanted, 50000000)
+        if state.problem == ANSWER_FINE { return if state.result & wanted != 0 { FETCH_FINE } else { get64(c, C_TROUBLE) } }
+        if key_is_waiting() { return FETCH_STOPPED }
+    }
+    ANSWER_NO_REPLY
+}
+
 /// Shows the start of the page as it arrives, and counts the rest. Or if `saving`, puts it in `page`.
 /// Returns whether we got all of what we asked for.
-fn show_page(mut c: Connection, start: u64, saving: bool, mut page: Vec<u8>) -> bool needs { Cpu, Place } {
+fn show_page(c: Memory, start: u64, saving: bool, mut page: Vec<u8>, mut trouble: u64) -> bool needs { Cpu, Place } {
     let header: Vec<u8> = []
     let in_header = true
     let expected: u64 = NOT_SAID
     let size: u64 = 0
     let crc: u64 = 0xffffffff
     let last: u64 = 10
-    while wait_for_data(mut c) {
-        let data = c.data.clone()
-        c.data = []
-        c.owes_answer = true // there's room again
+    let has_ended = false
+    let room = take_memory(0x10000)
+    if room.size == 0 { print("There isn't enough memory.\n"); return false }
+    while true {
+        trouble = wait_for_server(c, CAN_READ)
+        if trouble != FETCH_FINE { break }
+        let taken = take_arrived(c, room)
+        if taken.count == 0 { has_ended = taken.has_ended; trouble = taken.trouble; break }
+        let data = list_from(part_of(room, 0, taken.count))
         let at: u64 = 0
         while in_header && at < data.len() {
             header.push(data[at])
@@ -121,12 +141,13 @@ fn show_page(mut c: Connection, start: u64, saving: bool, mut page: Vec<u8>) -> 
                 show_header(header)
             } else if header.len() > LONGEST_HEADER {
                 print("That isn't a web server, or it's a very talkative one.\n")
+                return_memory(room)
                 return false
             }
         }
         let shown = smaller(data.len() - at, MOST_SHOWN - smaller(size, MOST_SHOWN))
         if saving {
-            if page.len() + data.len() > memory_left() / 4 { print("There isn't enough memory for a page that big.\n"); return false }
+            if page.len() + data.len() > memory_left() / 4 { print("There isn't enough memory for a page that big.\n"); return_memory(room); return false }
             for i: u64 in at..data.len() { page.push(data[i]) }
         } else if shown > 0 {
             let saved = begin_print()
@@ -137,11 +158,12 @@ fn show_page(mut c: Connection, start: u64, saving: bool, mut page: Vec<u8>) -> 
         size += data.len() - at
         if size >= expected { break }
     }
+    return_memory(room)
 
     let saved = begin_print()
     if last != 10 { put_text("\n") }
     if in_header {
-        if c.trouble is Trouble.None { put_text("The server hung up without a proper answer.\n") }
+        if trouble == FETCH_FINE { put_text("The server hung up without a proper answer.\n") }
         end_print(saved)
         return false
     }
@@ -164,7 +186,7 @@ fn show_page(mut c: Connection, start: u64, saving: bool, mut page: Vec<u8>) -> 
     put_text("\n")
     end_print(saved)
     // Without a size, the end of the connection is the end of the page.
-    let is_whole = if expected == NOT_SAID { c.has_ended && c.trouble is Trouble.None } else { size >= expected }
+    let is_whole = if expected == NOT_SAID { has_ended && trouble == FETCH_FINE } else { size >= expected }
     is_whole && header.len() > 12 && header[9] == 50 && header[10] == 48 && header[11] == 48 // 200 means it's what we asked for
 }
 

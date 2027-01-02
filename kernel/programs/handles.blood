@@ -25,7 +25,7 @@ const A_PIPE_TO_READ: u64 = 7 // one end of a pipe. THING_DATA is its record: se
 const A_PIPE_TO_WRITE: u64 = 8 // the other end. CALL_ASK only has room for numbers up to 7, and says 7 for these and what comes after
 const A_SOUND: u64 = 9 // something that the program plays. THING_DATA is its stream: see mixer.blood
 
-const MOST_HANDLES: u64 = 256 // at a time
+const MOST_HANDLES: u64 = 1024 // at a time
 const NO_HANDLE: u64 = 0xffffffff
 
 // The program's handles, in one list, and the things they stand for, in another.

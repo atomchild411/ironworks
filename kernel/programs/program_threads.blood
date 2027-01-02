@@ -10,7 +10,7 @@ extern service VisitThread {
     @c_symbol("blood_keep_connection") fn connection() -> std.ffi.CFn<u64> // see connections.blood
 }
 
-const MOST_VISITS: u64 = 64
+const MOST_VISITS: u64 = 256
 const MOST_BUSY_THREADS: u64 = 1024 // with this many on the whole machine, programs can't start more
 
 // A visit's record, one page. It's kept for the program's next thread.

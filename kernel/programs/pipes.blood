@@ -8,6 +8,7 @@
 /// released together with the last end, so whoever uses it has to hold one.
 namespace ironworks
 
+const RING_SIZE: u64 = 0x20000 // what a pipe holds, and a sound too: see mixer.blood
 const PIPE_LOCK: u64 = 0
 const PIPE_READERS: u64 = 64 // how many things stand for this end
 const PIPE_WRITERS: u64 = 72

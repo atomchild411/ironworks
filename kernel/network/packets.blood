@@ -84,6 +84,43 @@ fn send_udp(card: u64, to_card: u64, from: u64, to: u64, from_port: u64, to_port
     send_ip(card, to_card, from, to, PROTOCOL_UDP, packet)
 }
 
+/// The same checksum for a packet in memory. Adding doesn't care about the order of bytes, so take 8 at a time as the CPU likes them, and swap at the end.
+fn checksum_of(data: Memory, sum: u64) -> u64 needs { Cpu } {
+    let total: u64 = 0
+    let at: u64 = 0
+    while at + 8 <= data.size {
+        let n = get64(data, at)
+        total += (n & 0xffffffff) + (n >> 32)
+        at += 8
+    }
+    while at < data.size {
+        let b = get8(data, at)
+        total += if at % 2 == 0 { b } else { b << 8 }
+        at += 1
+    }
+    while total > 0xffff { total = (total & 0xffff) + (total >> 16) }
+    total = ((total & 0xff) << 8 | total >> 8) + sum
+    while total > 0xffff { total = (total & 0xffff) + (total >> 16) }
+    total ^ 0xffff
+}
+
+/// What comes before a packet in a buffer for sending: see network_card.blood.
+fn write_ip_header(card: u64, buffer: Memory, to_card: u64, from: u64, to: u64, protocol: u64, size: u64) needs { Cpu } {
+    let f = part_of(buffer, FRAME_AT, FRAME_HEADER + IP_HEADER)
+    set_big(f, 0, 6, to_card)
+    set_big(f, 6, 6, Cpu.load64(card + NET_CARD_ADDRESS))
+    set_big(f, 12, 2, KIND_IP)
+    set_big(f, 14, 2, 0x4500) // as in send_ip
+    set_big(f, 16, 2, IP_HEADER + size)
+    set_big(f, 18, 4, 0x4000)
+    set_big(f, 22, 1, 64)
+    set_big(f, 23, 1, protocol)
+    set_big(f, 24, 2, 0)
+    set_big(f, 26, 4, from)
+    set_big(f, 30, 4, to)
+    set_big(f, 24, 2, checksum_of(part_of(f, FRAME_HEADER, IP_HEADER), 0))
+}
+
 /// Checks an IP packet. Ones that were split into parts are ignored.
 fn read_ip(frame: Vec<u8>) -> Option<Packet> {
     if frame.len() < FRAME_HEADER + IP_HEADER { return Option.None }

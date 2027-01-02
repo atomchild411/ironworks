@@ -1,11 +1,12 @@
 /// Inboxes: how the network thread hands packets to the threads that wait for them.
 ///
 /// A thread opens an inbox for one port here and one port on another computer. The network thread puts
-/// each packet that fits into it, and the owner takes them out in order. Each inbox has a lock.
+/// each packet that fits into it, and the owner takes them out in order. Each inbox has a lock. They're for questions with short
+/// answers, such as where a name is. Connections don't need them: see tcp.blood.
 namespace ironworks
 
-const INBOX_COUNT: u64 = 72
-const INBOX_SLOTS: u64 = 64
+const INBOX_COUNT: u64 = 256
+const INBOX_SLOTS: u64 = 8
 const SLOT_SIZE: u64 = 1536 // the packet's size, then the packet
 
 const INBOX_LOCK: u64 = 0
@@ -78,19 +79,9 @@ fn deliver(card: u64, frame: Vec<u8>, packet: Packet, end: u64) -> bool needs { 
             Cpu.store64(inbox + INBOX_ADDED, added + 1)
         }
         Cpu.unlock(inbox, saved)
-        if fits {
-            let _ = wake_in_program(0, inbox, 1) // a thread in tcp.blood's listen. Others look by themselves
-            return true
-        }
+        if fits { return true }
     }
     false
-}
-
-fn has_packet(inbox: u64) -> bool needs { Cpu } {
-    let saved = Cpu.lock(inbox)
-    let has = Cpu.load64(inbox + INBOX_ADDED) != Cpu.load64(inbox + INBOX_TAKEN)
-    Cpu.unlock(inbox, saved)
-    has
 }
 
 /// The oldest packet that hasn't been taken, from its UDP or TCP header on, or an empty list.

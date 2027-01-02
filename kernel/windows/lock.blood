@@ -13,7 +13,7 @@
 /// The console's lock covers all of this.
 namespace ironworks
 
-const LOCK_WINDOW: u64 = 7 // the last terminal. No other window gets it
+const LOCK_WINDOW: u64 = MOST_TERMINALS - 1 // the last terminal. No other window gets it
 
 const USUAL_MINUTES: u64 = 10
 const NO_MINUTES: u64 = 0

@@ -327,7 +327,7 @@ What could still be gained:
 - About 50 functions aren't fully optimised. Nearly all of them only run when something has crashed.
 - Vectors: each step goes through memory, and shifts go one number at a time. Hashing suffered most, so for Ironworks the
   library hashes big files with plain numbers instead. That went from 80 to 213 MB a second.
-- Not measured: the network. For the disks, and for anything else that's slow, there's `trace`: see `tracing.md`.
+- For the network, see below. For the disks, and for anything else that's slow, there's `trace`: see `tracing.md`.
 
 `parallels.sh` builds again before it starts, so to run LLVM's version there, set `BLOOD` for it too.
 
@@ -338,9 +338,30 @@ kinds of code call each other all the time.
 
 A program gets a handle for the network, next to its terminal and its folder. Writing with it means connecting, and reading means
 looking up addresses, so a program can be given one, both or neither. A connection is a handle too: you read, write and close it like a
-file. What arrives waits in the kernel, up to 64 KB, and the other side is told to hold on when that's full.
+file. What arrives waits in the kernel, and the other side is told to hold on when there's no more room. That starts at 256 KB in each
+direction, and grows to 4 MB while a program keeps up.
 
-There can be 24 connections at a time on the whole machine. A program can't wait for others to connect to it yet.
+There can be a connection for each 4 MB of memory, so 768 with 3 GB, and one program can have about 1,000 files and connections open. A program can't
+wait for others to connect to it yet.
+
+Connections used to have a thread each and room for 64 KB, and waited for a confirmation after every few packets. Now the network thread hands each packet
+straight to its connection, and TCP follows today's standards. `kernel/network/tcp.blood` lists them. In Parallels with 8 cores, megabytes a second, every byte checked:
+
+| | Before | Now |
+| --- | --- | --- |
+| Down, one connection | 11 | 100 |
+| Up, one connection | 2 | 91 |
+| Down, 20 connections | 59 | 1,618 |
+| Up, 20 connections, with 4 cores | not measured | 67 |
+| To the Mac itself, 5 connections | not measured | 917 down, 1,396 up |
+
+The first four go through what Parallels puts between its machines and the world. That has a small TCP of its own, which allows 32 KB on the way, and loses
+packets when more than about 256 come at once. With 2% of packets lost in both directions on purpose, everything still arrives right, at 5 to 29 MB a second
+for one connection.
+
+The network card can't wake us yet, so we look for packets ourselves: 5,000 times a second while there's traffic, and 250 times when it's quiet.
+
+Addresses of names are remembered for as long as they're valid, but at most an hour and never on the disk. So are the cards of computers nearby, for a minute.
 
 Random numbers come from the kernel. Parallels has no device for them, so they come from tiny differences in how long things take,
 mixed with SHA-256. `kernel/hardware/random.blood` says how, and how much they were measured to be worth. If they look too regular, there

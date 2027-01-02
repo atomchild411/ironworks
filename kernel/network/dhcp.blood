@@ -187,6 +187,7 @@ fn handle_dhcp(card: u64, frame: Vec<u8>, start: u64, end: u64, from_card: u64, 
         Cpu.store64(card + NET_TIME_SERVER, find_option(frame, options, end, OPTION_TIME_SERVER, 4))
         Cpu.store64(card + NET_DHCP_SERVER, lease.server)
         Cpu.store64(card + NET_LEASE_END, lease.end)
+        forget_names()
         Cpu.store64(card + NET_ADDRESS, address) // last, because it says the others are ready
     }
 }

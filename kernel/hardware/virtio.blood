@@ -35,8 +35,7 @@ const WORKING: u64 = 15
 const MODERN: u64 = 1 // in the second group of features: it follows version 1 of the standard
 
 const SMALLEST_QUEUE: u64 = 16
-const LONG_QUEUE: u64 = 64 // for the network, where a lot can arrive at once. Devices can have their own idea
-const LARGEST_QUEUE: u64 = 1024
+const LARGEST_QUEUE: u64 = 1024 // for the network, where a lot can arrive at once. Devices can have their own idea
 
 // A queue's record.
 const VQ_PIECES: u64 = 0
@@ -188,12 +187,25 @@ fn send_request_busily(queue: Memory, busy_ms: u64) -> bool needs { Cpu } {
 
 /// Gives the device a request that starts at this piece.
 fn hand_over(queue: Memory, piece: u64) needs { Cpu } {
+    hand_over_quietly(queue, piece)
+    Cpu.finish_writes()
+    set16(Memory { start: get64(queue, VQ_BELL), size: 2 }, 0, get64(queue, VQ_NUMBER))
+}
+
+/// The same, but the device may not look before `ring_bell`. So several can go at once.
+fn hand_over_quietly(queue: Memory, piece: u64) needs { Cpu } {
     let count = get64(queue, VQ_COUNT)
     let asked = queue_asked(queue)
     set64(queue, VQ_COUNT, count + 1)
     set16(asked, 4 + count % get64(queue, VQ_SIZE) * 2, piece)
     Cpu.finish_writes()
     set16(asked, 2, (count + 1) & 0xffff) // counts are 16 bits, and start again from 0
+}
+
+const NEEDS_NO_BELL: u64 = 1 // the device is looking anyway
+
+fn ring_bell(queue: Memory) needs { Cpu } {
     Cpu.finish_writes()
+    if get16(queue_done(queue), 0) & NEEDS_NO_BELL != 0 { return }
     set16(Memory { start: get64(queue, VQ_BELL), size: 2 }, 0, get64(queue, VQ_NUMBER))
 }

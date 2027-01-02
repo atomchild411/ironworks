@@ -92,7 +92,8 @@ extern service Place {
 //    another core halfway through.
 // 2. Data that cores share needs a lock: `let saved = Cpu.lock(l)`, then `Cpu.unlock(l, saved)`.
 //    Interrupts are off in between, so an interrupt can't get stuck waiting for its own core.
-// 3. Hold a lock briefly, and never take a second one or make a request while holding it.
+// 3. Hold a lock briefly, and never take a second one or make a request while holding it. There's one exception: with a
+//    connection's lock you may take the network card's sending lock, and never the other way round.
 // 4. Data that belongs to one thread goes in its record: see kernel/threads/thread.blood.
 
 // Where things are in a core's block. `Cpu.this_core()` is the block's address.

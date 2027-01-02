@@ -1,8 +1,10 @@
-/// The network thread: gets an address, answers when other computers ask about it, and passes on what
-/// arrives for others.
+/// The network thread: gets an address, answers when other computers ask about it, and passes on what arrives for others.
 ///
-/// Only this thread receives. Threads that wait for something get it through an inbox: see inbox.blood. Others may send, and read the fields below. Each field is one number,
-/// so nobody can see half of a change.
+/// Only this thread receives. TCP goes straight to the connection it's for: see kernel/programs/connections.blood. Threads that wait for
+/// something else get it through an inbox: see inbox.blood. Anyone may send, and read the fields below. Each field is one number, so
+/// nobody can see half of a change.
+///
+/// The card isn't allowed to interrupt us yet, so we look whether something came: often while there's traffic, rarely when it's quiet.
 namespace ironworks
 
 // In the card's record, after the card's own fields. All 0 until known.
@@ -39,21 +41,48 @@ pub fn blood_network(_unused: u64) needs { Cpu, Place } {
     let card = start_network_card()
     if card == 0 { return }
     let inboxes = shared_memory(INBOX_COUNT * INBOX_SIZE)
-    let connections = shared_memory(MOST_CONNECTIONS * C_SIZE)
-    if inboxes.size == 0 || connections.size == 0 { return }
-    set_machine(CONNECTIONS, connections.start)
+    if inboxes.size == 0 || !make_network_room() { return }
     Cpu.store64(card + NET_INBOXES, inboxes.start)
     set_machine(NETWORK, card)
     let lease = new_lease()
+    let last = Cpu.clock()
+    let sent: u64 = 0
     while true {
-        let frame = receive_frame(card)
-        while frame.len() > 0 {
-            handle_frame(card, frame, mut lease)
-            frame = receive_frame(card)
-        }
+        let count = take_frames(card, mut lease)
+        let goes_on = look_after_connections(card)
         look_after_lease(card, mut lease)
-        sleep_ms(4)
+        // What we send is likely to be answered soon.
+        let sent_now = Cpu.load64(card + NET_SENT)
+        if count > 0 || sent_now != sent { last = Cpu.clock(); sent = sent_now }
+        if count == FRAMES_AT_ONCE || goes_on { Cpu.request(REQUEST_TURN_OVER, 0); continue }
+        let quiet = Cpu.clock() - last
+        let second = Cpu.clock_speed()
+        let nap = if quiet < second / 50 { second / 5000 } else if quiet < second { second / 1000 } else { second / 250 }
+        Cpu.request(REQUEST_SLEEP_UNTIL, Cpu.clock() + nap)
     }
+}
+
+const FRAMES_AT_ONCE: u64 = 256 // before confirming what came, and letting others have a turn
+
+/// Deals with what has arrived. Returns how many frames that was.
+fn take_frames(card: u64, mut lease: Lease) -> u64 needs { Cpu, Place } {
+    let touched: Vec<u64> = []
+    let count: u64 = 0
+    while count < FRAMES_AT_ONCE {
+        let arrived = next_frame(card)
+        if arrived.number == NO_BUFFER { break }
+        count += 1
+        let size = smaller(arrived.frame.size, LONGEST_FRAME)
+        if size >= FRAME_HEADER && !take_tcp_frame(card, part_of(arrived.frame, 0, size), mut touched) {
+            let frame: Vec<u8> = []
+            for i: u64 in 0..size { frame.push(get8(arrived.frame, i).to_u8()) }
+            handle_frame(card, frame, mut lease)
+        }
+        give_back_frame(card, arrived.number)
+        if count % 32 == 0 { answer_touched(card, touched); touched = []; ring_bell(receive_queue(card)) }
+    }
+    if count > 0 { answer_touched(card, touched); ring_bell(receive_queue(card)) }
+    count
 }
 
 fn handle_frame(card: u64, frame: Vec<u8>, mut lease: Lease) needs { Cpu, Place } {
@@ -68,7 +97,6 @@ fn handle_frame(card: u64, frame: Vec<u8>, mut lease: Lease) needs { Cpu, Place 
         Option.Some(packet) => {
             if packet.protocol == PROTOCOL_ICMP { handle_ping(card, frame, packet) }
             if packet.protocol == PROTOCOL_UDP { handle_udp(card, frame, packet, mut lease) }
-            if packet.protocol == PROTOCOL_TCP { handle_tcp(card, frame, packet) }
         }
     }
 }
@@ -81,11 +109,6 @@ fn handle_udp(card: u64, frame: Vec<u8>, packet: Packet, mut lease: Lease) needs
     } else if is_for_us(card, frame, packet) {
         let _ = deliver(card, frame, packet, end)
     }
-}
-
-fn handle_tcp(card: u64, frame: Vec<u8>, packet: Packet) needs { Cpu, Place } {
-    if !is_for_us(card, frame, packet) || !is_usable(packet.from) || !is_good_tcp(frame, packet) { return }
-    if !deliver(card, frame, packet, packet.end) { refuse_tcp(card, frame, packet) }
 }
 
 /// Whether it was sent to this computer in particular, not to everyone.
@@ -148,13 +171,63 @@ fn handle_ping(card: u64, frame: Vec<u8>, packet: Packet) needs { Cpu, Place } {
 /// A ping carries two 16-bit numbers: which program sent it, and a count.
 fn ping_number(number: u64) -> u64 { (PING_ID & 0xffff) << 16 | number & 0xffff }
 
+// The cards we've asked about lately, so that not every connection has to ask again. N_CARDS_LOCK protects them.
+const MOST_CARDS: u64 = 64
+const CARD_SIZE: u64 = 32
+const KNOWN_ADDRESS: u64 = 0
+const KNOWN_CARD: u64 = 8
+const KNOWN_UNTIL: u64 = 16
+const KNOWN_SECONDS: u64 = 60
+
+fn known_cards() -> Memory needs { Cpu, Place } { Memory { start: get64(network_room(), N_CARDS), size: MOST_CARDS * CARD_SIZE } }
+
+/// The card that has this internet address, or 0 if we have to ask.
+fn known_card(address: u64) -> u64 needs { Cpu, Place } {
+    let lock = machine(CONNECTIONS) + N_CARDS_LOCK
+    let cards = known_cards()
+    let found: u64 = 0
+    let saved = Cpu.lock(lock)
+    for i: u64 in 0..MOST_CARDS {
+        if get64(cards, i * CARD_SIZE + KNOWN_ADDRESS) == address && Cpu.clock() < get64(cards, i * CARD_SIZE + KNOWN_UNTIL) { found = get64(cards, i * CARD_SIZE + KNOWN_CARD) }
+    }
+    Cpu.unlock(lock, saved)
+    found
+}
+
+fn remember_card(address: u64, to_card: u64) needs { Cpu, Place } {
+    let lock = machine(CONNECTIONS) + N_CARDS_LOCK
+    let cards = known_cards()
+    let saved = Cpu.lock(lock)
+    let place: u64 = 0 // the same one, or the one that ends first
+    for i: u64 in 0..MOST_CARDS {
+        if get64(cards, i * CARD_SIZE + KNOWN_ADDRESS) == address { place = i; break }
+        if get64(cards, i * CARD_SIZE + KNOWN_UNTIL) < get64(cards, place * CARD_SIZE + KNOWN_UNTIL) { place = i }
+    }
+    set64(cards, place * CARD_SIZE + KNOWN_ADDRESS, address)
+    set64(cards, place * CARD_SIZE + KNOWN_CARD, to_card)
+    set64(cards, place * CARD_SIZE + KNOWN_UNTIL, Cpu.clock() + Cpu.clock_speed() * KNOWN_SECONDS)
+    Cpu.unlock(lock, saved)
+}
+
 /// Finds which card to send to for an address: its own, or the router's if it's on another network.
 /// Asks three times, a second apart. Returns 0 if nobody answers.
 fn find_card(card: u64, to: u64) -> u64 needs { Cpu, Place } {
     let mask = Cpu.load64(card + NET_MASK)
     let next = if to & mask == Cpu.load64(card + NET_ADDRESS) & mask { to } else { Cpu.load64(card + NET_ROUTER) }
     if next == 0 { return 0 }
+    let known = known_card(next)
+    if known != 0 { return known }
     take_turn(card + NET_ASKING)
+    let found = known_card(next) // someone else may have asked while we waited for our turn
+    if found == 0 {
+        found = ask_for_card(card, next)
+        if found != 0 { remember_card(next, found) }
+    }
+    end_turn(card + NET_ASKING)
+    found
+}
+
+fn ask_for_card(card: u64, next: u64) -> u64 needs { Cpu, Place } {
     Cpu.store64(card + NET_FOUND_CARD, 0)
     Cpu.store64(card + NET_LOOKING_FOR, next)
     for tries: u64 in 0..3 {
@@ -164,9 +237,7 @@ fn find_card(card: u64, to: u64) -> u64 needs { Cpu, Place } {
         while Cpu.load64(card + NET_FOUND_CARD) == 0 && ms_since(start) < 1000 { sleep_ms(1) }
     }
     Cpu.store64(card + NET_LOOKING_FOR, 0)
-    let found = Cpu.load64(card + NET_FOUND_CARD)
-    end_turn(card + NET_ASKING)
-    found
+    Cpu.load64(card + NET_FOUND_CARD)
 }
 
 /// Sends one ping and waits up to a second. Returns how long the answer took, by the clock, or 0.
