@@ -567,8 +567,9 @@ fn scroll_some(mut ui: Ui, mut page: web.Page) -> bool {
     if ui.mouse_y < ui.top { return goes_on }
     let (doc, node, at) = page.node_at(ui.mouse_x / ui.zoom, (ui.mouse_y - ui.top) / ui.zoom)
     let .Some(h) = page.open_heap(doc) else { return false }
-    let _ = web.user_wheel(mut page.runtimes[h.ix], node, pointer_from(at, 0, 0, 0, 0), right, down)
+    let moved = web.user_wheel(mut page.runtimes[h.ix], node, pointer_from(at, 0, 0, 0, 0), right, down)
     page.close_heap(h)
+    if !moved { page.wheel_outer(doc, right, down) } // over an embedded page with nothing to scroll, such as a video
     page.forgive_hops()
     goes_on
 }
@@ -704,8 +705,9 @@ fn scroll_by_key(mut ui: Ui, mut page: web.Page, name: str, letter: u64, shift: 
     if by == 0.0 { return }
     let (doc, node, at) = page.node_at(ui.width.to_f32() / ui.zoom / 2.0, full / 2.0)
     if page.open_heap(doc) is .Some(h) {
-        let _ = web.user_wheel(mut page.runtimes[h.ix], node, pointer_from(at, 0, 0, 0, 0), 0.0, by)
+        let moved = web.user_wheel(mut page.runtimes[h.ix], node, pointer_from(at, 0, 0, 0, 0), 0.0, by)
         page.close_heap(h)
+        if !moved { page.wheel_outer(doc, 0.0, by) }
     }
 }
 
