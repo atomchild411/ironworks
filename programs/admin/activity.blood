@@ -1,0 +1,356 @@
+/// The page Running now: graphs of what the machine does, and a table of the programs.
+///
+/// The kernel only says how much was done since it started: see OVERVIEW_ACTIVITY in kernel/programs/overview.blood. So we
+/// ask every second, and what came on top is how busy it was. We go on asking while you look at another page.
+namespace programs
+
+const HISTORY: u64 = 60 // seconds
+const GRAPH_GAP: u64 = 20
+const CORE_GAP: u64 = 6
+const CORE_HEIGHT: u64 = 40
+const PANEL_HEIGHT: u64 = 56
+
+// The columns of the table.
+const BY_PROGRAM: u64 = 0
+const BY_PERSON: u64 = 1
+const BY_PROCESSOR: u64 = 2
+const BY_MEMORY: u64 = 3
+const BY_AGE: u64 = 4
+const COLUMN_COUNT: u64 = 5
+const COLUMN_NAMES: [str; 5] = ["Program", "For", "Processor", "Memory", "Running for"]
+
+/// What the kernel said last, and what follows from it for each of the last seconds, the newest at the end. Parts of a whole are in
+/// thousandths, the rest in bytes for each second.
+struct Activity {
+    clock: u64, memory: u64, free: u64, totals: Vec<u64>, core_times: Vec<u64>,
+    cores: Vec<Vec<u64>>, used: Vec<u64>, read: Vec<u64>, written: Vec<u64>, received: Vec<u64>, sent: Vec<u64>,
+    times: Vec<Share>, order: u64, is_reversed: bool, heads: Vec<Head>, lines: Vec<Line>
+}
+
+struct Share { key: str, time: u64, share: u64 } // of one core, in thousandths
+struct Head { from: u64, to: u64, y: u64, column: u64 } // where a column's name is, to click
+struct Line { y: u64, key: str } // and a program
+
+fn no_activity() -> Activity {
+    Activity { clock: 0, memory: 0, free: 0, totals: [], core_times: [], cores: [], used: [], read: [], written: [], received: [], sent: [], times: [], order: BY_PROCESSOR, is_reversed: false, heads: [], lines: [] }
+}
+
+fn key_of(r: Running) -> str { "running ${r.number} ${r.path}" } // as in the tree
+
+fn remember(mut history: Vec<u64>, value: u64) {
+    let from: u64 = if history.len() >= HISTORY { history.len() + 1 - HISTORY } else { 0 }
+    let left: Vec<u64> = []
+    for i: u64 in from..history.len() { left.push(history[i]) }
+    left.push(value)
+    history = left
+}
+
+fn minus(a: u64, b: u64) -> u64 { if a > b { a - b } else { 0 } }
+
+/// How much of `time` passed in between, in thousandths.
+fn thousandths(part: u64, whole: u64) -> u64 { if whole == 0 { 0 } else { part / 1000 * 1000 / (whole / 1000 + 1) } }
+
+/// Asks the kernel, once a second.
+fn note_activity(mut a: Activity, facts: RightsFacts) needs { System } {
+    let core_times: Vec<u64> = []
+    let totals: Vec<u64> = []
+    let clock: u64 = 0
+    for line in overview(OVERVIEW_ACTIVITY) {
+        if line[0] == "machine" {
+            clock = number_field(line, 1)
+            a.memory = number_field(line, 2)
+            a.free = number_field(line, 3)
+            for i: u64 in 4..8 { totals.push(number_field(line, i)) }
+        }
+        if line[0] == "core" {
+            let number = number_field(line, 1)
+            while core_times.len() <= number && number < 4096 { core_times.push(0) }
+            if number < core_times.len() { core_times[number] = number_field(line, 2) }
+        }
+    }
+    if totals.len() < 4 { return }
+    let passed = minus(clock, a.clock)
+    remember(mut a.used, minus(a.memory, a.free))
+
+    let times: Vec<Share> = []
+    for r in facts.running {
+        let key = key_of(r)
+        let share: u64 = 0
+        for old in a.times { if old.key == key { share = thousandths(minus(r.time, old.time), passed) } }
+        times.push(Share { key: key, time: r.time, share: share })
+    }
+    a.times = times
+
+    if a.clock != 0 && passed > 0 && a.core_times.len() == core_times.len() {
+        for i: u64 in 0..core_times.len() {
+            if i >= a.cores.len() { a.cores.push([]) }
+            let busy = thousandths(minus(core_times[i], a.core_times[i]), passed)
+            remember(mut a.cores[i], smaller(busy, 1000))
+        }
+        let millis = passed / 1000000 + 1
+        remember(mut a.read, minus(totals[0], a.totals[0]) * 1000 / millis)
+        remember(mut a.written, minus(totals[1], a.totals[1]) * 1000 / millis)
+        remember(mut a.received, minus(totals[2], a.totals[2]) * 1000 / millis)
+        remember(mut a.sent, minus(totals[3], a.totals[3]) * 1000 / millis)
+    }
+    a.clock = clock
+    a.totals = totals
+    a.core_times = core_times
+}
+
+fn newest(history: Vec<u64>) -> u64 { if history.len() == 0 { 0 } else { history[history.len() - 1] } }
+
+
+// ---- Clicks and keys ----
+
+fn sort_by(mut a: Activity, column: u64) {
+    if a.order == column { a.is_reversed = !a.is_reversed } else { a.order = column; a.is_reversed = false }
+}
+
+/// The program that was clicked, as its key in the tree, or nothing.
+fn click_activity(mut a: Activity, x: u64, y: u64) -> str {
+    for h in a.heads { if y >= h.y && y < h.y + ROW_HEIGHT && x >= h.from && x < h.to { let column = h.column; sort_by(mut a, column); return "" } }
+    for l in a.lines { if y >= l.y && y < l.y + ROW_HEIGHT { return l.key.clone() } }
+    ""
+}
+
+/// s sorts by the next column, and r turns the order round.
+fn use_activity_key(mut a: Activity, event: WindowEvent) -> bool {
+    if event.c == 115 { let next = (a.order + 1) % COLUMN_COUNT; sort_by(mut a, next); return true }
+    if event.c == 114 { a.is_reversed = !a.is_reversed; return true }
+    false
+}
+
+
+// ---- Words ----
+
+fn amount_text(bytes: u64) -> str {
+    if bytes < 1000 { return "$bytes bytes" }
+    let unit: u64 = 1000
+    let name = "KB"
+    if bytes >= 999500 { unit = 1000000; name = "MB" }
+    if bytes >= 999500000 { unit = 1000000000; name = "GB" }
+    let tenths = (bytes + unit / 20) / (unit / 10)
+    if tenths >= 100 || name == "KB" { "${(bytes + unit / 2) / unit} $name" } else { "${tenths / 10}.${tenths % 10} $name" }
+}
+
+fn percent_text(share: u64) -> str { if share > 0 && share < 10 { "0.$share%" } else { "${(share + 5) / 10}%" } }
+
+fn age_text(age: u64) -> str {
+    let s = age / SECOND
+    if s < 60 { return "$s s" }
+    if s < 3600 { return "${s / 60} min ${s % 60} s" }
+    if s < 86400 { return "${s / 3600} h ${s / 60 % 60} min" }
+    "${s / 86400} days ${s / 3600 % 24} h"
+}
+
+
+// ---- The table ----
+
+fn share_of(a: Activity, r: Running) -> u64 {
+    let key = key_of(r)
+    for s in a.times { if s.key == key { return s.share } }
+    0
+}
+
+fn is_text_before(a: str, b: str) -> bool {
+    for i: u64 in 0..smaller(a.len(), b.len()) { if a.byte(i) != b.byte(i) { return a.byte(i) < b.byte(i) } }
+    a.len() < b.len()
+}
+
+/// Names start at A, and numbers with the biggest. What's the same stays in the order in which it started.
+fn goes_before(a: Activity, one: Running, other: Running) -> bool {
+    let x = if a.is_reversed { other.clone() } else { one.clone() }
+    let y = if a.is_reversed { one.clone() } else { other.clone() }
+    if a.order == BY_PROGRAM { return is_text_before(short_name(x.path), short_name(y.path)) }
+    if a.order == BY_PERSON { return is_text_before(x.person, y.person) }
+    if a.order == BY_PROCESSOR { return share_of(a, x) > share_of(a, y) }
+    if a.order == BY_MEMORY { return x.memory > y.memory }
+    x.age > y.age
+}
+
+fn in_order(a: Activity, running: Vec<Running>) -> Vec<Running> {
+    let sorted: Vec<Running> = []
+    for r in running {
+        let at = sorted.len()
+        sorted.push(r.clone())
+        while at > 0 && goes_before(a, sorted[at], sorted[at - 1]) {
+            let moved = sorted[at].clone()
+            sorted[at] = sorted[at - 1].clone()
+            sorted[at - 1] = moved
+            at -= 1
+        }
+    }
+    sorted
+}
+
+
+// ---- Drawing ----
+
+/// A colour that's `part` of 8 on the way from one to another.
+fn mix(from: u64, to: u64, part: u64) -> u64 {
+    let mixed: u64 = 0
+    for i: u64 in 0..3 { mixed = mixed | ((from >> (i * 8) & 255) * (8 - part) + (to >> (i * 8) & 255) * part) / 8 << (i * 8) }
+    mixed
+}
+
+fn write_to_left(s: Sheet, weight: u64, left: u64, y: u64, right: u64, text: str, colour: u64) needs { System } {
+    let width = text_width(s, weight, text)
+    let _ = write_text(s, weight, if left + width > right { left } else { right - width }, y, right, text, colour)
+}
+
+/// A line for the last minute that ends at the right. `most` is at the top. With `is_filled`, what's below has a light colour.
+fn draw_history(s: Sheet, x: u64, y: u64, width: u64, height: u64, history: Vec<u64>, most: u64, colour: u64, is_filled: bool) needs { System } {
+    if history.len() < 2 || width < 2 || height < 3 || most == 0 { return }
+    let light = mix(s.paper, colour, 2)
+    let before: u64 = height
+    for column: u64 in 0..width {
+        // How far back this is, in 256ths of a second.
+        let back = (width - 1 - column) * (HISTORY - 1) * 256 / (width - 1)
+        if back > (history.len() - 1) * 256 { continue }
+        let at = history.len() - 1 - back / 256
+        let part = back % 256
+        let value = smaller(history[at], most)
+        if part > 0 && at > 0 { value = (value * (256 - part) + smaller(history[at - 1], most) * part) / 256 }
+        let top = height - 2 - value * (height - 2) / most
+        if before == height { before = top }
+        let from = smaller(top, before)
+        let to = (if top > before { top } else { before }) + 2
+        if is_filled { fill_part(s, x + column, y + from, 1, height - from, light) }
+        fill_part(s, x + column, y + from, 1, to - from, colour)
+        before = top
+    }
+}
+
+/// The next round number for the top of a graph, so that it doesn't jump all the time.
+fn round_top(one: Vec<u64>, other: Vec<u64>) -> u64 {
+    let most: u64 = 10000
+    for v in one { if v > most { most = v } }
+    for v in other { if v > most { most = v } }
+    let step: u64 = 10000
+    while step * 10 <= most { step = step * 10 }
+    for times in [1u64, 2, 5] { if step * times >= most { return step * times } }
+    step * 10
+}
+
+/// One thing that goes two ways. The first is the filled line, in the accent colour. The second is a line in ink.
+fn draw_both_ways(s: Sheet, x: u64, y: u64, width: u64, name: str, first: str, second: str, one: Vec<u64>, other: Vec<u64>) needs { System } {
+    let most = round_top(one, other)
+    let end = write_text(s, BOLD, x, y, x + width, name, s.ink)
+    write_to_left(s, REGULAR, end + 8, y, x + width, "to ${amount_text(most)}/s", s.dim)
+    draw_history(s, x, y + ROW_HEIGHT, width, PANEL_HEIGHT, one, most, s.accent, true)
+    draw_history(s, x, y + ROW_HEIGHT, width, PANEL_HEIGHT, other, most, s.ink, false)
+    fill_part(s, x, y + ROW_HEIGHT + PANEL_HEIGHT, width, 1, s.line)
+    let below = y + ROW_HEIGHT + PANEL_HEIGHT + 4
+    fill_part(s, x, below + 7, 8, 8, mix(s.paper, s.accent, 2))
+    fill_part(s, x, below + 7, 8, 2, s.accent)
+    let _ = write_text(s, REGULAR, x + 13, below, x + width, "$first ${amount_text(newest(one))}/s", s.ink)
+    fill_part(s, x, below + 32, 8, 2, s.ink)
+    let _ = write_text(s, REGULAR, x + 13, below + 22, x + width, "$second ${amount_text(newest(other))}/s", s.ink)
+}
+
+/// Draws all of the page. `from` is how many programs are above the part you see. Returns that, or less if there aren't as many.
+fn draw_activity(mut a: Activity, s: Sheet, facts: RightsFacts, left: u64, from: u64) -> u64 needs { System } {
+    a.heads = []
+    a.lines = []
+    let right = minus(s.width, PAGE_MARGIN)
+    if right < left + 120 { return 0 }
+    let wide = right - left
+    let y = TREE_MARGIN
+    let _ = write_text(s, BOLD, left, y + 2, right, "Running now", s.ink)
+    y += ROW_HEIGHT + 8
+
+    // The cores, in rows of up to 8, or more if there are a lot of them.
+    let count = a.cores.len()
+    let busy: u64 = 0
+    for c in a.cores { busy += newest(c) }
+    if count > 0 {
+        let end = write_text(s, BOLD, left, y, right, if count == 1 { "Processor, 1 core" } else { "Processor, $count cores" }, s.ink)
+        write_to_left(s, REGULAR, end + 8, y, right, "${percent_text(busy / count)} busy", s.ink)
+        y += ROW_HEIGHT
+        let in_row: u64 = if count <= 8 { count } else if count <= 32 { (count + 1) / 2 } else { (count + 3) / 4 }
+        let cell = (wide + CORE_GAP) / in_row
+        if cell > CORE_GAP + 2 {
+            for i: u64 in 0..count {
+                let x = left + i % in_row * cell
+                let top = y + i / in_row * (CORE_HEIGHT + CORE_GAP)
+                let width = cell - CORE_GAP
+                draw_history(s, x, top, width, CORE_HEIGHT, a.cores[i], 1000, s.accent, true)
+                fill_part(s, x, top + CORE_HEIGHT, width, 1, s.line)
+            }
+        }
+        y += (count + in_row - 1) / in_row * (CORE_HEIGHT + CORE_GAP) + 12
+    }
+
+    // Memory, network and disks: next to each other if that fits.
+    let across: u64 = if wide >= 480 { 3 } else if wide >= 320 { 2 } else { 1 }
+    let panel = (wide + GRAPH_GAP) / across - GRAPH_GAP
+    let tall = ROW_HEIGHT * 2 + PANEL_HEIGHT + 36
+    for i: u64 in 0..3 {
+        let x = left + i % across * (panel + GRAPH_GAP)
+        let top = y + i / across * tall
+        if i == 1 { draw_both_ways(s, x, top, panel, "Network", "In", "Out", a.received, a.sent); continue }
+        if i == 2 { draw_both_ways(s, x, top, panel, "Disks", "Read", "Written", a.read, a.written); continue }
+        let end = write_text(s, BOLD, x, top, x + panel, "Memory", s.ink)
+        write_to_left(s, REGULAR, end + 8, top, x + panel, "of ${amount_text(a.memory)}", s.dim)
+        draw_history(s, x, top + ROW_HEIGHT, panel, PANEL_HEIGHT, a.used, a.memory, s.accent, true)
+        fill_part(s, x, top + ROW_HEIGHT + PANEL_HEIGHT, panel, 1, s.line)
+        let _ = write_text(s, REGULAR, x, top + ROW_HEIGHT + PANEL_HEIGHT + 4, x + panel, "${amount_text(newest(a.used))} in use", s.ink)
+        let _ = write_text(s, REGULAR, x, top + ROW_HEIGHT + PANEL_HEIGHT + 26, x + panel, "${amount_text(a.free)} free", s.dim)
+    }
+    y += (2 + across) / across * tall
+
+    // Where each column ends. Names go to the right of where they start, numbers to the left of where they end.
+    let ends = [left + wide * 25 / 100, left + wide * 44 / 100, left + wide * 63 / 100, left + wide * 80 / 100, right]
+    let starts = [left, ends[0], ends[1], ends[2], ends[3]]
+    for i: u64 in 0..COLUMN_COUNT {
+        let is_order = a.order == i
+        let weight = if is_order { BOLD } else { REGULAR }
+        let colour = if is_order { s.ink } else { s.dim }
+        let mark: u64 = if is_order { 14 } else { 0 } // room for the small triangle
+        a.heads.push(Head { from: starts[i], to: ends[i], y: y, column: i })
+        let x = starts[i]
+        if i >= BY_PROCESSOR {
+            x = minus(ends[i], text_width(s, weight, COLUMN_NAMES[i]) + mark)
+            if x < starts[i] + 4 { x = starts[i] + 4 }
+        }
+        let end = write_text(s, weight, x, y + 2, ends[i] - mark, COLUMN_NAMES[i], colour)
+        if is_order { draw_order_mark(s, end + 4, y + 11, a.is_reversed != (i < BY_PROCESSOR), colour) }
+    }
+    y += ROW_HEIGHT
+    fill_part(s, left, y - 1, wide, 1, s.ink)
+
+    let sorted = in_order(a, facts.running)
+    let room = minus(s.height, y) / ROW_HEIGHT
+    let first = if from + minus(room, 2) > sorted.len() { minus(sorted.len(), minus(room, 2)) } else { from }
+    let known: u64 = 0
+    for r in sorted { known += share_of(a, r) }
+    for i: u64 in first..sorted.len() {
+        if y + ROW_HEIGHT > s.height { return first }
+        let r = sorted[i].clone()
+        a.lines.push(Line { y: y, key: key_of(r) })
+        let _ = write_text(s, REGULAR, left, y + 2, ends[0] - 8, short_name(r.path), s.ink)
+        let _ = write_text(s, REGULAR, starts[1], y + 2, ends[1] - 8, if r.person == "" { "nobody yet" } else { r.person.clone() }, s.dim)
+        write_to_left(s, REGULAR, starts[2], y + 2, ends[2], percent_text(share_of(a, r)), s.ink)
+        write_to_left(s, REGULAR, starts[3], y + 2, ends[3], amount_text(r.memory), s.ink)
+        write_to_left(s, REGULAR, starts[4], y + 2, ends[4], age_text(r.age), s.ink)
+        y += ROW_HEIGHT
+        fill_part(s, left, y - 1, wide, 1, s.line)
+    }
+    if y + ROW_HEIGHT > s.height { return first }
+    // The desktop, the kernel's own work, and programs of other people.
+    let _ = write_text(s, REGULAR, left, y + 2, starts[2] - 8, "Everything else", s.dim)
+    write_to_left(s, REGULAR, starts[2], y + 2, ends[2], percent_text(minus(busy, known)), s.dim)
+    y += ROW_HEIGHT + 8
+    if y + ROW_HEIGHT > s.height { return first }
+    for part in lines_to_fit(s, "100% is one whole core. Everything else is the desktop and other work of Ironworks itself, and what other people run. Click a column to sort by it, and a program to see what it can use.", wide) {
+        let _ = write_text(s, REGULAR, left, y + 2, right, part, s.dim)
+        y += ROW_HEIGHT - 4
+        if y + ROW_HEIGHT > s.height { return first }
+    }
+    first
+}
+
+fn draw_order_mark(s: Sheet, x: u64, y: u64, is_up: bool, colour: u64) needs { System } {
+    for i: u64 in 0..4 { fill_part(s, x + i, if is_up { y + 3 - i } else { y + i }, 8 - i * 2, 1, colour) }
+}

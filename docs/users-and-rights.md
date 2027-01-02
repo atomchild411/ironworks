@@ -212,7 +212,7 @@ What it has to get right:
 - **Work that the kernel does for a program counts too,** such as drawing its window or writing its files.
 - **The supervisor always gets enough to log in and stop something.**
 
-What's there today: the kernel already counts each program's memory, but the scheduler doesn't know whose a thread is, and nothing counts the disk or the network.
+What's there today: the kernel counts each program's memory and processor time, and what the disks and the network do for the whole machine. System Settings shows that under Running now. It doesn't count the disk or the network for each program yet, and nothing has a limit.
 
 *Not decided:* whether unused time goes to whoever wants it, and whether someone is slowed down or refused at the limit. Memory can only be refused.
 

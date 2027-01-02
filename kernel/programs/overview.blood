@@ -11,18 +11,26 @@
 /// The second field of a right is the line of the list it comes from. The third is `ours` if that comes with Ironworks,
 /// and `file` if it's in /rights.txt. For OVERVIEW_RUNNING, a program and then a line for each thing it can use now:
 ///
-///     running   3   1   /bin/browser   atom       its number, and that of the program that started it
+///     running   3   1   /bin/browser   atom   5100   91234   7200      its number, and that of the program that started it. At
+///                                             the end: how long cores worked for it, its memory, and how long ago it started
 ///     holds     3   file   /home/atom/notes.txt   change
+///
+/// For OVERVIEW_ACTIVITY, what the whole machine has done since it started. All times are in nanoseconds, the rest in bytes:
+///
+///     machine   99000   3221225472   2147483648   1024   2048   512   512    the time now, all memory, what's free, what was
+///                                             read from disks and written, and what came from the network and went there
+///     core      0   51000                     how long this core was busy
 namespace ironworks
 
 const OVERVIEW_RIGHTS: u64 = 0
 const OVERVIEW_RUNNING: u64 = 1
+const OVERVIEW_ACTIVITY: u64 = 2
 
 fn overview_for_program(program: u64, what: u64, address: u64, room: u64) -> Answer needs { Cpu, Place } {
     if Cpu.load64(program + P_GRANTS) & GRANT_RIGHTS == 0 { return refuse(ANSWER_NOT_ALLOWED) }
-    if what > OVERVIEW_RUNNING { return refuse(ANSWER_NO_SUCH_CALL) }
+    if what > OVERVIEW_ACTIVITY { return refuse(ANSWER_NO_SUCH_CALL) }
     let text: Vec<u8> = []
-    if what == OVERVIEW_RIGHTS { add_all_rights(mut text) } else { add_all_running(mut text, program) }
+    if what == OVERVIEW_RIGHTS { add_all_rights(mut text) } else if what == OVERVIEW_RUNNING { add_all_running(mut text, program) } else { add_activity(mut text) }
     if text.len() > room { return refuse(ANSWER_TOO_BIG) }
     if copy_list_to_program(program, address, text) { fine(text.len()) } else { refuse(ANSWER_BAD_MEMORY) }
 }
@@ -104,6 +112,21 @@ fn add_program_rights(mut text: Vec<u8>, lines: Vec<RightsLine>, path: Vec<u8>) 
 
 // ---- What's running ----
 
+fn add_activity(mut text: Vec<u8>) needs { Cpu, Place } {
+    push_text(mut text, "machine")
+    for number in [nanoseconds(Cpu.clock()), memory_size(), memory_left()] { add_number_field(mut text, number) }
+    for what in [ACTIVITY_READ, ACTIVITY_WRITTEN, ACTIVITY_RECEIVED, ACTIVITY_SENT] { add_number_field(mut text, activity_so_far(what)) }
+    text.push(10)
+    let core = Place.first_core().raw()
+    while core != 0 {
+        push_text(mut text, "core")
+        add_number_field(mut text, Cpu.load64(core + CORE_NUMBER))
+        add_number_field(mut text, nanoseconds(Cpu.load64(core + CORE_BUSY)))
+        text.push(10)
+        core = Cpu.load64(core + CORE_NEXT)
+    }
+}
+
 /// Who looks only sees their own programs, unless they may do everything.
 ///
 /// While we have the turn, no record here goes away: see note_running. We never wait for another program's files turn
@@ -122,6 +145,9 @@ fn add_all_running(mut text: Vec<u8>, program: u64) needs { Cpu, Place } {
         add_number_field(mut text, if parent == 0 { 0 } else { Cpu.load64(parent + P_TABLES) >> TABLES_NUMBER })
         add_field(mut text, list_from(Memory { start: other + P_FILE, size: smaller(Cpu.load64(other + P_FILE_SIZE), LONGEST_PATH) }))
         add_field(mut text, person)
+        add_number_field(mut text, nanoseconds(Cpu.load64(other + P_TIME)))
+        add_number_field(mut text, Cpu.load64(other + P_REAL_MEMORY) + Cpu.load64(other + P_SETUP_MEMORY))
+        add_number_field(mut text, nanoseconds(less(Cpu.clock(), Cpu.load64(other + P_STARTED_AT))))
         text.push(10)
         if !try_program_turn(other, P_FILES_TURN) { add_held_thing(mut text, number, "busy", [], false); continue }
         for i: u64 in 0..handle_count(other) { add_handle_text(mut text, number, other, handle_at(other, i)) }

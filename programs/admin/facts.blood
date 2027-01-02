@@ -10,13 +10,15 @@ struct Subject { kind: str, name: str, rights: Vec<Right> }
 /// Something that a running program can use now.
 struct Held { what: str, path: str, changes: bool }
 
-struct Running { number: str, parent: str, path: str, person: str, holds: Vec<Held> }
+/// `time` is how long cores worked for it, and `age` how long ago it started, in nanoseconds.
+struct Running { number: str, parent: str, path: str, person: str, holds: Vec<Held>, time: u64, memory: u64, age: u64 }
 
 struct RightsFacts { problem: str, subjects: Vec<Subject>, running: Vec<Running> }
 
 const ROOM_FOR_FACTS: u64 = 1 << 20
 const OVERVIEW_RIGHTS: u64 = 0
 const OVERVIEW_RUNNING: u64 = 1
+const OVERVIEW_ACTIVITY: u64 = 2
 
 fn readable(data: Vec<u8>) -> str { std.text.from_utf8_lossy(data.view_of()) }
 
@@ -55,11 +57,19 @@ fn read_subjects(mut facts: RightsFacts) needs { System } {
     }
 }
 
+/// A field that's a number, or 0.
+fn number_field(line: Vec<str>, at: u64) -> u64 {
+    if at >= line.len() || line[at].len() > 19 { return 0 }
+    let n: u64 = 0
+    for i: u64 in 0..line[at].len() { let b = line[at].byte(i).to_u64(); if b < 48 || b > 57 { return 0 }; n = n * 10 + b - 48 }
+    n
+}
+
 fn read_running(mut facts: RightsFacts) needs { System } {
     facts.running = []
     for line in overview(OVERVIEW_RUNNING) {
         if line.len() < 5 { continue }
-        if line[0] == "running" { facts.running.push(Running { number: line[1].clone(), parent: line[2].clone(), path: line[3].clone(), person: line[4].clone(), holds: [] }) }
+        if line[0] == "running" { facts.running.push(Running { number: line[1].clone(), parent: line[2].clone(), path: line[3].clone(), person: line[4].clone(), holds: [], time: number_field(line, 5), memory: number_field(line, 6), age: number_field(line, 7) }) }
         if line[0] == "holds" && facts.running.len() > 0 {
             facts.running[facts.running.len() - 1].holds.push(Held { what: line[2].clone(), path: line[3].clone(), changes: line[4] == "change" })
         }

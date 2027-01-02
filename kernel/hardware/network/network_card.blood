@@ -108,7 +108,7 @@ fn offer_buffer(card: u64, number: u64) needs { Cpu } {
 
 /// The next frame that arrived, or an empty list. Only the network thread calls this. It copies the
 /// frame, so the card can't change it any more.
-fn receive_frame(card: u64) -> Vec<u8> needs { Cpu } {
+fn receive_frame(card: u64) -> Vec<u8> needs { Cpu, Place } {
     let frame: Vec<u8> = []
     let queue = receive_queue(card)
     let taken = get64(record_at(card), NET_RECEIVED)
@@ -124,6 +124,7 @@ fn receive_frame(card: u64) -> Vec<u8> needs { Cpu } {
     let buffer = receive_buffer(card, number)
     for i: u64 in get64(record_at(card), NET_NOTES)..size { frame.push(get8(buffer, i).to_u8()) }
     offer_buffer(card, number)
+    count_activity(ACTIVITY_RECEIVED, frame.len())
     frame
 }
 
@@ -139,7 +140,7 @@ fn send_frame(card: u64, frame: Vec<u8>) -> bool needs { Cpu, Place } {
     add_piece(send_queue(card), part_of(buffer, 0, notes), false)
     add_piece(send_queue(card), part_of(buffer, notes, if frame.len() < SHORTEST_FRAME { SHORTEST_FRAME } else { frame.len() }), false)
     let good = send_request(send_queue(card))
-    if good { set64(record, NET_SENT, get64(record, NET_SENT) + 1) }
+    if good { set64(record, NET_SENT, get64(record, NET_SENT) + 1); count_activity(ACTIVITY_SENT, frame.len()) }
     let_go(record)
     good
 }

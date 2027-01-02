@@ -70,6 +70,7 @@ extern service Place {
     @c_symbol("cpu_disks") fn disks() -> std.ffi.CFn<u64>
     @c_symbol("cpu_files") fn files() -> std.ffi.CFn<u64>
     @c_symbol("cpu_trace") fn trace() -> std.ffi.CFn<u64>
+    @c_symbol("cpu_activity") fn activity() -> std.ffi.CFn<u64>
     @c_symbol("cpu_disks_lock") fn disks_lock() -> std.ffi.CFn<u64>
     @c_symbol("cpu_heap_lock") fn heap_lock() -> std.ffi.CFn<u64>
     @c_symbol("cpu_scheduler_lock") fn scheduler_lock() -> std.ffi.CFn<u64>
@@ -99,6 +100,9 @@ const CORE_NUMBER: u64 = 0 // from 0
 const CORE_NEXT_TICK: u64 = 8 // when its next timer interrupt is due
 const CORE_IDLE_THREAD: u64 = 16 // what to run when no other thread can; boot/start.S uses this too
 const CORE_THREAD: u64 = 24 // the thread it is running, while that is in a program; only boot/start.S uses this
+const CORE_BUSY: u64 = 32 // how long it has run threads, other than the idle one, and since when it has run this one: see charge_time
+const CORE_SINCE: u64 = 40
+const CORE_NEXT: u64 = 48 // another core's block, or 0. From the first core you get to all of them
 const CORE_BLOCK_SIZE: u64 = 64 // boot/cpu.S has the first core's
 
 /// Only for code that can't be moved to another core halfway: with interrupts blocked, or before the

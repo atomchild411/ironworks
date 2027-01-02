@@ -41,6 +41,10 @@ To add one, take a number in `probes.blood`, name it in `probe_name` in `report.
 
 `probe_amount` adds how many bytes it was about. System calls have probes already, with the same numbers as the calls.
 
+Some things are always counted, for the page Running now in System Settings: how long each core was busy and worked for each program (`charge_time` in
+`scheduler.blood`), and how many bytes went through the disks and the network (`count_activity` in `probes.blood`). Start there to find out which program is
+the busy one. Then trace it.
+
 ## What it can't do yet
 
 - Nothing can be asked while it runs, such as "only writes that took longer than 10 ms". DTrace has a language for that.
@@ -59,3 +63,7 @@ Building the kernel on Ironworks took over 55 seconds, with one core busy most o
   are almost three times as fast.
 
 The same build now takes 22 seconds. Each fix showed what was slow next, so measure again after every one.
+
+Later, Running now showed the browser using a quarter of a core for a page where nothing moved, and a whole one for another. A trace said that it was
+drawing. The engine keeps animations that have ended, and the window took those for a reason to draw again. Now only running ones count, and both pages
+take next to nothing.

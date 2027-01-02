@@ -144,6 +144,19 @@ fn set_alarm_for_next_thread() needs { Cpu, Place } {
     Cpu.set_alarm(when)
 }
 
+/// Adds the time since the last switch to what this core has done, and to the program that the thread is in. That includes
+/// what the kernel did for the program. The caller holds the lock, so a program's threads on several cores don't mix it up.
+fn charge_time(thread: u64) needs { Cpu } {
+    let core = Cpu.this_core()
+    let now = Cpu.clock()
+    let since = Cpu.load64(core + CORE_SINCE)
+    Cpu.store64(core + CORE_SINCE, now)
+    if since == 0 || now < since || thread == Cpu.load64(core + CORE_IDLE_THREAD) { return }
+    Cpu.store64(core + CORE_BUSY, Cpu.load64(core + CORE_BUSY) + now - since)
+    let program = Cpu.load64(thread + THREAD_PROGRAM)
+    if program != 0 { Cpu.store64(program + P_TIME, Cpu.load64(program + P_TIME) + now - since) }
+}
+
 /// boot/start.S calls this for every interrupt and request, after saving the running thread's
 /// registers at `frame`. Returns the frame of the thread to carry on with.
 @c_fn("k_interrupt", signal_safe: true)
@@ -167,6 +180,7 @@ pub fn on_interrupt(frame: u64, is_request: u64) -> u64 needs { Cpu, Place } {
     }
 
     let _ = Cpu.lock(Place.scheduler_lock().raw()) // boot/start.S unlocks it
+    charge_time(current)
     Cpu.store64(current + THREAD_STACK_POINTER, frame)
     Cpu.store64(current + THREAD_WAITING_FOR, waiting_for)
     Cpu.store64(current + THREAD_STATE, state)

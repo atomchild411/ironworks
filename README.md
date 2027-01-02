@@ -453,6 +453,11 @@ all this, and changes it:
 something, or use the arrow keys, and its rights are on the right, with where each comes from. For a running program, that's what it can use at that moment.
 You see your own programs there, and the supervisor sees everyone's. It keeps itself up to date, and Esc closes it.
 
+**To see how busy the machine is, click Running now.** There's a graph for each core, and for memory, the network and the disks, over the last minute. Below
+that is a table of the programs: how much of a core each uses, how much memory, and how long it has been running. Click a column to sort by it, and again to
+turn the order round, or press `s` and `r`. Click a program to see what it can use. A program's time includes what the kernel does for it.
+What's in a program's memory but not counted there: files it has open, and the picture in its window.
+
 **To change a right there, click its box**, or press Tab and then Enter. Ironworks asks first: yes or no if you're logged in as the supervisor, and the
 supervisor's password if you're anyone else. Y and N work too, and Esc is no. What has a dot and no box can't be changed there: it comes from somewhere above, or it's one of
 the supervisor's, or it's one that only the kernel's prompt may change, such as `shell`. Adding people or folders takes the command `rights` too.

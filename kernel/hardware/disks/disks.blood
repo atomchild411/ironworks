@@ -145,6 +145,7 @@ fn use_disk(disk: u64, what: u64, first: u64, count: u64, memory: Memory) -> boo
     let since = probe_start()
     let good = use_disk_now(disk, what, first, count, memory)
     if what != FLUSH { probe_amount(if what == READ { PROBE_DISK_READ } else { PROBE_DISK_WRITE }, count * disk_info(disk, DISK_SECTOR_SIZE)) }
+    if good && what != FLUSH { count_activity(if what == READ { ACTIVITY_READ } else { ACTIVITY_WRITTEN }, count * disk_info(disk, DISK_SECTOR_SIZE)) }
     probe_end(if what == READ { PROBE_DISK_READ } else if what == WRITE { PROBE_DISK_WRITE } else { PROBE_DISK_FLUSH }, since)
     good
 }

@@ -385,6 +385,11 @@ cpu_files:          .skip 192
 .global cpu_trace
 cpu_trace:          .skip 64
 
+// How much the disks and the network did since it started, and the lock for that: see count_activity in kernel/trace/probes.blood.
+.balign 64
+.global cpu_activity
+cpu_activity:       .skip 128
+
 // The desktop, then the terminals. See desktop.blood and terminal.blood in kernel/windows.
 .global cpu_screen
 cpu_screen:         .skip 320 + 7 * 47104

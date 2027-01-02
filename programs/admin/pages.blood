@@ -107,7 +107,7 @@ fn page_about(facts: RightsFacts, key: str) -> Vec<Row> {
     for p in places_in(facts) { if key == "place $p" { return place_page(facts, p) } }
     if key == "people" { return [row(ROW_TITLE, "People", "", ""), row(ROW_NOTE, "What a person may do is the most that any program they start can do.", "", "")] }
     if key == "programs" { return [row(ROW_TITLE, "Programs", "", ""), row(ROW_NOTE, "Every program gets its terminal, /bin to read, and the files you name after it.", "", ""), row(ROW_NOTE, "Anything else has to be granted.", "", "")] }
-    if key == "running" { return [row(ROW_TITLE, "Running now", "", ""), row(ROW_NOTE, "What each program can use at this moment.", "", ""), row(ROW_NOTE, "You see your own programs. Who may do everything sees them all.", "", "")] }
+    if key == "running" { return [] } // activity.blood draws that one
     if key == "devices" { return [row(ROW_TITLE, "Devices", "", ""), row(ROW_NOTE, "Who may use each part of this machine.", "", "")] }
     if key == "files" { return [row(ROW_TITLE, "Files", "", ""), row(ROW_NOTE, "The folders that somebody was given.", "", "")] }
     [row(ROW_TITLE, "It's gone", "", ""), row(ROW_NOTE, "This has ended, or was taken off the list.", "", "")]

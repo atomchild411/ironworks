@@ -51,6 +51,22 @@ const TRACE_CRASH: u64 = 213888 // how many places there are, then those. See tr
 const MOST_CALLERS: u64 = 15
 const TRACE_AREA_SIZE: u64 = 214016 // all of it, in whole cache lines
 
+// How many bytes went through the disks and the network. That's always counted, for who looks at what's running.
+const ACTIVITY_READ: u64 = 0
+const ACTIVITY_WRITTEN: u64 = 8
+const ACTIVITY_RECEIVED: u64 = 16
+const ACTIVITY_SENT: u64 = 24
+const ACTIVITY_LOCK: u64 = 64
+
+fn count_activity(what: u64, bytes: u64) needs { Cpu, Place } {
+    let record = Place.activity().raw()
+    let saved = Cpu.lock(record + ACTIVITY_LOCK)
+    Cpu.store64(record + what, Cpu.load64(record + what) + bytes)
+    Cpu.unlock(record + ACTIVITY_LOCK, saved)
+}
+
+fn activity_so_far(what: u64) -> u64 needs { Cpu, Place } { Cpu.load64(Place.activity().raw() + what) }
+
 fn trace_fact(what: u64) -> u64 needs { Cpu, Place } { Cpu.load64(Place.trace().raw() + what) }
 
 fn is_tracing() -> bool needs { Cpu, Place } { trace_fact(TRACE_IS_ON) == 1 }

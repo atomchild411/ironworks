@@ -363,8 +363,10 @@ fn random_for_program(program: u64, address: u64, size: u64) -> Answer needs { C
     if good { fine(size) } else { refuse(if has_some { ANSWER_BAD_MEMORY } else { ANSWER_FAILED }) }
 }
 
+fn nanoseconds(ticks: u64) -> u64 needs { Cpu } { ticks / Cpu.clock_speed() * 1000000000 + ticks % Cpu.clock_speed() * 1000000000 / Cpu.clock_speed() }
+
 fn answer_about_machine(which: u64) -> Answer needs { Cpu, Place } {
-    if which == ASK_CLOCK { return fine(Cpu.clock() / Cpu.clock_speed() * 1000000000 + Cpu.clock() % Cpu.clock_speed() * 1000000000 / Cpu.clock_speed()) }
+    if which == ASK_CLOCK { return fine(nanoseconds(Cpu.clock())) }
     if which == ASK_TIME { return fine(time_now()) }
     if which == ASK_CORES { return fine(machine(CORE_COUNT)) }
     if which == ASK_ZONE { return fine(machine(ZONE)) }

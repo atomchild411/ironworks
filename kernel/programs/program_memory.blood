@@ -51,6 +51,9 @@ const P_GRANTS: u64 = 728 // what it's granted
 const P_FILE_SIZE: u64 = 736 // the path of its file
 const P_KEEPS_GOING: u64 = 744 // 1 if Ctrl-C only stops what it started, for a shell
 const P_NOT_FOR_PERSON: u64 = 752 // 1 if it wanted something that its person may not do
+const P_TIME: u64 = 760 // how long cores have worked for it, in ticks of the clock: see charge_time
+const P_STARTED_AT: u64 = 768
+const P_SETUP_MEMORY: u64 = 776 // how much it has besides P_REAL_MEMORY, for its file and our notes about it
 const P_FILE: u64 = 1024 // up to LONGEST_PATH bytes
 const P_PERSON: u64 = 1536 // who it's for, and what they may use: see people.blood. It holds:
 const PERSON_MAY: u64 = 0
@@ -100,6 +103,7 @@ fn make_program(most: u64) -> u64 needs { Cpu, Place } {
     // The kernel's part. These entries point to the kernel's own tables, so changes there count here too.
     let _ = Cpu.copy(table, Place.page_table().raw(), PROGRAMS_START / 0x40000000 * 8)
     Cpu.store64(program + P_TABLES, table | number << TABLES_NUMBER)
+    Cpu.store64(program + P_STARTED_AT, Cpu.clock())
     Cpu.finish_writes()
 
     Cpu.store64(program + P_AREAS, memory_for(program, MOST_PROGRAM_AREAS * PROGRAM_AREA_SIZE))
@@ -244,6 +248,7 @@ fn memory_for(program: u64, size: u64) -> u64 needs { Cpu, Place } {
     let _ = Cpu.fill(block, 0, size)
     Cpu.store64(program + P_BLOCKS + count * 8, block)
     Cpu.store64(program + P_BLOCK_COUNT, count + 1)
+    Cpu.store64(program + P_SETUP_MEMORY, Cpu.load64(program + P_SETUP_MEMORY) + size)
     block
 }
 

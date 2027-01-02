@@ -38,7 +38,12 @@ fn start_core(id: u64, number: u64) -> bool needs { Cpu, Place } {
     Cpu.store64(core + CORE_NUMBER, number)
     if !give_idle_thread(core) { return false }
     // The core starts at core_start in boot/start.S, with the address of its block.
-    Cpu.firmware(FIRMWARE_START_CORE, id, Place.core_start().raw(), core) == 0
+    if Cpu.firmware(FIRMWARE_START_CORE, id, Place.core_start().raw(), core) != 0 { return false }
+    let first = Place.first_core().raw()
+    Cpu.store64(core + CORE_NEXT, Cpu.load64(first + CORE_NEXT))
+    Cpu.finish_writes() // others may be reading the list
+    Cpu.store64(first + CORE_NEXT, core)
+    true
 }
 
 /// The first Blood code that each of the other cores runs, once its memory is set up. It carries on as that core's idle

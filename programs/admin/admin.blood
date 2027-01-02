@@ -19,15 +19,16 @@ struct Sheet { pixels: u64, width: u64, height: u64, paper: u64, ink: u64, dim: 
 /// `chosen` is the change of the row that the keys are at, or nothing if they're in the tree. `spots` is what can be clicked on the
 /// page, as it was last drawn. `said` is how the last change went.
 struct Spot { y: u64, row: Row }
-struct Admin { chosen: str, spots: Vec<Spot>, said: str, facts: RightsFacts, open: Vec<str>, selected: str, tree_from: u64, page_from: u64, turned: u64 }
+struct Admin { activity: Activity, chosen: str, spots: Vec<Spot>, said: str, facts: RightsFacts, open: Vec<str>, selected: str, tree_from: u64, page_from: u64, turned: u64 }
 
 @export("program_admin")
 pub fn admin_program(terminal: u64, _folder: u64, _words: u64, _words_size: u64) needs { System } {
     let s = Sheet { pixels: 0, width: 0, height: 0, paper: 0, ink: 0, dim: 0, line: 0, accent: 0, on_accent: 0, letters: allocate(LETTERS_SIZE, HEADER, false) }
     if s.letters == 0 || System.call(CALL_LETTERS, s.letters, LETTERS_SIZE, 0, 0) != 0 { print(errors_to(), "There isn't enough memory for the window.\n"); exit(1); return }
-    let a = Admin { chosen: "", spots: [], said: "", facts: RightsFacts { problem: "", subjects: [], running: [] }, open: ["people", "programs", "running", "devices", "files"], selected: "people", tree_from: 0, page_from: 0, turned: 0 }
+    let a = Admin { activity: no_activity(), chosen: "", spots: [], said: "", facts: RightsFacts { problem: "", subjects: [], running: [] }, open: ["people", "programs", "running", "devices", "files"], selected: "people", tree_from: 0, page_from: 0, turned: 0 }
     read_subjects(mut a.facts)
     read_running(mut a.facts)
+    note_activity(mut a.activity, a.facts)
     if a.facts.problem.len() > 0 && a.facts.subjects.len() == 0 { print(errors_to(), "${a.facts.problem}\n"); exit(1); return }
     set_window_title(terminal, "System Settings")
     let _ = set_window_menus(terminal, "=System Settings\nc\n=View\nf\n")
@@ -55,6 +56,7 @@ pub fn admin_program(terminal: u64, _folder: u64, _words: u64, _words_size: u64)
         if ask_machine(ASK_CLOCK) >= next {
             round += 1
             read_running(mut a.facts)
+            note_activity(mut a.activity, a.facts)
             if round % 4 == 0 { read_subjects(mut a.facts) }
             next = ask_machine(ASK_CLOCK) + SECOND
         } else if events.len() == 0 { continue }
@@ -147,6 +149,7 @@ fn ask_to_change(mut a: Admin, r: Row) needs { System } {
 }
 
 fn use_admin_key(mut a: Admin, s: Sheet, event: WindowEvent) needs { System } {
+    if a.selected == "running" && use_activity_key(mut a.activity, event) { a.page_from = 0; return }
     if use_page_key(mut a, event) { return }
     let tree = tree_of(a.facts, a.open)
     let at = place_in_tree(tree, a.selected)
@@ -167,6 +170,14 @@ fn use_admin_key(mut a: Admin, s: Sheet, event: WindowEvent) needs { System } {
 }
 
 fn use_admin_click(mut a: Admin, s: Sheet, x: u64, y: u64) needs { System } {
+    if x >= tree_width(s) && a.selected == "running" {
+        let key = click_activity(mut a.activity, x, y)
+        if key == "" { return }
+        if !is_in_list(a.open, "running") { open_or_close(mut a, "running") }
+        let tree = tree_of(a.facts, a.open)
+        select_row(mut a, s, tree, place_in_tree(tree, key))
+        return
+    }
     if x >= tree_width(s) {
         for spot in a.spots { if y >= spot.y && y < spot.y + ROW_HEIGHT { a.chosen = spot.row.change.clone(); ask_to_change(mut a, spot.row.clone()); return } }
         return
@@ -218,6 +229,7 @@ fn draw_admin(mut a: Admin, s: Sheet) needs { System } {
         let _ = write_text(s, REGULAR, end + 8, y + 2, split - 8, b.note, if is_selected { s.on_accent } else { s.dim })
     }
 
+    if a.selected == "running" { a.page_from = draw_activity(mut a.activity, s, a.facts, split + PAGE_MARGIN, a.page_from); return }
     let page = page_about(a.facts, a.selected)
     if a.said.len() > 0 { page.push(row(ROW_GAP, "", "", "")); page.push(row(ROW_NOTE, a.said, "", "")) }
     a.spots = []
