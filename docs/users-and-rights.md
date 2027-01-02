@@ -71,7 +71,7 @@ change", or "only to read". A file that isn't there yet can be granted too, so t
 
 - **files and folders**: read, change, make, delete
 - **the network**: connect, wait for others to connect. Later perhaps only to certain places
-- **sound**: play, record. They're separate, because recording is listening to you
+- **sound**: play, record. They're separate, because recording is listening to you. Playing works now, and its word is `sound`. Recording isn't there yet
 - **the screen**: a window of its own. Seeing other windows is a separate right
 - **keys and mouse**: only what's meant for its own window
 - **other programs**: which ones it may start

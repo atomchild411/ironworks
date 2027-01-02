@@ -6,6 +6,7 @@ const NOTE_PAIRS: u64 = 19200 // 0.4 seconds
 
 @export("blood_sound")
 pub fn blood_sound(_unused: u64) needs { Cpu, Place } {
+    if machine(SOUND) != 0 && get64(sound_record(), SOUND_TURN) == OWNER_SOUND + 1 { print("A program is playing something. Try again once that's done.\n"); return }
     let sound = begin_sound()
     if sound.size == 0 { print("This machine has no sound that Ironworks can use.\n"); return }
     let plug = get64(sound, SOUND_PLUG)

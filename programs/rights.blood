@@ -48,7 +48,7 @@ fn rights_of_program(s: Subject, mine: Subject) -> str {
     for i: u64 in 0..PROGRAM_RIGHTS.len() {
         let word = PROGRAM_RIGHTS[i].clone()
         if !has_right(s, word) || word == "names:read" || is_included(s, word) { continue }
-        let is_yours = !is_in_list(["network", "window", "token", "off"], word) || person_may(mine, word)
+        let is_yours = !is_in_list(["network", "window", "token", "off", "sound"], word) || person_may(mine, word)
         if is_yours { text = "$text  ${PROGRAM_RIGHTS_TEXT[i]}\n" } else { lost = "$lost  ${PROGRAM_RIGHTS_TEXT[i]}\n" }
     }
     if lost.len() > 0 { text = "${text}It would also use this, but you may not:\n$lost" }

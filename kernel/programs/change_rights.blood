@@ -119,7 +119,7 @@ fn words_for_change(path: Vec<u8>, word: Vec<u8>, gives: bool) -> Vec<u8> needs 
 
 fn words_for_grant(grant: u64) -> str {
     if grant == GRANT_NETWORK { " use the network" } else if grant == GRANT_WINDOW { " draw in its window" } else if grant == GRANT_TOKEN { " use the access token" }
-    else if grant == GRANT_OFF { " switch the machine off" } else if grant == GRANT_FOLDER { " read and change everything in the folder it's started in" } else { " read everything in the folder it's started in" }
+    else if grant == GRANT_SOUND { " play sound" } else if grant == GRANT_OFF { " switch the machine off" } else if grant == GRANT_FOLDER { " read and change everything in the folder it's started in" } else { " read everything in the folder it's started in" }
 }
 
 /// Opens the box. `kind` tells login what to ask for: agree, or a password, which for seal is about more than rights. Returns what's wrong, or ANSWER_FINE.

@@ -1,0 +1,150 @@
+/// Plays sound files: play song.wav. Ctrl-C stops it.
+///
+/// It's the example to copy for a program with sound. Start a stream with CALL_START_SOUND, which takes the right `sound`.
+/// Then write pairs of 16-bit numbers to it, for left and right, 48,000 pairs a second. Writing waits when you're ahead.
+/// At the end, wait until CALL_SOUND_LEFT says 0, because closing the stream stops it at once.
+///
+/// A WAV file can have other numbers than that, so this works them out. Between two points of the file it draws a straight line.
+namespace programs
+
+const SOUND_RATE: u64 = 48000
+const PAIRS_AT_ONCE: u64 = 2048
+
+/// What a WAV file says about itself. `start` and `size` are where the sound is in it, in bytes.
+struct WavFile { problem: str, channels: u64, rate: u64, bits: u64, start: u64, size: u64 }
+
+@export("program_play")
+pub fn play_program(terminal: u64, folder: u64, words: u64, words_size: u64) needs { System } {
+    let names = words_from(words, words_size)
+    let errors = errors_to()
+    if names.len() == 0 { print(errors, "Say which file, such as: play song.wav\n"); exit(1); return }
+    let problem = System.call(CALL_START_SOUND, errors, 0, 0, 0)
+    let stream = System.result()
+    if problem != 0 {
+        print(errors, if problem == NOT_ALLOWED { "You may not play sound. You and the program both need the right `sound`.\n" } else if problem == NO_SOUND { "This machine has no sound that Ironworks can use.\n" } else { "Too much is playing already.\n" })
+        exit(1)
+        return
+    }
+    let worked = true
+    for name in names {
+        let file = open_in(folder, name, MAY_READ)
+        if file.problem != 0 { complain(errors, name, file.problem); worked = false; continue }
+        let wav = read_wav(file.result)
+        if wav.problem.len() > 0 {
+            print_bytes(errors, name)
+            print(errors, ": ${wav.problem}\n")
+            worked = false
+        } else {
+            let seconds = wav.size / (wav.channels * wav.bits / 8) / wav.rate
+            print(terminal, "Playing ")
+            print_bytes(terminal, name)
+            print(terminal, ", ${seconds / 60}:${if seconds % 60 < 10 { "0" } else { "" }}${seconds % 60}. Ctrl-C stops it.\n")
+            if !play_wav(stream, file.result, wav) { print(errors, "The sound stopped before the end.\n"); exit(1); return }
+        }
+        let _ = close_handle(file.result)
+    }
+    while System.call(CALL_SOUND_LEFT, stream, 0, 0, 0) == 0 && System.result() > 0 { let _ = System.call(CALL_WAIT, 0, 0, 20000000, 0) }
+    if !worked { exit(1) }
+}
+
+/// A number in some bytes, with the smallest byte first. It's 0 if it isn't all there.
+fn wav_number(data: Vec<u8>, at: u64, size: u64) -> u64 {
+    if at + size > data.len() { return 0 }
+    let n: u64 = 0
+    for i: u64 in 0..size { n = n | data[at + i].to_u64() << (i * 8) }
+    n
+}
+
+const WAV_RIFF: u64 = 0x46464952 // "RIFF", "WAVE", "fmt " and "data"
+const WAV_WAVE: u64 = 0x45564157
+const WAV_FORMAT: u64 = 0x20746d66
+const WAV_DATA: u64 = 0x61746164
+
+/// The file is a list of parts, each with a name and a size. It can come from anywhere, so nothing it says is sure.
+fn read_wav(file: u64) -> WavFile needs { System } {
+    let wav = WavFile { problem: "that isn't a WAV file", channels: 0, rate: 0, bits: 0, start: 0, size: 0 }
+    let file_size = if System.call(CALL_ASK, file, 0, 0, 0) == 0 { System.result() >> 3 } else { 0 }
+    let head = read_bytes(file, 0, 12).data
+    if wav_number(head, 0, 4) != WAV_RIFF || wav_number(head, 8, 4) != WAV_WAVE { return wav }
+    wav.problem = "that WAV file is damaged"
+    let at: u64 = 12
+    while at + 8 <= file_size {
+        let part = read_bytes(file, at, 48).data
+        let size = wav_number(part, 4, 4)
+        if wav_number(part, 0, 4) == WAV_FORMAT {
+            let kind = wav_number(part, 8, 2)
+            if kind == 0xfffe { kind = wav_number(part, 32, 2) } // what it really is comes later
+            wav.channels = wav_number(part, 10, 2)
+            wav.rate = wav_number(part, 12, 4)
+            wav.bits = wav_number(part, 22, 2)
+            let is_known = kind == 1 && (wav.bits == 8 || wav.bits == 16 || wav.bits == 24 || wav.bits == 32)
+            if !is_known || wav.channels == 0 || wav.channels > 8 || wav.rate < 1000 || wav.rate > 384000 { wav.problem = "that kind of WAV file isn't one it can play"; return wav }
+        }
+        if wav_number(part, 0, 4) == WAV_DATA {
+            if wav.channels == 0 { return wav }
+            wav.start = at + 8
+            let whole = wav.channels * wav.bits / 8
+            wav.size = smaller(size, file_size - at - 8) / whole * whole // some say too much, if they were cut off
+            wav.problem = if wav.size == 0 { "there's no sound in that file" } else { "" }
+            return wav
+        }
+        at += 8 + size + size % 2
+    }
+    wav
+}
+
+/// Returns false if the sound stopped.
+fn play_wav(stream: u64, file: u64, wav: WavFile) -> bool needs { System } {
+    let whole = wav.channels * wav.bits / 8 // the bytes of one moment
+    let moments = wav.size / whole
+    let pairs = moments * SOUND_RATE / wav.rate
+    let out = allocate(PAIRS_AT_ONCE * 4, HEADER, false)
+    if out == 0 { return false }
+    let done: u64 = 0
+    while done < pairs {
+        let count = smaller(pairs - done, PAIRS_AT_ONCE)
+        let first = done * wav.rate / SOUND_RATE
+        let last = smaller((done + count) * wav.rate / SOUND_RATE + 1, moments - 1)
+        let data = read_part(file, wav.start + first * whole, (last - first + 1) * whole)
+        for i: u64 in 0..count {
+            let place = (done + i) * wav.rate
+            let moment = smaller(place / SOUND_RATE, last) - first
+            let next = smaller(moment + 1, last - first)
+            let between = (place % SOUND_RATE).to_i64()
+            let pair: u64 = 0
+            for side: u64 in 0..2 {
+                let channel = smaller(side, wav.channels - 1) // with only one, both sides get that
+                let a = wav_point(data, moment * whole, channel, wav.bits)
+                let b = wav_point(data, next * whole, channel, wav.bits)
+                pair = pair | ((a + (b - a) * between / 48000) & 0xffff).to_u64() << (side * 16)
+            }
+            System.store32(out + i * 4, pair)
+        }
+        let written: u64 = 0
+        while written < count * 4 {
+            if System.call(CALL_WRITE, stream, out + written, count * 4 - written, 0) != 0 { release(out); return false }
+            written += System.result()
+        }
+        done += count
+    }
+    release(out)
+    true
+}
+
+fn read_part(file: u64, at: u64, size: u64) -> Vec<u8> needs { System } {
+    let all: Vec<u8> = []
+    while all.len() < size {
+        let part = read_bytes(file, at + all.len(), size - all.len())
+        if part.data.len() == 0 { break }
+        for b in part.data { all.push(b) }
+    }
+    all
+}
+
+/// One number of the file, as 16 bits. Numbers of 8 bits have their middle at 128, and the others at 0.
+fn wav_point(data: Vec<u8>, at: u64, channel: u64, bits: u64) -> i64 {
+    if bits == 8 { return wav_number(data, at + channel, 1).to_i64() * 256 - 32768 }
+    let size = bits / 8
+    let point = wav_number(data, at + channel * size + size - 2, 2).to_i64() // the two biggest bytes
+    if point >= 32768 { point - 65536 } else { point }
+}

@@ -75,6 +75,7 @@ const SOUND_RUNNING: u64 = 144
 const SOUND_GAPS: u64 = 152 // how many times we wrote too late
 const SOUND_MAKER: u64 = 160
 const SOUND_GAIN: u64 = 168 // how loud the last of what we wrote was
+const SOUND_STREAMS_TABLE: u64 = 176 // what programs play: see mixer.blood
 
 const PIECES_AT: u64 = 0x400
 const ANSWERS_AT: u64 = 0x800
@@ -102,7 +103,10 @@ pub fn blood_find_sound(_unused: u64) needs { Cpu, Place } {
     let sound = shared_memory(PAGE_SIZE)
     let queues = shared_memory(PAGE_SIZE)
     let ring = shared_memory(SOUND_RING_SIZE)
-    if sound.size == 0 || queues.size == 0 || ring.size == 0 { return }
+    let table = shared_memory(PAGE_SIZE)
+    if sound.size == 0 || queues.size == 0 || ring.size == 0 || table.size == 0 { return }
+    clear(table)
+    set64(sound, SOUND_STREAMS_TABLE, table.start)
     set64(sound, SOUND_REGISTERS, registers.start)
     set64(sound, SOUND_REGISTERS_SIZE, registers.size)
     set64(sound, SOUND_QUEUES, queues.start)
@@ -129,7 +133,7 @@ pub fn blood_find_sound(_unused: u64) needs { Cpu, Place } {
             let saved = begin_print()
             changed() // the speaker appears in the panel
             end_print(saved)
-            look_after_volume()
+            look_after_sound()
             return
         }
     }

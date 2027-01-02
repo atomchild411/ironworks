@@ -28,15 +28,15 @@ fn taking(right: Right, own: str) -> str {
     if right.from != own || own == "/people" || own == "/people/supervisor" || !is_folder && !can_change(right.word) { "" } else { "$own ${right.word}" }
 }
 fn can_change(word: str) -> bool { for i: u64 in 0..CHANGEABLE { if PROGRAM_RIGHTS[i] == word { return true } }; false }
-const CHANGEABLE: u64 = 6 // how many of PROGRAM_RIGHTS, from the start
-const PERSON_CHOICES: [str; 4] = ["network", "window", "token", "off"]
+const CHANGEABLE: u64 = 7 // how many of PROGRAM_RIGHTS, from the start
+const PERSON_CHOICES: [str; 5] = ["network", "window", "token", "off", "sound"]
 
 // The words for rights, and how to say them.
-const PROGRAM_RIGHTS: [str; 10] = ["network", "window", "folder", "folder:read", "token", "off", "names:read", "shell", "rights", "login"]
-const PROGRAM_RIGHTS_TEXT: [str; 10] = ["The network", "Drawing in its window", "The folder you're in, to change", "The folder you're in, to read", "Your access token", "Switching off",
+const PROGRAM_RIGHTS: [str; 11] = ["network", "window", "folder", "folder:read", "token", "off", "sound", "names:read", "shell", "rights", "login"]
+const PROGRAM_RIGHTS_TEXT: [str; 11] = ["The network", "Drawing in its window", "The folder you're in, to change", "The folder you're in, to read", "Your access token", "Switching off", "Playing sound",
     "Files you name, only to read", "All that you may use", "Seeing rights", "Checking passwords"]
-const DEVICES: [str; 3] = ["network", "window", "off"]
-const DEVICE_NAMES: [str; 3] = ["network", "screen", "power"]
+const DEVICES: [str; 4] = ["network", "window", "off", "sound"]
+const DEVICE_NAMES: [str; 4] = ["network", "screen", "power", "sound"]
 
 fn text_for_right(word: str) -> str {
     for i: u64 in 0..PROGRAM_RIGHTS.len() { if PROGRAM_RIGHTS[i] == word { return PROGRAM_RIGHTS_TEXT[i].clone() } }
@@ -184,7 +184,7 @@ fn person_page(s: Subject) -> Vec<Row> {
     let own = if s.name.len() == 0 { "/people" } else { "/people/${s.name}" }
     let has_all = has_right(s, "everything")
     for right in s.rights {
-        if is_in_list(["network", "window", "token", "off"], right.word) { continue } // these have a fixed order, below
+        if is_in_list(["network", "window", "token", "off", "sound"], right.word) { continue } // these have a fixed order, below
         let parts = folder_right(right.word)
         let text = if right.word == "everything" { "Everything" } else if right.word == "filter" { continue } else if parts.0.len() > 0 { "${parts.0}${if parts.1 == "folder" { ", to change" } else { ", to read" }}" } else if right.word == "window" { "Drawing in windows" } else { text_for_right(right.word) }
         rows.push(change_row(ROW_YES, text, "", source_text(right, own), taking(right, own)))
@@ -219,7 +219,7 @@ fn program_page(facts: RightsFacts, s: Subject) -> Vec<Row> {
     for person in facts.subjects {
         if person.kind != "person" || person.name.len() == 0 { continue }
         let lost = ""
-        for word in ["network", "window", "token", "off"] { if has_right(s, word) && !person_may(person, word) { lost = "$lost${if lost.len() > 0 { ", " } else { "" }}${text_for_right(word)}" } }
+        for word in ["network", "window", "token", "off", "sound"] { if has_right(s, word) && !person_may(person, word) { lost = "$lost${if lost.len() > 0 { ", " } else { "" }}${text_for_right(word)}" } }
         if lost.len() == 0 { continue }
         rows.push(row(ROW_GAP, "", "", ""))
         rows.push(row(ROW_NOTE, "When ${person.name} starts it, it can't use this, because ${person.name} may not: $lost.", "", ""))
@@ -236,7 +236,7 @@ fn running_page(facts: RightsFacts, r: Running) -> Vec<Row> {
     let rows: Vec<Row> = [row(ROW_TITLE, short_name(r.path), "", ""), row(ROW_NOTE, "${r.path}, running for ${if r.person.len() == 0 { "nobody yet" } else { r.person.clone() }}$parent", "", ""), row(ROW_HEADING, "Can use now", "", "")]
     for h in r.holds {
         let how = if h.changes { ", to change" } else { ", to read" }
-        let text = if h.what == "terminal" { "Its terminal" } else if h.what == "window" { "Drawing in its window" } else if h.what == "network" { "The network" } else if h.what == "off" { "Switching off" }
+        let text = if h.what == "terminal" { "Its terminal" } else if h.what == "window" { "Drawing in its window" } else if h.what == "network" { "The network" } else if h.what == "sound" { "Playing sound" } else if h.what == "off" { "Switching off" }
             else if h.what == "token" { "${r.person}'s access token" } else if h.what == "person" { "All files that ${r.person} may use" } else if h.what == "folder" { "${h.path} and all in it$how" }
             else if h.what == "named" { "${h.path}$how" } else if h.what == "file" { "${h.path}, which is open$how" } else if h.what == "connection" { "A connection to another computer" }
             else if h.what == "program" { "A program that it started" } else if h.what == "pipe" { if h.changes { "A pipe to another program" } else { "A pipe from another program" } } else { "It's busy, so this isn't known right now" }

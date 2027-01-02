@@ -18,14 +18,14 @@ const LONGEST_PERSON: u64 = 32
 
 const OUR_PEOPLE: [str; 2] = [
     "/people/supervisor everything",
-    "/people/atom /home/atom=folder /shared=folder network window token off",
+    "/people/atom /home/atom=folder /shared=folder network window token off sound",
 ]
 const EVERYTHING: str = "everything"
-const PERSON_WORDS: str = ". For people, these are fine: everything, network, window, token, off, and folders such as /shared=folder or /shared=folder:read.\n"
+const PERSON_WORDS: str = ". For people, these are fine: everything, network, window, token, off, sound, and folders such as /shared=folder or /shared=folder:read.\n"
 
 // In PERSON_MAY, next to PERSON_GRANTS.
 const MAY_ALL: u64 = 1 << 17
-const PERSON_GRANTS: u64 = GRANT_NETWORK | GRANT_WINDOW | GRANT_TOKEN | GRANT_OFF
+const PERSON_GRANTS: u64 = GRANT_NETWORK | GRANT_WINDOW | GRANT_TOKEN | GRANT_OFF | GRANT_SOUND
 
 // The folders a person may use, in the program's record. Each has one of these, its path and a 0. A 0 ends the list.
 const PLACE_TO_READ: u64 = 1

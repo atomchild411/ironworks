@@ -81,6 +81,8 @@ const CALL_CHANGE_RIGHT: u64 = 50 // address of a path with a right after it, th
 
 const CALL_SCREEN_TIME: u64 = 51 // 0 for the screensaver or 1 for the lock, and after how many minutes it starts, 0 for never. Or FOREVER, to only ask. The result is what it is now
 const CALL_SOUND: u64 = 53 // 0 and a volume up to 100, 1 and whether to mute, or 2 to play the short note that says how loud it is
+const CALL_START_SOUND: u64 = 54 // a terminal. The result is a handle to write sound to: pairs of 16-bit numbers, 48,000 a second. It takes the right `sound`
+const CALL_SOUND_LEFT: u64 = 55 // such a handle. The result is how many bytes of it are still to be heard
 const CALL_DISPLAY: u64 = 52 // what to pick: 0 a mode, 1 a resolution or 2 a wallpaper, then which, from 0. OVERVIEW_DISPLAY lists them
 
 const ASK_CLOCK: u64 = 0 // nanoseconds, from any moment. Only differences mean something
@@ -119,6 +121,7 @@ const ANSWER_NO_REPLY: u64 = 18 // from the other computer, or the name server
 const ANSWER_REFUSED: u64 = 19 // nothing there accepts connections on that port
 const ANSWER_CUT_OFF: u64 = 20
 const ANSWER_NO_SCREEN: u64 = 21
+const ANSWER_NO_SOUND: u64 = 22 // the machine has none
 
 struct Answer { problem: u64, result: u64 }
 
@@ -154,6 +157,12 @@ fn answer_call(program: u64, number: u64, a: u64, b: u64, c: u64, d: u64) -> Ans
     if number == CALL_CHANGE_RIGHT { return change_right_for_program(program, a, b, c, d == 1) }
     if number == CALL_SCREEN_TIME { return screen_time_for_program(program, a, b) }
     if number == CALL_SOUND { return sound_for_program(program, a, b) }
+    if number == CALL_START_SOUND || number == CALL_SOUND_LEFT {
+        take_program_turn(program, P_FILES_TURN)
+        let answer = answer_about_sound(program, number, a)
+        end_program_turn(program, P_FILES_TURN)
+        return answer
+    }
     if number == CALL_DISPLAY { return display_for_program(program, a, b) }
     if number == CALL_SHOW_FORM { return show_form_for_program(program, a, b) }
     if number == 0 || number > CALL_PING || number == CALL_KEEP_GOING || number > CALL_DELETE && number < CALL_START_PROGRAM { return refuse(ANSWER_NO_SUCH_CALL) }
@@ -189,6 +198,7 @@ fn answer_call(program: u64, number: u64, a: u64, b: u64, c: u64, d: u64) -> Ans
     if at != NO_HANDLE && (number == CALL_WRITE || number == CALL_READ || number == CALL_WAIT_FOR_CONNECTION || number == CALL_LOOK_UP || number == CALL_NETWORK_FACTS || number == CALL_PING) {
         let kind = get64(thing_at(program, place), THING_KIND)
         if kind == A_CONNECTION || kind == A_NETWORK { return answer_about_network(program, number, kind, allows, place, b, c, d) }
+        if kind == A_SOUND && number == CALL_WRITE { return play_for_program(program, allows, place, b, c) }
         if (kind == A_PIPE_TO_READ || kind == A_PIPE_TO_WRITE) && (number == CALL_WRITE || number == CALL_READ) { return answer_about_pipe(program, number, kind, allows, a == 1, place, b, c) }
     }
     let answer = if at == NO_HANDLE { refuse(ANSWER_NOT_YOURS) } else if number >= CALL_WHO { refuse(ANSWER_WRONG_KIND) } else { answer_about_handle(program, number, at, allows, place, b, c, d) }
@@ -211,6 +221,31 @@ fn answer_about_pipe(program: u64, number: u64, kind: u64, allows: u64, is_outpu
     // A program that prints to a pipe has nothing left to do once nobody reads that, as with `primes 1000 | head -1`. Most
     // programs don't look whether printing worked, so end it here.
     if number == CALL_WRITE && is_output && answer.problem == ANSWER_CUT_OFF { end_program(program, NOBODY_READS, 0) }
+    answer
+}
+
+/// Needs the files turn.
+fn answer_about_sound(program: u64, number: u64, handle: u64) -> Answer needs { Cpu, Place } {
+    let at = find_handle(program, handle)
+    if at == NO_HANDLE { return refuse(ANSWER_NOT_YOURS) }
+    let thing = thing_at(program, get64(handle_at(program, at), HANDLE_THING))
+    let kind = get64(thing, THING_KIND)
+    if number == CALL_SOUND_LEFT { return if kind == A_SOUND { fine(left_in_stream(stream_of(thing))) } else { refuse(ANSWER_WRONG_KIND) } }
+    if kind != A_TERMINAL { return refuse(ANSWER_WRONG_KIND) }
+    if has_grant(program, thing, GRANT_SOUND) { stream_for_program(program) } else { refuse(ANSWER_NOT_ALLOWED) }
+}
+
+/// Takes over the files turn, as for pipes.
+fn play_for_program(program: u64, allows: u64, place: u64, address: u64, size: u64) -> Answer needs { Cpu, Place } {
+    if allows & MAY_WRITE == 0 { end_program_turn(program, P_FILES_TURN); return refuse(ANSWER_NOT_ALLOWED) }
+    let thing = thing_at(program, place)
+    let stream = stream_of(thing)
+    set64(thing, THING_USES, get64(thing, THING_USES) + 1) // so it stays, even if another thread closes the handle
+    end_program_turn(program, P_FILES_TURN)
+    let answer = write_to_stream(program, stream, address, size)
+    take_program_turn(program, P_FILES_TURN)
+    let _ = drop_use(program, place)
+    end_program_turn(program, P_FILES_TURN)
     answer
 }
 

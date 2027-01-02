@@ -29,15 +29,16 @@ const GRANT_NAMES_TO_READ: u64 = 128 // the other way round: the files you name 
 const GRANT_LOGIN: u64 = 256 // checking passwords, and saying who is at the screen: see login.blood
 const GRANT_OFF: u64 = 512 // switching the machine off
 const GRANT_RIGHTS: u64 = 1024 // seeing who may do what, and what is running, and asking to change it: see overview.blood and change_rights.blood
-const GRANT_WORDS: [str; 11] = ["folder", "folder:read", "network", "window", "token", "filter", "shell", "names:read", "login", "off", "rights"]
+const GRANT_SOUND: u64 = 2048 // playing sound. Recording will be another one, because that's listening to you
+const GRANT_WORDS: [str; 12] = ["folder", "folder:read", "network", "window", "token", "filter", "shell", "names:read", "login", "off", "rights", "sound"]
 const GRANT_FIRST_HAND: u64 = 1 << 16 // this is what it was handed when it started, and not something it opened
 const WANTED_KEPT: u64 = 32 // only for P_WANTED: it wanted to change what no program may
 
-const GRANTED: [str; 23] = [
+const GRANTED: [str; 24] = [
     "/bin/admin window rights",
     "/bin/blood folder",
     "/bin/browse network",
-    "/bin/browser network window",
+    "/bin/browser network window sound",
     "/bin/builder folder",
     "/bin/cat names:read",
     "/bin/cube window",
@@ -50,11 +51,12 @@ const GRANTED: [str; 23] = [
     "/bin/network network",
     "/bin/off off",
     "/bin/ping network",
+    "/bin/play names:read sound",
     "/bin/rights rights",
-    "/bin/sh network window token shell off",
+    "/bin/sh network window token shell off sound",
     "/bin/sort names:read",
     "/bin/tail names:read",
-    "/bin/time folder network window",
+    "/bin/time folder network window sound",
     "/bin/tree folder:read names:read",
     "/bin/wc names:read",
 ]
@@ -163,7 +165,7 @@ fn add_person_line(mut lines: Vec<RightsLine>, words: Vec<Vec<u8>>, is_ours: boo
     lines.push(RightsLine { path: place_called(words[0]), grants: filter, is_ours: is_ours, text: text })
 }
 
-const GRANTS_THERE_ARE: str = ". These are fine: folder, folder:read, network, window, token, filter, shell, names:read, login, off, rights.\n"
+const GRANTS_THERE_ARE: str = ". These are fine: folder, folder:read, network, window, token, filter, shell, names:read, login, off, rights, sound.\n"
 
 fn grant_called(word: Vec<u8>) -> u64 {
     for i: u64 in 0..GRANT_WORDS.len() { if is_same_name(word, bytes_of(GRANT_WORDS[i])) { return 1 << i } }

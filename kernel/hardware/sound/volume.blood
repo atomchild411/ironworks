@@ -65,22 +65,29 @@ fn use_volume_key(key: u64) -> bool needs { Cpu, Place } {
     true
 }
 
-/// Plays a short note after you change the volume, so that you hear how loud it is. Not if something plays already.
-/// This is the rest of the life of the thread that found the controller.
-fn look_after_volume() needs { Cpu, Place } {
+/// Plays what programs want to play, and a short note after you change the volume, so that you hear how loud it is. No
+/// note if something plays already. This is the rest of the life of the thread that found the controller.
+fn look_after_sound() needs { Cpu, Place } {
     set_owner(OWNER_SOUND)
     let note = shared_memory(VOLUME_NOTE_PAIRS * 4)
-    if note.size == 0 { return }
+    let pieces = shared_memory(SOUND_RING_PIECE * 2)
+    if note.size == 0 || pieces.size == 0 { return }
     while true {
         sleep_ms(50)
-        let saved = begin_print()
-        let wanted = get64(desktop_record(), VOLUME_NOTE) == 1
-        set64(desktop_record(), VOLUME_NOTE, 0)
-        end_print(saved)
-        if !wanted || gain_now() == 0 || get64(sound_record(), SOUND_TURN) != 0 { continue }
+        if has_sound_waiting() { play_streams(part_of(pieces, 0, SOUND_RING_PIECE), part_of(pieces, SOUND_RING_PIECE, SOUND_RING_PIECE)); let _ = volume_note_wanted(); continue }
+        if !volume_note_wanted() || gain_now() == 0 || get64(sound_record(), SOUND_TURN) != 0 { continue }
         make_note(note, 2, true, true)
         let sound = begin_sound()
         let _ = play_sound(sound, note) && finish_sound(sound)
         done_with_sound()
     }
+}
+
+/// Whether there should be a note. Asking forgets it.
+fn volume_note_wanted() -> bool needs { Cpu, Place } {
+    let saved = begin_print()
+    let wanted = get64(desktop_record(), VOLUME_NOTE) == 1
+    set64(desktop_record(), VOLUME_NOTE, 0)
+    end_print(saved)
+    wanted
 }

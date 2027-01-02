@@ -43,6 +43,7 @@ program off
 program memory
 program network
 program ping
+program play
 program admin
 program rights
 program cube

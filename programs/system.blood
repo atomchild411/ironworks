@@ -90,6 +90,8 @@ const CALL_CHANGE_RIGHT: u64 = 50
 const CALL_SCREEN_TIME: u64 = 51
 const CALL_DISPLAY: u64 = 52
 const CALL_SOUND: u64 = 53
+const CALL_START_SOUND: u64 = 54
+const CALL_SOUND_LEFT: u64 = 55
 const ASK_CLOCK: u64 = 0
 const ASK_TIME: u64 = 1
 const ASK_CORES: u64 = 2
@@ -129,6 +131,7 @@ const NO_NETWORK: u64 = 17
 const NO_REPLY: u64 = 18
 const REFUSED: u64 = 19
 const CUT_OFF: u64 = 20
+const NO_SOUND: u64 = 22
 
 // ---- For programs ----
 

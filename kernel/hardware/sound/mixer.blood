@@ -1,0 +1,191 @@
+/// Lets programs play sound, several at a time.
+///
+/// Each program that plays has a stream: a ring that it writes to, like a pipe. The thread that looks after sound takes a
+/// little from every stream, adds it up, and plays that. When a stream's ring is full, writing waits. So a program can
+/// write as fast as it likes, and it stays in step with what you hear.
+///
+/// The table's lock protects all streams and their rings. A stream goes away with its last handle, and with it
+/// what wasn't played yet.
+namespace ironworks
+
+const MOST_STREAMS: u64 = 16
+const LONGEST_WAITING: u64 = 65536 // in a stream, in bytes: a third of a second
+const WORTH_WAKING: u64 = 16384 // so much room, before a program that waits goes on
+const SILENT_PIECES: u64 = 9 // then the last sound has been heard, and not only put in the controller's ring
+
+// The table: a lock, then the streams.
+const STREAMS_LOCK: u64 = 0
+const STREAMS_STOPPED: u64 = 64 // 1 if the controller stopped. The next program that starts a stream tries again
+const STREAMS_AT: u64 = 128
+const ONE_STREAM: u64 = 64
+const STREAM_RING: u64 = 0 // or 0 if nobody has this stream
+const STREAM_ADDED: u64 = 8 // bytes so far, as for pipes
+const STREAM_TAKEN: u64 = 16
+const STREAM_HEARD: u64 = 24 // all that was taken is heard once SOUND_PLAYED gets here. 0 if it has been
+const STREAM_CHANGED: u64 = 32 // threads that wait for room wait for this address
+
+fn streams() -> Memory needs { Cpu, Place } { Memory { start: get64(sound_record(), SOUND_STREAMS_TABLE), size: PAGE_SIZE } }
+fn stream_at(i: u64) -> Memory needs { Cpu, Place } { part_of(streams(), STREAMS_AT + i * ONE_STREAM, ONE_STREAM) }
+fn stream_of(thing: Memory) -> Memory needs { Cpu } { Memory { start: get64(thing, THING_DATA), size: ONE_STREAM } }
+fn stream_ring(stream: Memory) -> Memory needs { Cpu } { Memory { start: get64(stream, STREAM_RING), size: RING_SIZE } }
+fn lock_streams() -> u64 needs { Cpu, Place } { Cpu.lock(streams().start + STREAMS_LOCK) }
+fn unlock_streams(saved: u64) needs { Cpu, Place } { Cpu.unlock(streams().start + STREAMS_LOCK, saved) }
+
+
+// ---- For programs ----
+
+/// Starts a stream. The result is its handle. Needs the files turn, and the caller has checked the right.
+fn stream_for_program(program: u64) -> Answer needs { Cpu, Place } {
+    if machine(SOUND) == 0 { return refuse(ANSWER_NO_SOUND) }
+    if handle_count(program) >= MOST_HANDLES { return refuse(ANSWER_TOO_MANY) }
+    if !has_memory_for(RING_SIZE) { return refuse(ANSWER_TOO_BIG) }
+    let ring = take_memory(RING_SIZE)
+    if ring.size == 0 { return refuse(ANSWER_TOO_BIG) }
+    let place = MOST_STREAMS
+    let saved = lock_streams()
+    for i: u64 in 0..MOST_STREAMS { if place == MOST_STREAMS && get64(stream_at(i), STREAM_RING) == 0 { place = i } }
+    if place < MOST_STREAMS {
+        clear(stream_at(place))
+        set64(stream_at(place), STREAM_RING, ring.start)
+        set64(streams(), STREAMS_STOPPED, 0)
+    }
+    unlock_streams(saved)
+    if place == MOST_STREAMS { return_memory(ring); return refuse(ANSWER_TOO_MANY) }
+    fine(hand_to(program, A_SOUND, [], Memory { start: stream_at(place).start, size: 0 }, false, MAY_WRITE))
+}
+
+fn let_go_of_stream(stream: Memory) needs { Cpu, Place } {
+    let saved = lock_streams()
+    let ring = get64(stream, STREAM_RING)
+    set64(stream, STREAM_RING, 0)
+    unlock_streams(saved)
+    release(ring)
+}
+
+/// Waits until there's room, or the controller stopped, or the program has to stop.
+fn wait_for_stream(stream: Memory) needs { Cpu, Place } {
+    let thread = Cpu.this_thread()
+    while true {
+        let _ = note_wait(thread, stream.start + STREAM_CHANGED) // before looking, as in wait_for_pipe
+        let saved = lock_streams()
+        let room = LONGEST_WAITING - (get64(stream, STREAM_ADDED) - get64(stream, STREAM_TAKEN))
+        let is_ready = room >= WORTH_WAKING || get64(streams(), STREAMS_STOPPED) == 1
+        unlock_streams(saved)
+        if is_ready || is_program_ending(thread) { break }
+        Cpu.request(REQUEST_WAIT_FOR_WAKE, FOREVER)
+    }
+    let _ = note_wait(thread, 0)
+}
+
+/// Adds as much as there's room for. The result is how much that was. The caller makes sure that the stream stays.
+fn write_to_stream(program: u64, stream: Memory, address: u64, size: u64) -> Answer needs { Cpu, Place } {
+    if size > LONGEST_COPY { return refuse(ANSWER_TOO_BIG) }
+    if size % 4 != 0 { return refuse(ANSWER_WRONG_KIND) } // it comes in pairs, or left and right would be swapped from then on
+    if size == 0 { return fine(0) }
+    let data = take_memory(size) // the lock can't be held while we use the program's memory
+    if data.size == 0 { return refuse(ANSWER_FAILED) }
+    if !copy_from_program(program, address, data) { return_memory(data); return refuse(ANSWER_BAD_MEMORY) }
+    let count: u64 = 0
+    while true {
+        wait_for_stream(stream)
+        let saved = lock_streams()
+        let added = get64(stream, STREAM_ADDED)
+        let is_stopped = get64(streams(), STREAMS_STOPPED) == 1
+        count = if is_stopped { 0 } else { smaller(size, LONGEST_WAITING - (added - get64(stream, STREAM_TAKEN))) }
+        if count > 0 {
+            copy_to_ring(stream_ring(stream), added, part_of(data, 0, count))
+            set64(stream, STREAM_ADDED, added + count)
+        }
+        unlock_streams(saved)
+        if count > 0 || is_stopped || is_program_ending(Cpu.this_thread()) { break } // otherwise another thread was quicker
+    }
+    return_memory(data)
+    if count > 0 { fine(count) } else { refuse(ANSWER_FAILED) }
+}
+
+/// How many bytes of a stream are still to be heard. With that, a program can keep pictures in step with sound.
+fn left_in_stream(stream: Memory) -> u64 needs { Cpu, Place } {
+    let saved = lock_streams()
+    let left = get64(stream, STREAM_ADDED) - get64(stream, STREAM_TAKEN) + less(get64(stream, STREAM_HEARD), get64(sound_record(), SOUND_PLAYED))
+    unlock_streams(saved)
+    left
+}
+
+
+// ---- For the thread that looks after sound ----
+
+fn has_sound_waiting() -> bool needs { Cpu, Place } {
+    let saved = lock_streams()
+    let has = false
+    for i: u64 in 0..MOST_STREAMS {
+        let stream = stream_at(i)
+        if get64(stream, STREAM_RING) != 0 && get64(stream, STREAM_ADDED) > get64(stream, STREAM_TAKEN) { has = true }
+    }
+    unlock_streams(saved)
+    has
+}
+
+/// Plays all streams, until there's been nothing in them for a while. Both pieces are for us to work with.
+fn play_streams(piece: Memory, sum: Memory) needs { Cpu, Place } {
+    let sound = begin_sound()
+    if sound.size == 0 { return }
+    let silent: u64 = 0
+    let worked = true
+    while worked && silent < SILENT_PIECES {
+        clear(sum)
+        silent += 1
+        for i: u64 in 0..MOST_STREAMS {
+            let count = take_from_stream(stream_at(i), piece, get64(sound, SOUND_WRITTEN))
+            if count == 0 { continue }
+            add_sound(sum, part_of(piece, 0, count))
+            silent = 0
+        }
+        worked = play_sound(sound, sum)
+    }
+    done_with_sound()
+
+    // The next time starts to count from 0.
+    let saved = lock_streams()
+    for i: u64 in 0..MOST_STREAMS {
+        set64(stream_at(i), STREAM_HEARD, 0)
+        if !worked { set64(stream_at(i), STREAM_TAKEN, get64(stream_at(i), STREAM_ADDED)) }
+    }
+    if !worked { set64(streams(), STREAMS_STOPPED, 1) }
+    unlock_streams(saved)
+    if !worked { for i: u64 in 0..MOST_STREAMS { wake_for_stream(stream_at(i)) } }
+}
+
+/// Takes up to a piece. `at` is where in all that's played this will be.
+fn take_from_stream(stream: Memory, piece: Memory, at: u64) -> u64 needs { Cpu, Place } {
+    let saved = lock_streams()
+    let taken = get64(stream, STREAM_TAKEN)
+    let waiting = get64(stream, STREAM_ADDED) - taken
+    let count = if get64(stream, STREAM_RING) == 0 { 0 } else { smaller(waiting, piece.size) }
+    if count > 0 {
+        copy_from_ring(stream_ring(stream), taken, part_of(piece, 0, count))
+        set64(stream, STREAM_TAKEN, taken + count)
+        set64(stream, STREAM_HEARD, at + count)
+    }
+    unlock_streams(saved)
+    if count > 0 && LONGEST_WAITING - (waiting - count) >= WORTH_WAKING { wake_for_stream(stream) }
+    count
+}
+
+/// This only needs the address, as for pipes.
+fn wake_for_stream(stream: Memory) needs { Cpu, Place } { let _ = wake_in_program(ANY_PROGRAM, stream.start + STREAM_CHANGED, MOST_BUSY_THREADS) }
+
+/// Adds sound to what's there. What gets too loud stays at the loudest there is.
+fn add_sound(sum: Memory, more: Memory) needs { Cpu } {
+    for i: u64 in 0..more.size / 2 {
+        let both = sound_point(sum, i * 2) + sound_point(more, i * 2)
+        if both > 32767 { both = 32767 }
+        if both < -32768 { both = -32768 }
+        set16(sum, i * 2, (both & 0xffff).to_u64())
+    }
+}
+
+/// One of the numbers that sound is made of, which can be below 0.
+fn sound_point(sound: Memory, at: u64) -> i64 needs { Cpu } {
+    let point = get16(sound, at).to_i64()
+    if point >= 32768 { point - 65536 } else { point }
+}

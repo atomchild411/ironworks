@@ -64,6 +64,7 @@ the commands, `demo` for a tour, and `off` or Ctrl-C to quit. Backspace works, C
 | `sound/controller.blood` | The sound controller: plays what we put in its memory |
 | `sound/codec.blood` | Finds the speaker, and opens the way to it |
 | `sound/volume.blood` | How loud it is: the slider, Mute and the volume keys |
+| `sound/mixer.blood` | Lets programs play sound, several at a time |
 | `sound/notes.blood` | Makes the notes that Ironworks plays itself |
 | `pci.blood` | Finds devices that are plugged into the machine |
 | `usb/controller.blood` | The USB controller: queues of commands and events |
@@ -394,7 +395,10 @@ programs, and a list of commands for each frame.
 
 `sound` plays three short, quiet notes: one on the left, one on the right and one on both sides. Ironworks uses the
 "High Definition Audio" controller that Parallels and most PCs have. It starts with the line out plug, then tries a speaker, then
-headphones. `kernel/shell/sound_command.blood` is the example to copy: `begin_sound`, `play_sound`, `finish_sound`, `done_with_sound`.
+headphones.
+
+Programs play sound too, if they and whoever started them have the right `sound`. `play song.wav` plays a WAV file. Several programs can play at
+once, and Ironworks adds their sound up. `programs/play.blood` is the example to copy. The browser has the right, but doesn't play anything yet.
 
 The speaker at the top right sets the volume for everything. When you let go of its slider, a short note plays so that you hear how
 loud it is. It starts at the loudest, because your Mac has a volume of its own. The speaker only shows if there's sound.
@@ -445,6 +449,7 @@ such as `./hello` or `/notes/hello`.
 | `sh` | A shell like the one on Unix: see below |
 | `memory`, `network` | Shows how much memory is used, or the network address |
 | `ping 1.1.1.1` | Checks that another computer answers. A name works too |
+| `play song.wav` | Plays WAV files, one after the other. Ctrl-C stops it |
 | `cube` | Spins a cube until you press a key. It draws its own pixels, without the graphics card |
 | `off` | Switches the machine off |
 | `hello` | The smallest there is |
@@ -462,11 +467,12 @@ Anything more has to be granted. Ironworks grants its own programs what they nee
 | `folder:read` | The same, only to read | `ls`, `tree` |
 | `network` | Other computers | `browse`, `browser`, `get`, `git`, `network`, `ping`, `time`, `sh` |
 | `window` | Drawing in its window | `browser`, `cube`, `time`, `sh` |
+| `sound` | Playing sound | `browser`, `play`, `time`, `sh` |
 | `token` | Your access token for `git push` | `git`, `sh` |
 | `shell` | Acting for you: the whole disk, and Ctrl-C only stops what it started | `sh` |
 | `off` | Switching the machine off | `off`, `sh` |
 | `login` | Checking passwords, and letting people in | `login`. Don't grant it to anything else |
-| `names:read` | The other way round: the files you name are only to read | `cat`, `grep`, `head`, `ls`, `sort`, `tail`, `tree`, `wc` |
+| `names:read` | The other way round: the files you name are only to read | `cat`, `grep`, `head`, `ls`, `play`, `sort`, `tail`, `tree`, `wc` |
 | `rights` | Seeing who may do what, and what's running, and asking to change it | `admin`, `rights` |
 
 If a program wants something it isn't granted, it's refused, and Ironworks tells you what to type to grant it. The `rights` command shows

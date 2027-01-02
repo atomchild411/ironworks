@@ -87,7 +87,7 @@ fn give_to_child(program: u64, child: u64, number: u64, asked: u64, words: Vec<u
     if allows & with_adding(get64(handle_at(program, at), HANDLE_ALLOWS)) != allows { return ANSWER_NOT_ALLOWED } // the same or less, never more
     let thing = thing_at(program, get64(handle_at(program, at), HANDLE_THING))
     let kind = get64(thing, THING_KIND)
-    if kind == A_PROGRAM || kind == A_CONNECTION { return ANSWER_WRONG_KIND } // these belong to one program
+    if kind == A_PROGRAM || kind == A_CONNECTION || kind == A_SOUND { return ANSWER_WRONG_KIND } // these belong to one program
     let path = path_of_thing(thing)
     let named = named_in(thing)
     if asked & GIFT_BY_WORDS != 0 {

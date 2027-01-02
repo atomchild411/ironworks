@@ -43,7 +43,7 @@ fn overview_for_program(program: u64, what: u64, address: u64, room: u64) -> Ans
     if Cpu.load64(program + P_GRANTS) & GRANT_RIGHTS == 0 { return refuse(ANSWER_NOT_ALLOWED) }
     if what > OVERVIEW_SOUND { return refuse(ANSWER_NO_SUCH_CALL) }
     let text: Vec<u8> = []
-    if what == OVERVIEW_RIGHTS { add_all_rights(mut text) } else if what == OVERVIEW_RUNNING { add_all_running(mut text, program) } else if what == OVERVIEW_ACTIVITY { add_activity(mut text) } else if what == OVERVIEW_SOUND { add_sound(mut text) } else { add_display(mut text) }
+    if what == OVERVIEW_RIGHTS { add_all_rights(mut text) } else if what == OVERVIEW_RUNNING { add_all_running(mut text, program) } else if what == OVERVIEW_ACTIVITY { add_activity(mut text) } else if what == OVERVIEW_SOUND { add_sound_facts(mut text) } else { add_display(mut text) }
     if text.len() > room { return refuse(ANSWER_TOO_BIG) }
     if copy_list_to_program(program, address, text) { fine(text.len()) } else { refuse(ANSWER_BAD_MEMORY) }
 }
@@ -189,6 +189,7 @@ fn add_handle_text(mut text: Vec<u8>, number: u64, program: u64, handle: Memory)
         add_held_thing(mut text, number, "terminal", [], changes)
         if grants & GRANT_WINDOW != 0 && person_has(program, GRANT_WINDOW) { add_held_thing(mut text, number, "window", [], true) }
         if grants & GRANT_OFF != 0 && person_has(program, GRANT_OFF) { add_held_thing(mut text, number, "off", [], true) }
+        if grants & GRANT_SOUND != 0 && person_has(program, GRANT_SOUND) { add_held_thing(mut text, number, "sound", [], true) }
     }
     if kind == A_NETWORK && grants & GRANT_NETWORK != 0 && person_has(program, GRANT_NETWORK) { add_held_thing(mut text, number, "network", [], true) }
     if kind == A_CONNECTION { add_held_thing(mut text, number, "connection", [], true) }
@@ -255,7 +256,7 @@ const SETS_VOLUME: u64 = 0 // for CALL_SOUND
 const SETS_MUTE: u64 = 1
 const PLAYS_NOTE: u64 = 2
 
-fn add_sound(mut text: Vec<u8>) needs { Cpu, Place } {
+fn add_sound_facts(mut text: Vec<u8>) needs { Cpu, Place } {
     let sound = sound_record()
     if sound.size == 0 { return }
     let desktop = Place.screen().raw()
