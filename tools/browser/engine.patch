@@ -180,6 +180,18 @@ diff -ruN a/pkg/engine/package.blood b/pkg/engine/package.blood
 +        Dep { name: "image" }
      ]
  }
+diff -ruN a/pkg/engine/web/anim_model.blood b/pkg/engine/web/anim_model.blood
+--- a/pkg/engine/web/anim_model.blood
++++ b/pkg/engine/web/anim_model.blood
+@@ -624,6 +624,8 @@
+     h.view.css.restyle_nodes(mut h.doc, mut h.view.styles, touched)
+     if h.o.timings { note_pass(mut h,(now()-started)/1000) }
+     h.view.style_pass += 1
++    h.view.motion_passes += 1
++    for n in touched { if h.view.moved_nodes.len() < 100 && !h.view.moved_nodes.contains(n.ix) { h.view.moved_nodes.push(n.ix) } }
+     h.view.layout_dirty = !can_patch || h.view.styles.epoch != epoch || h.view.tree.version != h.doc.version || !rebind(mut h, was, pseudos)
+     if !h.view.layout_dirty && h.o.check_layout { check_pass(h,true) }
+ }
 diff -ruN a/pkg/engine/web/blob_url.blood b/pkg/engine/web/blob_url.blood
 --- a/pkg/engine/web/blob_url.blood
 +++ b/pkg/engine/web/blob_url.blood
@@ -352,6 +364,33 @@ diff -ruN a/pkg/engine/web/form_states.blood b/pkg/engine/web/form_states.blood
      field_text(h, n).is_empty()
  }
  
+diff -ruN a/pkg/engine/web/host.blood b/pkg/engine/web/host.blood
+--- a/pkg/engine/web/host.blood
++++ b/pkg/engine/web/host.blood
+@@ -342,6 +342,11 @@
+     pub scroll: base.Point = base.Point { x: 0.0, y: 0.0 }
+     /// Counts style passes, and the one whose images were last looked for.
+     pub style_pass: u64 = 0
++    /// How many of those were for animations, and the nodes those changed since the last picture.
++    pub motion_passes: u64 = 0
++    pub moved_nodes: Vec<u32> = []
++    /// For a frame: what its picture shows.
++    pub drawn_stamp: u64 = 0
+     /// Continuous document versions already checked by a synchronous
+     /// style read without any effective tree change.
+     priv inert_start: u64 = 0
+@@ -508,6 +513,11 @@
+     pub css_pictures: bool = false
+     pub pictures: paint.Images
+     pub paint_cache: paint.Cache
++    /// The last picture of the page: see hooks.blood.
++    pub kept: paint.Kept = paint.Kept.new()
++    pub redrawn_frames: Vec<u32> = []
++    /// Counts pictures that came or changed.
++    pub picture_edition: u64 = 0
+     pub db: fonts.FontDb
+     pub font: FontState
+     /// Events that came while something waited for others: handled first.
 diff -ruN a/pkg/engine/web/html_forms.blood b/pkg/engine/web/html_forms.blood
 --- a/pkg/engine/web/html_forms.blood
 +++ b/pkg/engine/web/html_forms.blood
@@ -656,8 +695,19 @@ diff -ruN a/pkg/engine/web/loader_images.blood b/pkg/engine/web/loader_images.bl
          if h.images[ix].state is .Done { h.view.ready_images.insert(ix) }
          // An eager consumer of a preload takes over the load obligation.
          if h.view.passive_images.remove(ix) { h.view.pending += 1 }
-@@ -418,7 +418,7 @@
+@@ -395,6 +395,7 @@
+                 let .Some(bytes) = embedded_bytes(url) else { continue }
+                 let k = h.pictures.items.len().to_u32()
+                 h.pictures.items.push(paint.probe(move bytes))
++                h.picture_edition += 1
+                 h.pictures.by_url.insert(base.own(url), k)
+                 left -= 1
+             }
+@@ -416,9 +417,10 @@
+ }
+ 
  priv fn put_picture(mut h: Host, ix: u32, move p: paint.Picture) {
++    h.picture_edition += 1
      let url = base.own(h.images[ix].name())
      if h.pictures.by_url.get_view(url) is .Some(at) {
 -        h.pictures.items[at.to_owned()] = move p
@@ -677,6 +727,48 @@ diff -ruN a/pkg/engine/web/page_render.blood b/pkg/engine/web/page_render.blood
              if use.density != 1.0 { density.insert(node,use.density) }
          }
      }
+@@ -671,6 +671,7 @@
+             continue
+         }
+         if !sad { h.layout_for("frame") }
++        if !sad && frame_is_same(mut h) && has_picture(h, me, todo[i].0) { h.enter(me); continue }
+         let area = base.Rect { x: 0.0, y: 0.0, w: h.view.size.w, h: h.view.size.h }
+         // Scroll offsets belong to the frame's own document.
+         area.x = h.view.scroll.x
+@@ -682,6 +683,7 @@
+         }
+         let map = if sad { failure_picture(area.w, area.h, h.o.scale) } else { h.paint(area, base.TRANSPARENT) }
+         h.enter(me)
++        if h.view.parent == NO_SLOT { h.redrawn_frames.push(todo[i].0) }
+         if h.view.frame_pictures.lookup(todo[i].0) is .Some(at) {
+             h.pictures.items[at] = .Pixels(move map)
+         } else {
+@@ -725,6 +727,7 @@
+     h.pictures = paint.Images.new()
+     h.canvases = CanvasBook {}
+     h.paint_cache = paint.Cache.new()
++    h.kept.forget()
+     h.quiet_since = now()
+     h.quiet_two_since = h.quiet_since
+     h.parked.clear()
+@@ -757,6 +760,7 @@
+ pub fn Host.repaint_for_fonts(mut h: Host) -> bool {
+     if !h.load_missing_fonts() { return false }
+     h.paint_cache = paint.Cache.new()
++    h.kept.forget()
+     true
+ }
+ 
+@@ -768,6 +772,9 @@
+     let w = std.num.max(std.f32.ceil(clip.w * scale - 0.01).to_u32(), 1)
+     let rows = std.num.max(std.f32.ceil(clip.h * scale - 0.01).to_u32(), 1)
+     if rows <= 131072 && w.to_u64() * rows.to_u64() <= 67108864 {
++        if h.view.parent == NO_SLOT && backdrop == base.WHITE && !h.o.print && h.paint_cache.selection.is_empty() {
++            return paint_kept(mut h, screen_paint(clip,scale,backdrop,h.o.print,h.o.lcd_text))
++        }
+         return paint.render_with(mut h.paint_cache, h.view.tree, h.doc, h.view.styles, mut h.db, h.pictures, screen_paint(clip,scale,backdrop,h.o.print,h.o.lcd_text))
+     }
+     let stride = w.to_u64() * 4
 diff -ruN a/pkg/engine/web/page_runtime.blood b/pkg/engine/web/page_runtime.blood
 --- a/pkg/engine/web/page_runtime.blood
 +++ b/pkg/engine/web/page_runtime.blood
@@ -2353,6 +2445,27 @@ diff -ruN a/pkg/paint/picture.blood b/pkg/paint/picture.blood
          if ix < v.images.items.len() && !(v.images.items[ix] is .Broken) {
              paint_object(mut p, mut db, v, b, area, ix)
              // Data that breaks off after a good header leaves an empty box, without the icon.
+diff -ruN a/pkg/paint/render.blood b/pkg/paint/render.blood
+--- a/pkg/paint/render.blood
++++ b/pkg/paint/render.blood
+@@ -19,6 +19,8 @@
+     priv scene_pass: u64 = 0
+     /// Only callers that invalidate via `scene_for` / `forget_scene` opt into Scene reuse.
+     priv scene_armed: bool = false
++    /// `cached_scene` is right, whatever the key says: see kept.blood.
++    priv holds_scene: bool = false
+ }
+ 
+ pub fn Cache.new() -> Cache { Cache { glyphs: new_glyphs(), decoded: Map.new() } }
+@@ -140,7 +142,7 @@
+         raster.Canvas.over(raster.Bitmap { w, h, px: Vec.filled(w.to_u64() * h.to_u64() * 4, 255) })
+     } else { raster.Canvas.new(w, h) }
+     canvas.bound_work()
+-    let key = if cache.scene_armed { scene_cache_key(tree, doc, styles) } else { 0 }
++    let key = if cache.holds_scene { HELD_SCENE } else if cache.scene_armed { scene_cache_key(tree, doc, styles) } else { 0 }
+     let scene = if key != 0 && key == cache.scene_key && cache.cached_scene.is_some() {
+         match std.mem.replace(mut cache.cached_scene, .None) {
+             .Some(sc) => move sc
 diff -ruN a/pkg/paint/text.blood b/pkg/paint/text.blood
 --- a/pkg/paint/text.blood
 +++ b/pkg/paint/text.blood

@@ -389,6 +389,11 @@ pages, runs their scripts and draws them, but it can't reach the network or a fi
 Blood Browser comes with encryption of its own that nobody has checked. We use AWS-LC instead: `tools/browser/netio/tls.blood` takes its place. The network
 code was made for Linux, so `tools/on-ironworks/sockets.blood` turns what it asks for into our calls. Names are looked up by the kernel when it connects.
 
+The browser keeps the last picture of a page (`tools/browser/window/kept.blood`). Scrolling moves that and draws only the strip that came
+into view. An animation, a pinned header or a box that scrolls draws only its own place. Drawing everything for each step was fine for text, but
+pictures, shadows and blurs took up to a third of a second. If it isn't sure what changed, it draws the whole window: so a page
+whose script changes its content all the time still is as slow as it was.
+
 Its makers use Blood 0.0.21. `tools/browser/engine.patch` has the changes for ours and for Ironworks. Our own generator and linker make all of it, 360,000
 lines and a 44 MB program. That takes too much memory to do on Ironworks for now.
 

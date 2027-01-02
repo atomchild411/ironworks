@@ -1,0 +1,284 @@
+/// Keeps the last picture of a page. Scrolling moves that picture and draws only what came into view, and an animation
+/// draws only where it is. Pictures, shadows and blurs are slow to draw, and most of them don't change between two frames.
+///
+/// Showing something old would be worse than being slow. So the caller gives a stamp of all that a page's looks depend on,
+/// and what doesn't change it: nodes that an animation or a frame changed. Whatever isn't sure is drawn whole.
+namespace paint
+
+pub struct Kept {
+    priv picture: raster.Bitmap = raster.Bitmap { w: 0, h: 0, px: [] }
+    priv clip: base.Rect = EMPTY
+    priv scale: f32 = 0.0
+    priv stamp: u64 = 0
+    /// The stamp that the scene in the cache was made for.
+    priv scene_stamp: u64 = 0
+    /// Where each of the tree's pinned boxes showed.
+    priv pins: Vec<base.Rect> = []
+    /// Boxes that are scrolled, and how far.
+    priv scrolled: Vec<(u32, f32, f32)> = []
+    /// Nodes that animations change, and where they showed.
+    priv movers: Vec<(u32, base.Rect)> = []
+    /// What blurs what's behind it, and from how far away that still shows.
+    priv glass: Vec<(base.Rect, f32)> = []
+}
+
+priv const HELD_SCENE: u64 = 2
+priv const MOST_MOVERS: u64 = 64
+priv const MOST_PARTS: u64 = 8
+
+pub fn Kept.new() -> Kept { Kept {} }
+
+pub fn Kept.forget(mut k: Kept) { k = Kept {} }
+
+/// Like `render_with`. `moved` are nodes that animations changed since the last time, `redrawn` are nodes with new content
+/// in the same place.
+pub fn render_kept(mut kept: Kept, stamp: u64, moved: Vec<u32>, redrawn: Vec<u32>, mut cache: Cache, tree: layout.Tree, doc: dom.Document,
+    styles: css.Styles, mut db: fonts.FontDb, images: Images, o: Options) -> raster.Bitmap {
+    if tree.boxes.is_empty() || !valid_links(tree, doc, styles) || moved.len() > MOST_MOVERS {
+        kept.forget()
+        return render_with(mut cache, tree, doc, styles, mut db, images, o)
+    }
+    let down = (o.clip.y - kept.clip.y) * o.scale
+    let rows = std.f32.floor(abs1(down) + 0.5)
+    let sure = kept.stamp == stamp && kept.scale == o.scale && kept.clip.x == o.clip.x && kept.clip.w == o.clip.w && kept.clip.h == o.clip.h &&
+        abs1(abs1(down) - rows) < 0.01 && rows < kept.picture.h.to_f32() && kept.pins.len() == tree.pins.len()
+    let w = kept.picture.w
+    let h = kept.picture.h
+    let parts: Vec<Part> = []
+    let scrolled: Vec<(u32, f32, f32)> = []
+    for i in 1..tree.boxes.len() { if tree.boxes[i].scroll_x != 0.0 || tree.boxes[i].scroll_y != 0.0 { scrolled.push((i.to_u32(), tree.boxes[i].scroll_x, tree.boxes[i].scroll_y)) } }
+
+    let quiet = scrolled == kept.scrolled && moved.is_empty() && redrawn.is_empty() && tree.pins.is_empty() && kept.scene_stamp == stamp && cache.scene_key == HELD_SCENE && cache.cached_scene.is_some()
+    if !quiet {
+        let scene = build(tree, doc, styles)
+        let v = View { tree, doc, css: styles, images, scene, scale: o.scale }
+        if styles.pool.any({ s => s.bg_layers.any({ l => l.fixed }) }) { sure = false }
+
+        let pins: Vec<base.Rect> = []
+        for i in 0..tree.pins.len() {
+            let r = shown_at(v, tree.pins[i].box)
+            if r is .None { sure = false }
+            pins.push(r ?? EMPTY)
+            if sure && pins[i] != kept.pins[i] {
+                add_part(mut parts, kept.pins[i], o, w, h)
+                add_part(mut parts, pins[i], o, w, h)
+            }
+        }
+        kept.pins = move pins
+
+        let movers: Vec<(u32, base.Rect)> = []
+        for m in kept.movers {
+            let now = node_at(v, m.0)
+            if now is .None { sure = false }
+            let r = now ?? EMPTY
+            if moved.contains(m.0) || r != m.1 {
+                add_part(mut parts, m.1, o, w, h)
+                add_part(mut parts, r, o, w, h)
+            }
+            movers.push((m.0, r))
+        }
+        for n in moved {
+            if movers.any({ m => m.0 == n }) { continue }
+            sure = false // where it was before isn't known
+            movers.push((n, node_at(v, n) ?? EMPTY))
+        }
+        if movers.len() > MOST_MOVERS { movers.clear() }
+        kept.movers = move movers
+
+        // Scrolling a box changes nothing outside it, but pinned boxes inside, which are above.
+        for one in scrolled { if !kept.scrolled.contains(one) { sure = add_box(mut parts, v, one.0, o, w, h) && sure } }
+        for one in kept.scrolled { if !scrolled.contains(one) { sure = add_box(mut parts, v, one.0, o, w, h) && sure } }
+        kept.scrolled = move scrolled
+
+        for n in redrawn {
+            let r = node_at(v, n)
+            if r is .None { sure = false }
+            add_part(mut parts, r ?? EMPTY, o, w, h)
+        }
+
+        kept.glass.clear()
+        for i in 1..scene.items.len() {
+            let b = scene.items[i].box
+            let far = backdrop_reach(style(v, b))
+            if far <= 0.0 { continue } // a filter that looks at one pixel at a time can be drawn in parts, like anything else
+            let r = shown_at(v, b)
+            if r is .None { sure = false }
+            kept.glass.push((r ?? EMPTY, far))
+        }
+        cache.cached_scene = .Some(move scene)
+        cache.scene_key = HELD_SCENE
+        kept.scene_stamp = stamp
+    }
+    let n = rows.to_u32()
+    if n > 0 {
+        for g in kept.glass { add_part(mut parts, g.0, o, w, h) }
+    } else {
+        // Glass only changes if something does behind it, and that can reach the next.
+        let left: Vec<(base.Rect, f32)> = kept.glass.clone()
+        let more = true
+        while more {
+            more = false
+            for i in 0..left.len() {
+                if left[i].0.is_empty() || !touches(parts, grow(left[i].0, left[i].1), o) { continue }
+                add_part(mut parts, left[i].0, o, w, h)
+                left[i] = (EMPTY, 0.0)
+                more = true
+            }
+        }
+    }
+
+    cache.holds_scene = true
+    if sure && n > 0 { join_part(mut parts, if down > 0.0 { Part { x0: 0, y0: h - n, x1: w, y1: h } } else { Part { x0: 0, y0: 0, x1: w, y1: n } }) }
+    let area: u64 = 0
+    for p in parts { area += (p.x1 - p.x0).to_u64() * (p.y1 - p.y0).to_u64() }
+    if sure && area * 4 < w.to_u64() * h.to_u64() * 3 {
+        if n > 0 { shift_rows(mut kept.picture, n, down > 0.0) }
+        for p in parts {
+            let clip = rect(o.clip.x + p.x0.to_f32() / o.scale, o.clip.y + p.y0.to_f32() / o.scale, (p.x1 - p.x0).to_f32() / o.scale, (p.y1 - p.y0).to_f32() / o.scale)
+            let piece = render_with(mut cache, tree, doc, styles, mut db, images, Options { clip, scale: o.scale, backdrop: o.backdrop, lcd: o.lcd })
+            if piece.w != p.x1 - p.x0 || piece.h != p.y1 - p.y0 { sure = false; break }
+            put_piece(mut kept.picture, piece, p)
+        }
+    } else { sure = false }
+    if !sure { kept.picture = render_with(mut cache, tree, doc, styles, mut db, images, o) }
+    cache.holds_scene = false
+    kept.stamp = stamp
+    kept.clip = o.clip
+    kept.scale = o.scale
+    kept.picture.clone()
+}
+
+// ---- Parts of the picture, in its pixels ----
+
+@derive(Copy)
+priv struct Part { x0: u32, y0: u32, x1: u32, y1: u32 }
+
+/// A part of the page, and a pixel around it because edges are soft.
+priv fn add_part(mut parts: Vec<Part>, r: base.Rect, o: Options, w: u32, h: u32) {
+    if r.is_empty() || w == 0 || h == 0 { return }
+    let x0 = clamp3(std.f32.floor((r.x - o.clip.x) * o.scale) - 1.0, 0.0, w.to_f32()).to_u32()
+    let y0 = clamp3(std.f32.floor((r.y - o.clip.y) * o.scale) - 1.0, 0.0, h.to_f32()).to_u32()
+    let x1 = clamp3(std.f32.ceil((r.right() - o.clip.x) * o.scale) + 1.0, 0.0, w.to_f32()).to_u32()
+    let y1 = clamp3(std.f32.ceil((r.bottom() - o.clip.y) * o.scale) + 1.0, 0.0, h.to_f32()).to_u32()
+    if x1 > x0 && y1 > y0 { join_part(mut parts, Part { x0, y0, x1, y1 }) }
+}
+
+priv fn touches(parts: Vec<Part>, r: base.Rect, o: Options) -> bool {
+    parts.any({ p =>
+        p.x0.to_f32() <= (r.right() - o.clip.x) * o.scale + 1.0 && p.x1.to_f32() >= (r.x - o.clip.x) * o.scale - 1.0 &&
+        p.y0.to_f32() <= (r.bottom() - o.clip.y) * o.scale + 1.0 && p.y1.to_f32() >= (r.y - o.clip.y) * o.scale - 1.0
+    })
+}
+
+/// How far around a pixel the filters of what's behind a box look.
+priv fn backdrop_reach(s: css.ComputedStyle) -> f32 {
+    let far: f32 = 0.0
+    for f in s.backdrop_filters {
+        match f {
+            .Reference(_) => far += 1024.0
+            .Blur(sigma) => far += sigma * 3.0
+            .DropShadow(sh) => far += abs1(sh.dx) + abs1(sh.dy) + sh.blur * 3.0
+            _ => {}
+        }
+    }
+    far
+}
+
+/// Returns whether it's sure where the box shows.
+priv fn add_box(mut parts: Vec<Part>, v: View, b: u32, o: Options, w: u32, h: u32) -> bool {
+    let r = shown_at(v, b)
+    add_part(mut parts, r ?? EMPTY, o, w, h)
+    r.is_some()
+}
+
+/// Parts that overlap become one, and so do all of them if there are many.
+priv fn join_part(mut parts: Vec<Part>, new: Part) {
+    let all = new
+    let i: u64 = 0
+    while i < parts.len() {
+        let p = parts[i]
+        let apart = p.x0 > all.x1 || all.x0 > p.x1 || p.y0 > all.y1 || all.y0 > p.y1
+        if apart && parts.len() < MOST_PARTS { i += 1; continue }
+        all = Part { x0: std.num.min(p.x0, all.x0), y0: std.num.min(p.y0, all.y0), x1: std.num.max(p.x1, all.x1), y1: std.num.max(p.y1, all.y1) }
+        let last = parts.len() - 1
+        parts[i] = parts[last]
+        parts.truncate(last)
+        i = 0
+    }
+    parts.push(all)
+}
+
+/// The rows that nothing moves to are black, and drawn next.
+priv fn shift_rows(mut b: raster.Bitmap, rows: u32, up: bool) {
+    let n = rows.to_u64() * b.w.to_u64() * 4
+    let all = b.px.len()
+    let px: Vec<u8> = Vec.filled(all, 0)
+    let _ = if up { std.slice.copy_from(mut px[0..all - n], b.px[n..all]) } else { std.slice.copy_from(mut px[n..all], b.px[0..all - n]) }
+    b.px = move px
+}
+
+priv fn put_piece(mut b: raster.Bitmap, piece: raster.Bitmap, p: Part) {
+    let n = piece.w.to_u64() * 4
+    for y in 0..piece.h.to_u64() {
+        let at = ((p.y0.to_u64() + y) * b.w.to_u64() + p.x0.to_u64()) * 4
+        let _ = std.slice.copy_from(mut b.px[at..at + n], piece.px[y * n..y * n + n])
+    }
+}
+
+// ---- Where things show on the page ----
+
+/// Nothing if it isn't sure, and empty if it doesn't show.
+priv fn node_at(v: View, node: u32) -> Option<base.Rect> {
+    let n = base.NodeId { ix: node }
+    if node < v.css.of_node.len() && v.css.of_node[node].to_u64() < v.css.pool.len() && v.css.pool[v.css.of_node[node].to_u64()].display is .None { return .Some(EMPTY) }
+    // What's inside a drawing has no box of its own.
+    while n.is_some() && n.ix < v.doc.nodes.len() && (n.ix >= v.tree.of_node.len() || v.tree.of_node[n.ix] == NONE) { n = v.doc.nodes[n.ix].parent }
+    if n.is_none() || n.ix >= v.tree.of_node.len() { return .None }
+    shown_at(v, v.tree.of_node[n.ix])
+}
+
+/// A box with all that's inside it, wherever that is.
+priv fn shown_at(v: View, b: u32) -> Option<base.Rect> {
+    if b == 0 || b >= v.tree.boxes.len() || b == v.scene.canvas_bg || v.tree.boxes[b].parent == 0 { return .None }
+    let out = EMPTY
+    let todo: Vec<u32> = [b]
+    let steps: u32 = 0
+    while (try todo.pop()).ok() is .Some(c) {
+        steps += 1
+        if steps > 4000 { return .None }
+        let ix = v.scene.layer[c]
+        let own = ix != NONE && v.scene.items[ix].box == c
+        if ix != NONE && (own || c == b) { out = out.union(outside(v, c, if own { v.scene.items[ix].reach } else { v.scene.ink[c] })?) }
+        let kid = v.tree.boxes[c].first
+        while kid != NONE { todo.push(kid); kid = v.tree.boxes[kid].next }
+    }
+    .Some(out)
+}
+
+/// From where a box is drawn to the page: what its ancestors cut off, and how they turn and spread it.
+priv fn outside(v: View, b: u32, r: base.Rect) -> Option<base.Rect> {
+    let r = r
+    let spread: f32 = 0.0
+    let up = v.tree.boxes[b].parent
+    let steps: u32 = 0
+    while up != NONE && up != 0 && steps < MAX_DEPTH {
+        spread += filter_reach(style(v, up))
+        up = v.tree.boxes[up].parent
+        steps += 1
+    }
+    let at = v.tree.boxes[b].origin
+    steps = 0
+    while at != NONE && at != 0 {
+        if steps == MAX_DEPTH { return .None }
+        if clips(v, at) { r = r.intersect(overflow_box(v, at).r) }
+        let ix = v.scene.layer[at]
+        if ix != NONE && v.scene.items[ix].box == at && v.scene.items[ix].changes_canvas {
+            if v.scene.projections.contains(ix) || v.scene.spatial.contains(ix) { return .None }
+            let s = style(v, at)
+            if !s.transform.is_empty() && !(v.tree.boxes[at].kind is .Inline) { r = map_rect(box_transform(v.css, s, border_box(v, at)), r) }
+        }
+        at = v.tree.boxes[at].origin
+        steps += 1
+    }
+    if r.is_empty() { .Some(EMPTY) } else { .Some(grow(r, spread)) }
+}

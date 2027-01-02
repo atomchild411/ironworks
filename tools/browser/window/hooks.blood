@@ -131,3 +131,68 @@ pub fn Page.go_by(mut p: Page, steps: i64) {
 
 /// A person did something, so this isn't a page that sends itself around in circles.
 pub fn Page.forgive_hops(mut p: Page) { p.hops = 0 }
+
+/// Changes when a document's looks change in a way that isn't written down elsewhere: `moved_nodes` has what animations
+/// did, and where pinned boxes are and how far boxes are scrolled is in the tree.
+fn looks_stamp(h: Host) -> u64 {
+    let b = std.bytes.Bytes.new()
+    b.push_u32_le(h.at)
+    b.push_u64_le(h.doc.version)
+    b.push_u64_le(h.view.style_pass.wrapping_sub(h.view.motion_passes))
+    b.push_u64_le(h.work.layouts)
+    b.push_u64_le(h.db.version)
+    b.push_u64_le(h.picture_edition)
+    b.push_u32_le(h.o.scale.to_bits())
+    b.push_u32_le(h.view.size.w.to_bits())
+    b.push_u32_le(h.view.size.h.to_bits())
+    b.push_u64_le(h.view.images.len())
+    b.push_u64_le(h.view.tree.boxes.len())
+    b.push_u64_le(h.view.tree.lines.len())
+    b.push_u64_le(h.view.tree.frags.len())
+    let typed: u64 = 0
+    h.pictures.editors.for_each { node, text => typed = typed ^ std.hash.fnv1a(std.bytes.of_str(text)).wrapping_mul(node.to_u64() * 2 + 1) }
+    b.push_u64_le(typed)
+    let s: u64 = std.bytes.load_u64_le(std.hash.blake3(b), 0)
+    let pinned: Set<u32> = Set.new()
+    for pin in h.view.tree.pins { pinned.insert(pin.box) }
+    for i in 0..h.view.tree.boxes.len() {
+        let x: view layout.LBox = h.view.tree.boxes[i]
+        if pinned.is_empty() || !pinned.contains(i.to_u32()) { s = (s ^ x.x.to_bits().to_u64() ^ x.y.to_bits().to_u64() << 32).wrapping_mul(0x9E37_79B9_7F4A_7C15) }
+        s = (s ^ s >> 29 ^ x.w.to_bits().to_u64() ^ x.h.to_bits().to_u64() << 32).wrapping_mul(0x94D0_49BB_1331_11EB)
+    }
+    if s == 0 { 1 } else { s }
+}
+
+/// Whether the picture of a frame, such as an embedded video, still shows what it looks like.
+fn frame_is_same(mut h: Host) -> bool {
+    let b = std.bytes.Bytes.new()
+    b.push_u64_le(looks_stamp(h))
+    b.push_u32_le(h.view.scroll.x.to_bits())
+    b.push_u32_le(h.view.scroll.y.to_bits())
+    for x in h.view.tree.boxes { b.push_u32_le(x.scroll_x.to_bits()); b.push_u32_le(x.scroll_y.to_bits()) }
+    let s = std.bytes.load_u64_le(std.hash.blake3(b), 0)
+    let same = s == h.view.drawn_stamp && h.view.moved_nodes.is_empty() && h.view.frames.is_empty() && canvases_of(h).is_empty()
+    h.view.drawn_stamp = s
+    h.view.moved_nodes.clear()
+    same
+}
+
+/// Canvases get their picture from scripts at any time.
+fn canvases_of(h: Host) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for k in h.canvases.nodes.keys_view() { if k >> 32 == h.at.to_u64() { out.push(k.to_u32()) } }
+    out
+}
+
+/// Draws the window's page, with what's left from the last time.
+fn paint_kept(mut h: Host, o: paint.Options) -> raster.Bitmap {
+    let stamp = looks_stamp(h)
+    let moved = std.mem.take(mut h.view.moved_nodes)
+    let redrawn = std.mem.take(mut h.redrawn_frames)
+    for n in canvases_of(h) { redrawn.push(n) }
+    paint.render_kept(mut h.kept, stamp, moved, redrawn, mut h.paint_cache, h.view.tree, h.doc, h.view.styles, mut h.db, h.pictures, o)
+}
+
+fn has_picture(h: Host, doc: u32, node: u32) -> bool {
+    if doc == h.at { h.view.frame_pictures.contains(node) } else { h.parked[doc].view.frame_pictures.contains(node) }
+}
