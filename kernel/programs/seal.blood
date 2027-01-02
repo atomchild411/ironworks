@@ -75,5 +75,5 @@ fn seal_command(line: Vec<u64>) needs { Cpu, Place } {
     write_held_files()
     print("It's sealed. The machine switches off now, and is sealed from the next start.\n")
     sleep_ms(1500)
-    switch_off()
+    switch_off(false)
 }

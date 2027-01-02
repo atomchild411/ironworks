@@ -3,14 +3,16 @@
 ///
 /// "Displays" in the panel opens a list of resolutions, if the graphics card can change it.
 /// Next to it, the mode's name opens a list of modes: light, dark, and others.
-/// The icon in the panel, or Ctrl-N, opens a terminal. Ctrl-W closes the one in front, and Ctrl-Tab
+/// Next to the drop are the menus of the window in front. So far, only terminals have some. Once a menu is open, moving along the
+/// panel opens the others.
+/// The drop at the left opens a menu: about this machine, the settings, a new terminal, and ways to leave. Ctrl-N opens a terminal too. Ctrl-W closes the one in front, and Ctrl-Tab
 /// brings the next one there. Ctrl-plus and Ctrl-minus change the size of its text, and Ctrl-0 undoes that.
 ///
 /// The console's lock covers all of it. Functions that say so expect the caller to hold it.
 namespace ironworks
 
 const PANEL_HEIGHT: u64 = 32
-const LAUNCHER_WIDTH: u64 = 54 // the icon, with some room around it
+const DROP_WIDTH: u64 = 40 // the drop that opens a menu, with some room around it
 const TITLE_HEIGHT: u64 = 30
 const EDGE: u64 = 10 // between the window's edge and the text
 const BUTTON_SIZE: u64 = 12
@@ -45,20 +47,43 @@ const SETTINGS_SAVED: u64 = 192 // what picked_settings() said when they were la
 const KEYS_HELD: u64 = 200 // Shift and so on, as the USB keyboard says it
 const SERIAL_PICKED: u64 = 208 // SERIAL_ON or SERIAL_OFF, or 0 if nobody picked one. Then it's on
 const WINDOW_ORDER: u64 = 216 // terminal numbers, from back to front. There's room for all of them
+const OFF_WANTED: u64 = 312 // SHUT_DOWN or RESTART once somebody picked that. It happens when the windows have closed
 const DESKTOP_SIZE: u64 = 320 // boot/cpu.S has this number too
 
 const SERIAL_ON: u64 = 1
 const SERIAL_FOR_CRASH: u64 = 3 // the kernel has crashed, and says so there
 const SERIAL_OFF: u64 = 2
 
-// The menus. Each starts where the word in the panel that opens it does, this far from the screen's right edge.
+// The menus. Each starts where the word in the panel that opens it does, this far from the screen's right edge. The drop's
+// starts at the left.
 const NO_MENU: u64 = 0
 const DISPLAY_MENU: u64 = 1
 const MODE_MENU: u64 = 2
+const DROP_MENU: u64 = 3
+const TERMINAL_MENU: u64 = 4 // this and the next are only there while a terminal is in front
+const VIEW_MENU: u64 = 5
 const DISPLAYS_FROM_RIGHT: u64 = 262
 const DISPLAY_WORD_WIDTH: u64 = 83
 const MODES_FROM_RIGHT: u64 = 346
 const MODE_WORD_WIDTH: u64 = 84
+const DROP_ROWS: [str; 6] = ["About Ironworks", "System Settings", "New Terminal", "Restart", "Shut Down", "Log Out "] // the last is only there if people log in, and then comes their name
+const DROP_LINES: [bool; 6] = [false, true, false, true, false, true] // whether there's a line above the row
+const LOG_OUT_ROW: u64 = 5
+
+// For T_OPENS.
+const OPENS_SHELL: u64 = 0
+const OPENS_SETTINGS: u64 = 1
+const OPENS_ABOUT: u64 = 2
+
+// For OFF_WANTED.
+const LOG_OUT: u64 = 0
+const SHUT_DOWN: u64 = 1
+const RESTART: u64 = 2
+const TERMINAL_ROWS: [str; 3] = ["New Terminal", "Stop Program", "Close"]
+const TERMINAL_KEYS: [str; 3] = ["Ctrl N", "Ctrl C", "Ctrl W"]
+const VIEW_ROWS: [str; 4] = ["Bigger Text", "Smaller Text", "Usual Size", "Fill Screen"]
+const VIEW_KEYS: [str; 4] = ["Ctrl +", "Ctrl -", "Ctrl 0", ""]
+const WORD_MARGIN: u64 = 13 // on each side of a word in the panel
 const MENU_WIDTH: u64 = 170
 const MENU_ROW: u64 = 27
 const MENU_MARGIN: u64 = 5 // above the first row, and below the last
@@ -140,7 +165,19 @@ fn place_window(t: u64) needs { Cpu, Place } {
 }
 
 /// Opens a window with a new terminal, unless somebody has to log in first.
-fn open_window() needs { Cpu, Place } { if !has_to_log_in() && !is_form_in_front() { let _ = open_new_window() } }
+fn open_window() needs { Cpu, Place } { if can_open() { let _ = open_new_window() } }
+fn can_open() -> bool needs { Cpu, Place } { !has_to_log_in() && !is_form_in_front() && Cpu.load64(Place.screen().raw() + OFF_WANTED) == 0 }
+
+/// Brings the window for this to the front, or opens it: OPENS_SETTINGS or OPENS_ABOUT. Like open_window otherwise.
+fn open_only_one(what: u64) needs { Cpu, Place } {
+    if !can_open() { return }
+    for number: u64 in 1..MOST_TERMINALS {
+        let t = terminal_at(number)
+        if Cpu.load64(t + T_STATE) != T_FREE && Cpu.load64(t + T_CLOSING) == 0 && Cpu.load64(t + T_OPENS) == what { bring_to_front(number); return }
+    }
+    let number = open_new_window()
+    if number != NO_WINDOW { Cpu.store64(terminal_at(number) + T_OPENS, what) }
+}
 
 /// Then nothing else gets clicks and keys, until it's answered.
 fn is_form_in_front() -> bool needs { Cpu, Place } { let front = front_window(); front != NO_WINDOW && has_form(terminal_at(front)) }
@@ -168,6 +205,7 @@ fn start_terminal(t: u64) needs { Cpu, Place } {
     Cpu.store64(t + T_KEYS_TAKEN, Cpu.load64(t + T_KEYS_ADDED))
     Cpu.store64(t + T_CLOSING, 0)
     Cpu.store64(t + T_KERNEL_PROMPT, 0)
+    Cpu.store64(t + T_OPENS, OPENS_SHELL)
     set_person_of(t, []) // look_after_window knows who
     Cpu.store64(t + T_STATE, T_OPENING)
 }
@@ -209,11 +247,56 @@ fn is_inside(x: u64, y: u64, left: u64, top: u64, width: u64, height: u64) -> bo
     x >= left && x < left + width && y >= top && y < top + height
 }
 
+fn word_width(word: str) -> u64 needs { Cpu, Place } {
+    let width = 2 * WORD_MARGIN
+    for i: u64 in 0..word.len() { width += label_width(TITLES, word.byte(i).to_u64()) }
+    width
+}
+
+/// The terminal in front, or 0 if something else is there. `desktop` can be a copy.
+fn terminal_in_front(desktop: u64) -> u64 needs { Cpu, Place } {
+    let count = Cpu.load64(desktop + WINDOW_COUNT)
+    if count == 0 { return 0 }
+    let t = terminal_in(desktop, window_at_place(desktop, count - 1))
+    if has_form(t) || Cpu.load64(t + T_PICTURE) != 0 || Cpu.load64(t + T_OPENS) != OPENS_SHELL { 0 } else { t }
+}
+
+/// The menu whose word is at this place in the panel, or NO_MENU.
+fn menu_at(x: u64) -> u64 needs { Cpu, Place } {
+    if x < DROP_WIDTH { return if can_open() { DROP_MENU } else { NO_MENU } }
+    if terminal_in_front(Place.screen().raw()) != 0 {
+        if is_inside(x, 0, menu_left(TERMINAL_MENU), 0, word_width("Terminal"), 1) { return TERMINAL_MENU }
+        if is_inside(x, 0, menu_left(VIEW_MENU), 0, word_width("View"), 1) { return VIEW_MENU }
+    }
+    if is_inside(x, 0, menu_left(MODE_MENU), 0, MODE_WORD_WIDTH, 1) { return MODE_MENU }
+    if machine(CARD) != 0 && is_inside(x, 0, menu_left(DISPLAY_MENU), 0, DISPLAY_WORD_WIDTH, 1) { DISPLAY_MENU } else { NO_MENU }
+}
+
+/// Does what a row of a menu says. Returns the key that it stands for, or 0.
+fn choose(menu: u64, row: u64) -> u64 needs { Cpu, Place } {
+    if menu == MODE_MENU { use_mode(row) }
+    if menu == DISPLAY_MENU { use_resolution(row) }
+    if menu == DROP_MENU {
+        if row == 0 { open_only_one(OPENS_ABOUT) } else if row == 1 { open_only_one(OPENS_SETTINGS) } else if row == 2 { open_window() }
+        else { leave(if row == 3 { RESTART } else if row == 4 { SHUT_DOWN } else { LOG_OUT }) }
+    }
+    let t = terminal_in_front(Place.screen().raw())
+    if t == 0 { return 0 } // it closed while the menu was open
+    if menu == TERMINAL_MENU {
+        if row == 0 { open_window() } else if row == 1 { return KEY_CTRL_C } else { close_window(front_window()) }
+    }
+    if menu == VIEW_MENU { if row == 3 { zoom_window(t) } else { change_text_size(t, if row == 0 { BIGGER_TEXT } else if row == 1 { SMALLER_TEXT } else { USUAL_TEXT }) } }
+    0
+}
+
 fn menu_left(menu: u64) -> u64 needs { Cpu, Place } {
+    if menu == DROP_MENU { return 0 }
+    if menu == TERMINAL_MENU { return DROP_WIDTH }
+    if menu == VIEW_MENU { return DROP_WIDTH + word_width("Terminal") }
     less(machine(SCREEN_WIDTH), if menu == MODE_MENU { MODES_FROM_RIGHT } else { DISPLAYS_FROM_RIGHT })
 }
 
-fn menu_rows(menu: u64) -> u64 { if menu == MODE_MENU { MODE_COUNT } else { RESOLUTIONS.len() } }
+fn menu_rows(menu: u64) -> u64 needs { Cpu, Place } { if menu == DROP_MENU { if login_state() == LOGIN_OFF { DROP_ROWS.len() - 1 } else { DROP_ROWS.len() } } else if menu == TERMINAL_MENU { TERMINAL_ROWS.len() } else if menu == VIEW_MENU { VIEW_ROWS.len() } else if menu == MODE_MENU { MODE_COUNT } else { RESOLUTIONS.len() } }
 
 /// Which row of the menu a place is in, or menu_rows() for none.
 fn menu_row_at(menu: u64, x: u64, y: u64) -> u64 needs { Cpu, Place } {
@@ -268,24 +351,18 @@ fn use_resolution(number: u64) needs { Cpu, Place } {
     if machine(CARD) != 0 { Cpu.store64(desktop + RESOLUTION_WANTED, number + 1) }
 }
 
-/// A mouse button went down. Returns the key that this stands for, if it was on a form, or 0.
+/// A mouse button went down. Returns the key that this stands for, if it was on a form or in a menu, or 0.
 fn press(x: u64, y: u64) -> u64 needs { Cpu, Place } {
     let desktop = Place.screen().raw()
     let menu = Cpu.load64(desktop + MENU_OPEN)
     if menu != NO_MENU { // a click outside just closes it
         let row = menu_row_at(menu, x, y)
-        if row < menu_rows(menu) {
-            if menu == MODE_MENU { use_mode(row) } else { use_resolution(row) }
-        }
         Cpu.store64(desktop + MENU_OPEN, NO_MENU)
+        if row < menu_rows(menu) { return choose(menu, row) }
+        if y < PANEL_HEIGHT && menu_at(x) != menu { Cpu.store64(desktop + MENU_OPEN, menu_at(x)) }
         return 0
     }
-    if y < PANEL_HEIGHT {
-        if is_inside(x, y, menu_left(MODE_MENU), 0, MODE_WORD_WIDTH, PANEL_HEIGHT) { Cpu.store64(desktop + MENU_OPEN, MODE_MENU) }
-        if machine(CARD) != 0 && is_inside(x, y, menu_left(DISPLAY_MENU), 0, DISPLAY_WORD_WIDTH, PANEL_HEIGHT) { Cpu.store64(desktop + MENU_OPEN, DISPLAY_MENU) }
-        if x < LAUNCHER_WIDTH { open_window() }
-        return 0
-    }
+    if y < PANEL_HEIGHT { Cpu.store64(desktop + MENU_OPEN, menu_at(x)); return 0 }
     let place = Cpu.load64(desktop + WINDOW_COUNT)
     while place > 0 {
         place -= 1
@@ -384,13 +461,14 @@ fn move_pointer(x: u64, y: u64, buttons: u64, wheel: Wheel) needs { Cpu, Place }
     Cpu.store64(desktop + POINTER_PRESSED, buttons)
     let key: u64 = 0
     if pressed && !was_pressed { key = press(x, y) } else if pressed { drag(x, y) } else { Cpu.store64(desktop + DRAGGING, DRAG_NOTHING) }
+    if had_menu && !pressed && y < PANEL_HEIGHT && menu_at(x) != NO_MENU { Cpu.store64(desktop + MENU_OPEN, menu_at(x)) }
     let free = !had_menu && Cpu.load64(desktop + MENU_OPEN) == NO_MENU && Cpu.load64(desktop + DRAGGING) == DRAG_NOTHING && y >= PANEL_HEIGHT
     tell_picture(x, y, was, buttons, wheel, free)
     let arrows = if free { turn_wheel(x, y, wheel) } else { no_arrows() }
     changed()
     end_print(saved)
     press_arrows(arrows)
-    if key != 0 { add_key(key) } // the form is in front now
+    if key != 0 { add_key(key) } // for the window in front
     wake_pictures()
 }
 

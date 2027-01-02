@@ -143,8 +143,12 @@ always does, and also needs Homebrew's `llvm@23` and Rust: our compiler and link
 
 ## Windows
 
-Ironworks starts by asking who you are: see People, below. After that, the icon at the top left, or Ctrl-N, opens a terminal, up to six.
+Ironworks starts by asking who you are: see People, below. After that, a terminal opens, and Ctrl-N opens more, up to six.
 `exit` closes it, and `logout` closes them all and asks again who you are.
+
+The drop at the top left opens a menu: About Ironworks, System Settings (the program `admin`), New Terminal, Restart, Shut Down and
+Log Out. The last three close every window first. An editor then keeps what you hadn't saved in a `.save` file. Next to the drop are
+the menus of the window in front. So far, only terminals have some: see `docs/app-menus.md`.
 
 | To | Do this |
 |---|---|
@@ -440,7 +444,7 @@ all this, and changes it:
 | `rights give ./game window` | Lets your program `game` draw in its window |
 | `rights take get network` | Takes the network away from `get` |
 
-**To see it all in a window, type `admin`.** On the left is a tree with people, running programs, devices, files and programs. Click
+**To see it all in a window, pick System Settings in the drop's menu, or type `admin`.** On the left is a tree with people, running programs, devices, files and programs. Click
 something, or use the arrow keys, and its rights are on the right, with where each comes from. For a running program, that's what it can use at that moment.
 You see your own programs there, and the supervisor sees everyone's. It keeps itself up to date, and Esc closes it.
 
@@ -471,7 +475,7 @@ A program also belongs to somebody, and can never do more than that person may. 
 | `atom` | `/home/atom` and `/shared`, the network, drawing in windows, their own access token, and switching off. This one is for everyday use |
 
 Everyone may read `/bin`. The first time Ironworks starts with `login` in `/bin`, it asks you to choose both passwords. Atom's can be empty, and
-then you just press Enter. After that there's a box for your name and password, and a button to power off. Tab, the arrows or a click go to
+then you just press Enter. After that there's a box for your name and password, and a button to shut down. Tab, the arrows or a click go to
 the other field. Once you're in, each window has the shell, in your own folder. After three wrong passwords, each one makes you wait
 longer, up to 30 seconds.
 

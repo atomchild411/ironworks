@@ -5,7 +5,7 @@ behind it.
 
 ## What you'd notice
 
-1. Ironworks starts with a box in the middle of the screen: your name, your password, and a button to power off.
+1. Ironworks starts with a box in the middle of the screen: your name, your password, and a button to shut down.
 2. Every window you open then has the shell, in your own folder. `exit` closes the window.
 3. As `atom` you can change what's in your folder, read the programs, and use the network. The rest of the disk says no.
 4. To look after the machine, type `supervisor`. It asks for the supervisor's password, and opens today's prompt in that window.

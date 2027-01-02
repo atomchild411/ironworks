@@ -65,6 +65,7 @@ const T_PERSON: u64 = T_TAKER + 32 // up to LONGEST_PERSON bytes
 const T_KERNEL_PROMPT: u64 = T_PERSON + 32 // 1 if the supervisor asked for the kernel's prompt here: see login.blood
 const T_AT_PROMPT: u64 = T_KERNEL_PROMPT + 8 // 1 while that prompt runs here
 const T_FORM: u64 = T_KERNEL_PROMPT + 16 // how many bytes of T_TEXT are a form to log in, or 0 if it's text: see form.blood
+const T_OPENS: u64 = T_KERNEL_PROMPT + 24 // what this window is for: see OPENS_SHELL in desktop.blood
 const TERMINAL_SIZE: u64 = 45056
 
 // States.

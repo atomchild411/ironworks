@@ -77,7 +77,8 @@ const HALF_CIRCLE: u64 = 14 // a ring with its left half filled, for the word th
 const DROP: u64 = 15 // for the desktop's pattern
 const HAND_EDGE: u64 = 16 // the pointer over something to click, in a program's window
 const HAND_INSIDE: u64 = 17
-const FIRST_LETTER: u64 = 18 // then the letters of the smallest size, and so on
+const BIG_DROP: u64 = 18 // opens the menu at the left
+const FIRST_LETTER: u64 = 19 // then the letters of the smallest size, and so on
 const FIRST_LABEL: u64 = FIRST_LETTER + TEXT_SIZES * LETTER_COUNT // the letters for titles, then for menus
 const SHADOW_TOP_RIGHT: u64 = FIRST_LABEL + 2 * LETTER_COUNT
 const SHADOW_LOW_LEFT: u64 = SHADOW_TOP_RIGHT + 1
@@ -240,18 +241,22 @@ fn is_over_link(desktop: u64, x: u64, y: u64) -> bool needs { Cpu } {
         is_inside(x, y, Cpu.load64(t + T_X) + 1, Cpu.load64(t + T_Y) + TITLE_HEIGHT, picture_width(t), picture_height(t))
 }
 
-/// While somebody has to log in, no window opens, so the icon isn't there.
+/// While somebody has to log in, no window opens, so the drop isn't there.
 fn add_panel(mut pieces: Vec<Piece>, desktop: u64, is_empty: bool, is_login: bool, look: Look) needs { Cpu, Place } {
     let width = machine(SCREEN_WIDTH)
     let y = (PANEL_HEIGHT - LABEL_HEIGHT) / 2
     add_shape(mut pieces, SOLID, 0, 0, width, PANEL_HEIGHT - 1, look.paper)
     add_shape(mut pieces, SOLID, 0, PANEL_HEIGHT - 1, width, 1, look.line)
     if !is_login {
-        add_sheet(mut pieces, 10, 5, 36, 22, look.paper, look.line)
-        add_shape(mut pieces, shape_of(62, USUAL_SIZE), 18, 6, TEXT_WIDTHS[USUAL_SIZE], TEXT_HEIGHTS[USUAL_SIZE], look.ink) // >
-        add_shape(mut pieces, shape_of(95, USUAL_SIZE), 28, 6, TEXT_WIDTHS[USUAL_SIZE], TEXT_HEIGHTS[USUAL_SIZE], look.ink) // _
+        let is_open = Cpu.load64(desktop + MENU_OPEN) == DROP_MENU
+        if is_open { add_shape(mut pieces, SOLID, 0, 0, DROP_WIDTH, PANEL_HEIGHT, look.ink) }
+        add_shape(mut pieces, BIG_DROP, (DROP_WIDTH - SHAPE_WIDTH) / 2, 5, SHAPE_WIDTH, SHAPE_HEIGHT, if is_open { look.paper } else { look.accent })
     }
-    if is_empty { let _ = add_label(mut pieces, MENUS, LAUNCHER_WIDTH + 4, y, "Click or Ctrl-N", 15, look.dim) }
+    if terminal_in_front(desktop) != 0 {
+        add_word(mut pieces, desktop, TERMINAL_MENU, "Terminal", look)
+        add_word(mut pieces, desktop, VIEW_MENU, "View", look)
+    }
+    if is_empty { let _ = add_label(mut pieces, MENUS, DROP_WIDTH + 4, y, "Click the drop, or Ctrl-N", 25, look.dim) }
     add_date(mut pieces, width, y, Cpu.load64(desktop + MINUTE_SHOWN), look.ink)
 
     let open = Cpu.load64(desktop + MENU_OPEN)
@@ -270,7 +275,14 @@ fn add_panel(mut pieces: Vec<Piece>, desktop: u64, is_empty: bool, is_login: boo
     if open != NO_MENU { add_menu(mut pieces, desktop, open, look) }
 }
 
-/// The list of modes or resolutions. A dot marks the one in use.
+/// A word in the panel that opens a menu.
+fn add_word(mut pieces: Vec<Piece>, desktop: u64, menu: u64, word: str, look: Look) needs { Cpu, Place } {
+    let is_open = Cpu.load64(desktop + MENU_OPEN) == menu
+    if is_open { add_shape(mut pieces, SOLID, menu_left(menu), 0, word_width(word), PANEL_HEIGHT, look.ink) }
+    let _ = add_label(mut pieces, TITLES, menu_left(menu) + WORD_MARGIN, (PANEL_HEIGHT - LABEL_HEIGHT) / 2, word, word.len(), if is_open { look.paper } else { look.ink })
+}
+
+/// The list under a word in the panel. For modes and resolutions, a dot marks the one in use.
 fn add_menu(mut pieces: Vec<Piece>, desktop: u64, menu: u64, look: Look) needs { Cpu, Place } {
     let left = menu_left(menu)
     let rows = menu_rows(menu)
@@ -281,14 +293,24 @@ fn add_menu(mut pieces: Vec<Piece>, desktop: u64, menu: u64, look: Look) needs {
     let under_pointer = menu_row_at(menu, Cpu.load64(desktop + POINTER_X), Cpu.load64(desktop + POINTER_Y))
     for row: u64 in 0..rows {
         let y = PANEL_HEIGHT + MENU_MARGIN + row * MENU_ROW
+        if menu == DROP_MENU && DROP_LINES[row] { add_shape(mut pieces, SOLID, left + WORD_MARGIN, y, MENU_WIDTH - 2 * WORD_MARGIN, 1, look.soft_line) }
         if row == under_pointer { add_shape(mut pieces, SOLID, left + 1, y, MENU_WIDTH - 2, MENU_ROW, look.ink) }
         let text = if row == under_pointer { look.paper } else { look.ink }
-        let in_use = if menu == MODE_MENU { row == Cpu.load64(desktop + MODE) } else {
+        let has_dots = menu == MODE_MENU || menu == DISPLAY_MENU
+        let in_use = if !has_dots { false } else if menu == MODE_MENU { row == Cpu.load64(desktop + MODE) } else {
             RESOLUTIONS[row].width == machine(SCREEN_WIDTH) && RESOLUTIONS[row].height == machine(SCREEN_HEIGHT)
         }
         if in_use { add_shape(mut pieces, MARK, left + 15, y + (MENU_ROW - 8) / 2, 8, 8, if row == under_pointer { look.paper } else { look.accent }) }
-        let name = if menu == MODE_MENU { MODE_NAMES[row] } else { RESOLUTION_NAMES[row] }
-        let _ = add_label(mut pieces, MENUS, left + 36, y + (MENU_ROW - LABEL_HEIGHT) / 2, name, name.len(), text)
+        let name = if menu == DROP_MENU { DROP_ROWS[row] } else if menu == TERMINAL_MENU { TERMINAL_ROWS[row] } else if menu == VIEW_MENU { VIEW_ROWS[row] } else if menu == MODE_MENU { MODE_NAMES[row] } else { RESOLUTION_NAMES[row] }
+        let end = add_label(mut pieces, MENUS, left + if has_dots { 36 } else { WORD_MARGIN }, y + (MENU_ROW - LABEL_HEIGHT) / 2, name, name.len(), text)
+        if menu == DROP_MENU && row == LOG_OUT_ROW {
+            let record = login_record()
+            for i: u64 in 0..smaller(get64(record, LOGIN_NAME_SIZE), LONGEST_PERSON) {
+                if end + 12 < left + MENU_WIDTH { end = add_label_letter(mut pieces, MENUS, end, y + (MENU_ROW - LABEL_HEIGHT) / 2, get8(record, LOGIN_NAME + i), text) }
+            }
+        }
+        let keys = if menu == TERMINAL_MENU { TERMINAL_KEYS[row] } else if menu == VIEW_MENU { VIEW_KEYS[row] } else { "" }
+        let _ = add_label(mut pieces, MENUS, left + 120, y + (MENU_ROW - LABEL_HEIGHT) / 2, keys, keys.len(), if row == under_pointer { look.paper } else { look.dim })
     }
 }
 
@@ -406,7 +428,8 @@ fn coverage(shape: u64, x: u64, y: u64) -> u64 needs { Cpu, Place } {
         return if HAND[y].byte(x).to_u64() == if shape == HAND_EDGE { 88 } else { 46 } { 255 } else { 0 }
     }
 
-    if shape == DROP { return drop_coverage(x, y) }
+    if shape == DROP { return drop_coverage(x, y, 24, 32, 91, 436) }
+    if shape == BIG_DROP { return drop_coverage(x, y, 8, 44, 83, 516) }
 
     if x >= BUTTON_SIZE || y >= BUTTON_SIZE { return 0 }
     if shape == CIRCLE { return disc_coverage(x, y, 48, 48) }
@@ -453,8 +476,9 @@ fn fade(pixel: u64) -> u64 {
     at * at * (3 * whole - 2 * at) * 255 / (whole * whole * whole)
 }
 
-/// A round drop with a point at the top. Like the circles, it counts points, in eighths of a pixel.
-fn drop_coverage(x: u64, y: u64) -> u64 {
+/// A round drop with a point at the top. Like the circles, it counts points, in eighths of a pixel. The sides are straight from the
+/// point at `top` down to `meets`, where they meet the circle, and get `slope` thousandths wider on the way.
+fn drop_coverage(x: u64, y: u64, top: u64, radius: u64, meets: u64, slope: u64) -> u64 {
     if x >= SHAPE_WIDTH || y >= SHAPE_HEIGHT { return 0 }
     let inside: u64 = 0
     for i: u64 in 0..4 {
@@ -463,8 +487,8 @@ fn drop_coverage(x: u64, y: u64) -> u64 {
             let down = y * 8 + j * 2 + 1
             let dx = if across > 48 { across - 48 } else { 48 - across } // from the middle
             let dy = if down > 104 { down - 104 } else { 104 - down }
-            let is_round = dx * dx + dy * dy <= 32 * 32
-            let is_point = down >= 24 && down <= 91 && dx * 1000 <= (down - 24) * 436 // straight sides that meet the circle
+            let is_round = dx * dx + dy * dy <= radius * radius
+            let is_point = down >= top && down <= meets && dx * 1000 <= (down - top) * slope
             if is_round || is_point { inside += 1 }
         }
     }
