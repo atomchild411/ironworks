@@ -368,6 +368,7 @@ fn redraw(mut ui: Ui, mut page: web.Page) needs { System } {
     let controls = controls_looks(ui, ui.controls)
     if looks == ui.shown && controls == ui.controls_shown { return }
     ui.controls_shown = controls
+    let _ = page.present() // asks for pictures that only styles name, without waiting for the others
     match move (try page.screenshot(web.ShotOptions {})) {
         .Ok(b) => { let all = ui.controls.clone(); show_bitmap(draw_controls(mut ui, move b, all), ui.top.to_u64()) }
         .Err(_) => ()
@@ -616,7 +617,10 @@ fn click_bar(mut ui: Ui, mut page: web.Page, x: f32) {
     if x < 7.0 { return }
     if x < 7.0 + BUTTON_WIDTH { travel(mut ui, mut page, -1); return }
     if x < 7.0 + BUTTON_WIDTH * 2.0 { travel(mut ui, mut page, 1); return }
-    if x < ADDRESS_LEFT - 4.0 { reload(mut ui, mut page); return }
+    if x < ADDRESS_LEFT - 4.0 {
+        if page.is_loading() { page.stop_loading(); ui.bar_changed = true } else { reload(mut ui, mut page) }
+        return
+    }
     if !ui.is_typing { start_typing(mut ui, page); return }
     // Put the caret at the nearest letter.
     ui.is_all_chosen = false
@@ -632,8 +636,13 @@ fn click_bar(mut ui: Ui, mut page: web.Page, x: f32) {
 }
 
 fn reload(mut ui: Ui, mut page: web.Page) {
-    let (places, at) = page.places()
-    if at < places.len() { travel(mut ui, mut page, 0) }
+    let was = page.loaded()
+    if was.url.is_empty() { return }
+    // A page that couldn't be loaded has only our own message in it.
+    if was.status == 0 && was.url.starts_with("http") { go(mut ui, mut page, was.url); return }
+    ui.is_typing = false
+    ui.bar_changed = true
+    page.load_again()
 }
 
 fn start_typing(mut ui: Ui, page: web.Page) {

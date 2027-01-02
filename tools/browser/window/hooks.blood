@@ -25,6 +25,8 @@ pub fn Page.looks(mut p: Page) -> u64 {
         if moving > 0 { h.push_u64_le(std.perf.now_ns()) }
     }
     h.push_u64_le(p.host.film_edition)
+    // A picture can arrive long after the page was laid out, and change nothing but what's drawn.
+    h.push_u64_le(p.host.picture_edition)
     p.host.enter(back)
     std.bytes.load_u64_le(std.hash.blake3(h), 0)
 }
@@ -128,6 +130,20 @@ pub fn Page.go_by(mut p: Page, steps: i64) {
     let window = p.host.window_of(p.top)
     p.host.travel(window, steps)
     p.make_journeys()
+}
+
+/// Loads the page again. Going nowhere in the history does nothing, so this asks for the same address, as `history.go(0)` does.
+pub fn Page.load_again(mut p: Page) {
+    p.hops = 0
+    p.host.enter(p.top)
+    if p.host.view.retired { return }
+    p.host.view.refresh = .Some((0.0, p.host.doc.url.clone(), navigation_source(p.host)))
+    p.host.view.arrival = .Reload
+}
+
+/// Stops loading, and keeps what's there.
+pub fn Page.stop_loading(mut p: Page) {
+    if p.open_heap(p.top) is .Some(heap) { Window_stop(mut p.runtimes[heap.ix]); p.close_heap(heap) }
 }
 
 /// A person did something, so this isn't a page that sends itself around in circles.
