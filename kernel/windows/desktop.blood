@@ -48,7 +48,14 @@ const KEYS_HELD: u64 = 200 // Shift and so on, as the USB keyboard says it
 const SERIAL_PICKED: u64 = 208 // SERIAL_ON or SERIAL_OFF, or 0 if nobody picked one. Then it's on
 const WINDOW_ORDER: u64 = 216 // terminal numbers, from back to front. There's room for all of them
 const OFF_WANTED: u64 = 312 // SHUT_DOWN or RESTART once somebody picked that. It happens when the windows have closed
-const DESKTOP_SIZE: u64 = 320 // boot/cpu.S has this number too
+// For the screensaver and the lock: see lock.blood.
+const LOCKED: u64 = 320 // 1 while the screen is locked
+const SAVER_ON: u64 = 328 // 1 while the screensaver shows
+const SAVER_START: u64 = 336 // when that started, on the processor's clock
+const LAST_USED: u64 = 344 // when somebody last used the keyboard or the mouse
+const SAVER_PICKED: u64 = 352 // after how many minutes, plus 1. 0 if nobody picked that
+const LOCK_PICKED: u64 = 360 // the same, for locking
+const DESKTOP_SIZE: u64 = 384 // boot/cpu.S has this number too
 
 const SERIAL_ON: u64 = 1
 const SERIAL_FOR_CRASH: u64 = 3 // the kernel has crashed, and says so there
@@ -66,9 +73,10 @@ const DISPLAYS_FROM_RIGHT: u64 = 262
 const DISPLAY_WORD_WIDTH: u64 = 83
 const MODES_FROM_RIGHT: u64 = 346
 const MODE_WORD_WIDTH: u64 = 84
-const DROP_ROWS: [str; 6] = ["About Ironworks", "System Settings", "New Terminal", "Restart", "Shut Down", "Log Out "] // the last is only there if people log in, and then comes their name
-const DROP_LINES: [bool; 6] = [false, true, false, true, false, true] // whether there's a line above the row
-const LOG_OUT_ROW: u64 = 5
+const DROP_ROWS: [str; 7] = ["About Ironworks", "System Settings", "New Terminal", "Restart", "Shut Down", "Lock Screen", "Log Out "] // the last two are only there if people log in, and then comes their name
+const DROP_LINES: [bool; 7] = [false, true, false, true, false, true, false] // whether there's a line above the row
+const LOCK_ROW: u64 = 5
+const LOG_OUT_ROW: u64 = 6
 
 // For T_OPENS.
 const OPENS_SHELL: u64 = 0
@@ -119,8 +127,10 @@ fn window_in_front() -> u64 needs { Cpu, Place } {
 }
 
 /// The caller holds the lock, from here to the next heading.
+/// While the screen is locked, it's the window of the lock, whatever programs do with theirs.
 fn front_window() -> u64 needs { Cpu, Place } {
     let desktop = Place.screen().raw()
+    if Cpu.load64(desktop + LOCKED) == 1 { return if Cpu.load64(terminal_at(LOCK_WINDOW) + T_SHOWN) == 1 { LOCK_WINDOW } else { NO_WINDOW } }
     let count = Cpu.load64(desktop + WINDOW_COUNT)
     if count == 0 { NO_WINDOW } else { window_at_place(desktop, count - 1) }
 }
@@ -163,7 +173,7 @@ fn place_window(t: u64) needs { Cpu, Place } {
 
 /// Opens a window with a new terminal, unless somebody has to log in first.
 fn open_window() needs { Cpu, Place } { if can_open() { let _ = open_new_window() } }
-fn can_open() -> bool needs { Cpu, Place } { !has_to_log_in() && !is_form_in_front() && Cpu.load64(Place.screen().raw() + OFF_WANTED) == 0 }
+fn can_open() -> bool needs { Cpu, Place } { !has_to_log_in() && !is_locked() && !is_form_in_front() && Cpu.load64(Place.screen().raw() + OFF_WANTED) == 0 }
 
 /// Brings the window for this to the front, or opens it: OPENS_SETTINGS or OPENS_ABOUT. Like open_window otherwise.
 fn open_only_one(what: u64) needs { Cpu, Place } {
@@ -181,7 +191,7 @@ fn is_form_in_front() -> bool needs { Cpu, Place } { let front = front_window();
 
 /// Returns its number, or NO_WINDOW.
 fn open_new_window() -> u64 needs { Cpu, Place } {
-    for number: u64 in 1..MOST_TERMINALS {
+    for number: u64 in 1..LOCK_WINDOW {
         let t = terminal_at(number)
         if Cpu.load64(t + T_STATE) != T_FREE { continue }
         place_window(t)
@@ -248,6 +258,7 @@ fn is_inside(x: u64, y: u64, left: u64, top: u64, width: u64, height: u64) -> bo
 /// The menu whose word is at this place in the panel, or NO_MENU.
 fn menu_at(x: u64) -> u64 needs { Cpu, Place } {
     let desktop = Place.screen().raw()
+    if is_locked() { return NO_MENU }
     if x < DROP_WIDTH { return if can_open() { DROP_MENU } else { NO_MENU } }
     if is_inside(x, 0, menu_left(desktop, MODE_MENU), 0, MODE_WORD_WIDTH, 1) { return MODE_MENU }
     if machine(CARD) != 0 && is_inside(x, 0, menu_left(desktop, DISPLAY_MENU), 0, DISPLAY_WORD_WIDTH, 1) { return DISPLAY_MENU }
@@ -262,7 +273,7 @@ fn choose(menu: u64, row: u64) -> u64 needs { Cpu, Place } {
     if menu == DISPLAY_MENU { use_resolution(row) }
     if menu == DROP_MENU {
         if row == 0 { open_only_one(OPENS_ABOUT) } else if row == 1 { open_only_one(OPENS_SETTINGS) } else if row == 2 { open_window() }
-        else { leave(if row == 3 { RESTART } else if row == 4 { SHUT_DOWN } else { LOG_OUT }) }
+        else if row == LOCK_ROW { lock_screen() } else { leave(if row == 3 { RESTART } else if row == 4 { SHUT_DOWN } else { LOG_OUT }) }
     }
     if menu >= POPUP_MENU { choose_in_app(menu, row) } else { 0 }
 }
@@ -289,7 +300,7 @@ fn menu_top(desktop: u64, menu: u64) -> u64 needs { Cpu, Place } { if menu == PO
 /// 0 for one that isn't there anymore.
 fn menu_rows(desktop: u64, menu: u64) -> u64 needs { Cpu, Place } {
     if menu >= POPUP_MENU { return app_rows(desktop, menu).len() }
-    if menu == DROP_MENU { if login_state() == LOGIN_OFF { DROP_ROWS.len() - 1 } else { DROP_ROWS.len() } } else if menu == MODE_MENU { MODE_COUNT } else { RESOLUTIONS.len() }
+    if menu == DROP_MENU { if login_state() == LOGIN_OFF { LOCK_ROW } else { DROP_ROWS.len() } } else if menu == MODE_MENU { MODE_COUNT } else { RESOLUTIONS.len() }
 }
 
 /// Which row of the menu a place is in, or menu_rows() for none.
@@ -363,12 +374,14 @@ fn press(x: u64, y: u64) -> u64 needs { Cpu, Place } {
         place -= 1
         let number = window_at_place(desktop, place)
         let t = terminal_at(number)
+        if is_locked() && number != LOCK_WINDOW { continue }
         if has_form(t) {
             let key = form_key_at(t, x, y)
             if key != 0 { bring_to_front(number); return key }
             if is_form_in_front() { return 0 }
             continue
         }
+        if is_locked() { return 0 } // it says what's wrong, and can't be moved or closed
         let left = Cpu.load64(t + T_X)
         let top = Cpu.load64(t + T_Y)
         let width = window_width(t)
@@ -445,6 +458,8 @@ fn pointer_y() -> u64 needs { Cpu, Place } { Cpu.load64(Place.screen().raw() + P
 fn move_pointer(x: u64, y: u64, buttons: u64, wheel: Wheel) needs { Cpu, Place } {
     if machine(SCREEN) == 0 { return }
     let desktop = Place.screen().raw()
+    let is_used = x != pointer_x() || y != pointer_y() || buttons != Cpu.load64(desktop + POINTER_PRESSED) || wheel.up + wheel.down + wheel.left + wheel.right > 0
+    let only_wakes = is_used && note_use()
     let saved = begin_print()
     let was = Cpu.load64(desktop + POINTER_PRESSED)
     let was_pressed = was & 1 == 1
@@ -454,11 +469,12 @@ fn move_pointer(x: u64, y: u64, buttons: u64, wheel: Wheel) needs { Cpu, Place }
     Cpu.store64(desktop + POINTER_Y, y)
     Cpu.store64(desktop + POINTER_SHOWN, 1)
     Cpu.store64(desktop + POINTER_PRESSED, buttons)
+    if only_wakes { changed(); end_print(saved); return }
     let key: u64 = 0
     if pressed && !was_pressed { key = press(x, y) } else if pressed { drag(x, y) } else { Cpu.store64(desktop + DRAGGING, DRAG_NOTHING) }
     if had_menu && !pressed && y < PANEL_HEIGHT && menu_at(x) != NO_MENU { Cpu.store64(desktop + MENU_OPEN, menu_at(x)) }
     if had_menu && y >= PANEL_HEIGHT && buttons & (7 - was) & 6 != 0 { Cpu.store64(desktop + MENU_OPEN, NO_MENU) } // the other buttons close it anywhere
-    let free = !had_menu && Cpu.load64(desktop + MENU_OPEN) == NO_MENU && Cpu.load64(desktop + DRAGGING) == DRAG_NOTHING && y >= PANEL_HEIGHT
+    let free = !had_menu && !is_locked() && Cpu.load64(desktop + MENU_OPEN) == NO_MENU && Cpu.load64(desktop + DRAGGING) == DRAG_NOTHING && y >= PANEL_HEIGHT
     tell_picture(x, y, was, buttons, wheel, free)
     let arrows = if free { turn_wheel(x, y, wheel) } else { no_arrows() }
     changed()
@@ -495,6 +511,7 @@ fn change_windows(what: u64) needs { Cpu, Place } {
     let saved = begin_print()
     let front = front_window()
     Cpu.store64(desktop + DRAGGING, DRAG_NOTHING)
+    if is_locked() { end_print(saved); return }
     if what == OPEN { open_window() } else if front != NO_WINDOW && !is_form_in_front() {
         if what == CLOSE { if !close_inside(front) { close_window(front) } } else if what == NEXT { bring_to_front(window_at_place(desktop, 0)) } else { change_text_size(terminal_at(front), what) }
     }
@@ -582,11 +599,12 @@ fn pick_serial(is_on: bool) needs { Cpu, Place } {
     receive_more_keys() // it stops when too many are waiting
 }
 
-/// What you picked, in one number: the mode, plus 256 times the resolution, plus 65536 times whether the serial port is on.
+/// What you picked, in one number: the mode, plus 256 times the resolution, plus 65536 times whether the serial port is on. From bit 24 and bit 36, when the screensaver and the lock start.
 fn picked_settings() -> u64 needs { Cpu, Place } {
     let desktop = Place.screen().raw()
     let saved = begin_print()
-    let picked = Cpu.load64(desktop + MODE_PICKED) + Cpu.load64(desktop + RESOLUTION_PICKED) * 256 + Cpu.load64(desktop + SERIAL_PICKED) * 65536
+    let picked = Cpu.load64(desktop + MODE_PICKED) + Cpu.load64(desktop + RESOLUTION_PICKED) * 256 + Cpu.load64(desktop + SERIAL_PICKED) * 65536 +
+        (Cpu.load64(desktop + SAVER_PICKED) << 24) + (Cpu.load64(desktop + LOCK_PICKED) << 36)
     end_print(saved)
     picked
 }
@@ -607,6 +625,7 @@ fn desktop_is_ready() -> bool needs { Cpu, Place } { Cpu.load64(Place.screen().r
 
 fn show_desktop_now() needs { Cpu, Place } {
     let saved = begin_print()
+    Cpu.store64(Place.screen().raw() + LAST_USED, Cpu.clock())
     Cpu.store64(Place.screen().raw() + DESKTOP_READY, 1)
     changed()
     end_print(saved)

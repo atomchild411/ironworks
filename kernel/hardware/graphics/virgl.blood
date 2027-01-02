@@ -65,7 +65,7 @@ fn add_object(mut list: Vec<u64>, object: u64, number: u64, details: Vec<u64>) {
 
 /// Creates a shader. Its program is text, in a language called TGSI.
 fn add_shader(mut list: Vec<u64>, number: u64, kind: u64, program: str) {
-    let details: Vec<u64> = [number, kind, program.len() + 1, 300, 0] // 300: room for this many symbols
+    let details: Vec<u64> = [number, kind, program.len() + 1, larger(300, program.len() / 3), 0] // room for this many symbols
     let word: u64 = 0
     for i: u64 in 0..program.len() / 4 * 4 + 4 { // with at least one 0 at the end
         if i < program.len() { word = word | program.byte(i).to_u64() << (i % 4 * 8) }

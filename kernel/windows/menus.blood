@@ -137,6 +137,7 @@ fn letters_width(font: u64, letters: Vec<u8>) -> u64 needs { Cpu, Place } {
 
 /// The menus of the window in front, as many as fit in the panel. `desktop` can be a copy.
 fn menus_in_front(desktop: u64) -> Vec<AppMenu> needs { Cpu, Place } {
+    if Cpu.load64(desktop + LOCKED) == 1 { return [] }
     let count = Cpu.load64(desktop + WINDOW_COUNT)
     if count == 0 { return [] }
     let t = terminal_in(desktop, window_at_place(desktop, count - 1))

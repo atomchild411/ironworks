@@ -47,6 +47,8 @@ const GPU_DRAWN: u64 = 8 // another, with the text that the card has
 const GPU_FRAMES: u64 = 16
 const GPU_NEXT: u64 = 24 // when to show the next frame that stays
 const GPU_MUST_STAY: u64 = 32 // 1 if our memory has no picture yet, after the resolution changed
+const GPU_HAS_SAVER: u64 = 40 // 1 once the card has the shader of screensaver.blood
+const GPU_COVER: u64 = 48 // what hid the desktop in the last frame: see begin_frame
 const FRAMES_PER_SECOND: u64 = 60
 
 const LETTER_POINT_SHADER: str = "VERT\nDCL IN[0]\nDCL OUT[0], POSITION\nDCL OUT[1], GENERIC[0]\nDCL CONST[0]\nIMM[0] FLT32 { 0.0009765625, 1.0, 0.0, 0.0009765625 }\nMAD OUT[0].xy, IN[0].xyyy, CONST[0].xyyy, CONST[0].zwww\nMOV OUT[0].zw, IMM[0].zzzy\nMUL OUT[1], IN[0].zwzz, IMM[0].xwxx\nEND\n"
@@ -87,10 +89,9 @@ fn start_gpu_screen(card: u64) -> bool needs { Cpu, Place } {
 @export("blood_gpu_screen")
 pub fn blood_gpu_screen(_unused: u64) needs { Cpu, Place } {
     while true {
-        let moving = is_dragging()
-        if (moving || screen_has_changed()) && take_screen(DRAWN_BY_DESKTOP) {
+        if (is_moving() || screen_has_changed()) && take_screen(DRAWN_BY_DESKTOP) {
             let frame = begin_frame(NO_WINDOW)
-            let good = end_frame(frame, !moving)
+            let good = end_frame(frame, !is_moving()) // ask again: if that just ended, this may be the last one
             give_back_screen(DRAWN_BY_DESKTOP)
             if !good { return }
         } else {
@@ -98,6 +99,9 @@ pub fn blood_gpu_screen(_unused: u64) needs { Cpu, Place } {
         }
     }
 }
+
+/// Whether frames follow each other without a break.
+fn is_moving() -> bool needs { Cpu, Place } { is_dragging() || saver_is_on() }
 
 fn set_up_letters() -> Vec<u64> {
     let list: Vec<u64> = []
@@ -210,6 +214,11 @@ fn begin_frame(program: u64) -> Frame needs { Cpu, Place } {
     let seen = get64(record_at(record), GPU_SEEN)
     copy_desktop(seen)
     let frame = describe_desktop(seen, program)
+    // When the screen gets locked or the screensaver starts, that frame has to replace the one that Parallels can go back to.
+    // That one may show what's in your windows.
+    let cover = Cpu.load64(seen + LOCKED) + Cpu.load64(seen + SAVER_ON) * 2 + Cpu.load64(seen + SAVER_START) * 4
+    if get64(record_at(record), GPU_COVER) != cover { set64(record_at(record), GPU_COVER, cover); set64(record_at(record), GPU_MUST_STAY, 1) }
+    if Cpu.load64(seen + SAVER_ON) == 1 { frame.good = draw_screensaver(seen); return frame }
     frame.good = send_text(seen, get64(record_at(record), GPU_DRAWN)) && send_pictures(seen) && frame.pieces.len() <= MOST_PIECES
     if !frame.good { return frame }
 

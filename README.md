@@ -38,9 +38,10 @@ the commands, `demo` for a tour, and `off` or Ctrl-C to quit. Backspace works, C
 | `terminal.blood` | Each terminal's text and keys, and which threads belong to it |
 | `history.blood` | What scrolled off the top of a terminal, and the mouse wheel |
 | `pictures.blood` | Windows that a program draws itself, and telling it about clicks and keys |
-| `settings.blood` | Remembers the mode and resolution you picked |
+| `settings.blood` | Remembers the mode and resolution you picked, and when the screen locks |
+| `lock.blood` | Locks the screen, and says when the screensaver starts |
 | `draw.blood` | What the desktop looks like: colours, shapes and the mouse pointer |
-| `form.blood` | The box where you log in |
+| `form.blood` | The box where you log in or unlock the screen |
 | `menus.blood` | The menus of the window in front, which programs can set |
 | **`kernel/hardware/`** | **Devices and the CPU** |
 | `machine.blood` | Finds out what hardware there is |
@@ -55,6 +56,7 @@ the commands, `demo` for a tour, and `off` or Ctrl-C to quit. Backspace works, C
 | `disks/virtio_disks.blood` | virtio-blk and virtio-scsi disks |
 | `graphics/card.blood` | The virtio graphics card, and the fallbacks for showing the desktop |
 | `graphics/gpu_screen.blood` | Draws the desktop with the graphics card |
+| `graphics/screensaver.blood` | The screensaver: drops falling into a dark pool |
 | `graphics/resolution.blood` | Changes the screen's resolution |
 | `graphics/virgl.blood` | Drawing in 3D, by sending the card VirGL commands |
 | `network/network_card.blood` | The virtio network card, in its old and new styles |
@@ -147,8 +149,8 @@ always does, and also needs Homebrew's `llvm@23` and Rust: our compiler and link
 Ironworks starts by asking who you are: see People, below. After that, a terminal opens, and Ctrl-N opens more, up to six.
 `exit` closes it, and `logout` closes them all and asks again who you are.
 
-The drop at the top left opens a menu: About Ironworks, System Settings (the program `admin`), New Terminal, Restart, Shut Down and
-Log Out. The last three close every window first. An editor then keeps what you hadn't saved in a `.save` file. Next to the drop are
+The drop at the top left opens a menu: About Ironworks, System Settings (the program `admin`), New Terminal, Restart, Shut Down,
+Lock Screen and Log Out. Restart, Shut Down and Log Out close every window first. An editor then keeps what you hadn't saved in a `.save` file. Next to the drop are
 the menus of the window in front: a terminal, the browser or System Settings. `docs/app-menus.md` says how a program gets some.
 
 | To | Do this |
@@ -166,9 +168,15 @@ the menus of the window in front: a terminal, the browser or System Settings. `d
 The screen can be from 1024 by 768 up to 3840 by 2160. Windows that no longer fit move back onto it.
 Without a virtio graphics card, Ironworks can't change the resolution.
 
-Ironworks keeps the mode and resolution you pick in `settings.txt`, in the main folder of the disk with your files. If you
+Ironworks keeps the mode and resolution you pick, and those two times, in `settings.txt`, in the main folder of the disk with your files. If you
 ever pick a resolution that you can't use, type `rm /settings.txt` in the Mac terminal that you started Ironworks in, then
 restart it. If the serial port is off too, switch Ironworks off, run `./parallels.sh files` on the Mac, and delete it there.
+
+If nobody touches the keyboard or the mouse for 10 minutes, the screensaver starts and the screen locks. Any key or the mouse brings the
+screen back, and that key does nothing else. Then it asks for the password of whoever is logged in. If that's empty, anyone can
+unlock it. Programs keep running. To change either time or turn it off, pick System Settings in the drop's menu, then Lock Screen.
+The times are for the whole machine. Without a graphics card that draws in 3D, the screensaver is only the time on a black screen.
+The serial port's prompt doesn't lock.
 
 The date and time at the top right are local time, in the Mac's time zone when you built Ironworks. Until Ironworks
 knows the time, its name is there instead.

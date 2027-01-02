@@ -45,6 +45,7 @@ const LONGEST_DELAY: u64 = 30 // seconds
 const LOG_IN_AT_SCREEN: u64 = 1
 const OPEN_KERNEL_PROMPT: u64 = 2
 const ALLOW_CHANGE: u64 = 3
+const UNLOCK_SCREEN: u64 = 4
 
 const FROM_KERNEL_PROMPT: u64 = 1 << 32 // added to what CALL_WHO gives back
 const NOBODY_IS_HERE: u64 = 1 << 33
@@ -100,6 +101,7 @@ fn offer_login() needs { Cpu, Place } {
 fn look_after_window() needs { Cpu, Place, Command, DiskCommand, EditorThread, ProgramThread } {
     let t = terminal_at(this_terminal())
     if is_change_window(this_terminal()) { ask_about_change(); return }
+    if this_terminal() == LOCK_WINDOW { ask_to_unlock(); return }
     if login_state() == LOGIN_OFF && Cpu.load64(t + T_OPENS) == OPENS_SHELL { set_person_of(t, bytes_of(SUPERVISOR)); kernel_prompt(false); return }
     while !is_closing() {
         let name = if login_state() == LOGIN_OFF { bytes_of(SUPERVISOR) } else { person_at_screen() }
@@ -264,6 +266,8 @@ fn log_in_for_program(program: u64, address: u64, size: u64, what: u64) -> Answe
     if number == 0 || record.size == 0 || is_sealed() && is_same_name(name, bytes_of(SUPERVISOR)) { return refuse(ANSWER_NOT_ALLOWED) }
     if what == ALLOW_CHANGE {
         if person.grants & MAY_ALL == 0 || Cpu.load64(program + P_STARTED_BY) != 0 || !allow_change(number) { return refuse(ANSWER_NOT_ALLOWED) }
+    } else if what == UNLOCK_SCREEN {
+        if number != LOCK_WINDOW || Cpu.load64(program + P_STARTED_BY) != 0 || !unlock_screen(name) { return refuse(ANSWER_NOT_ALLOWED) }
     } else if what == OPEN_KERNEL_PROMPT {
         // Only from the window's own shell. In one that another started, the prompt would open much later, maybe for somebody else.
         let shell = Cpu.load64(program + P_STARTED_BY)
@@ -301,6 +305,7 @@ fn log_out_for_program(program: u64) -> Answer needs { Cpu, Place } {
 fn leave(how: u64) needs { Cpu, Place } {
     Cpu.store64(Place.screen().raw() + OFF_WANTED, how)
     set64(login_record(), LOGIN_NAME_SIZE, 0)
+    Cpu.store64(Place.screen().raw() + LOCKED, 0) // there is nobody to unlock it. The windows close with it
     for number: u64 in 1..MOST_TERMINALS { if Cpu.load64(terminal_at(number) + T_STATE) != T_FREE && Cpu.load64(terminal_at(number) + T_CLOSING) == 0 { close_window(number) } }
 }
 

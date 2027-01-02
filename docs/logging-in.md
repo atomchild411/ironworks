@@ -113,6 +113,18 @@ Steps 1 and 2 matter most. If they have a hole, a login screen only hides it.
   leads to the real one would fix that.
 - **If nothing can be read, nobody gets in.** Windows only have the kernel's prompt if both `login` and `/users.txt` are missing.
 
+## Locking the screen
+
+- **`kernel/windows/lock.blood` does it.** While the screen is locked, the kernel only draws the lock's own window, and everything typed or
+  clicked goes there. Programs keep running, but can't show anything or open a window in front of it.
+- **`login unlock NAME` asks for the password**, in the same box, and with the same waiting after wrong ones. Only the one that the kernel
+  started in that window can unlock the screen, and only for the person who's logged in. The supervisor's password doesn't work there.
+- **If `login` ends in any other way, it starts again.** If it's missing or can't run, the screen stays locked. Put it back from the serial
+  port's prompt, or switch the machine off.
+- **The first frame that hides your windows is one that stays.** Parallels can go back to the last frame like that, and the one before it
+  would show what's in them.
+- **A program needs the right `rights` to change the times**, as `admin` has, and can't change them while the screen is locked.
+
 ## Left for later
 
 More users than two, groups and roles, the window that shows the tree, several machines, and logging in over the network.

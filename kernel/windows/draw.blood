@@ -207,9 +207,15 @@ fn describe_desktop(desktop: u64, program: u64) -> Frame needs { Cpu, Place } {
     let frame = Frame { pieces: [], split: 0, x: 0, y: 0, width: 0, height: 0, good: true }
     let count = Cpu.load64(desktop + WINDOW_COUNT)
     let is_login = login_state() == LOGIN_ON && person_at_screen_is_nobody()
+    let is_locked = Cpu.load64(desktop + LOCKED) == 1
+    if Cpu.load64(desktop + SAVER_ON) == 1 {
+        if machine(GPU_SCREEN) == 0 { add_quiet_screen(mut frame.pieces, desktop, look) } // or the card draws something nicer
+        return frame
+    }
     for place: u64 in 0..count {
         let number = window_at_place(desktop, place)
         let t = terminal_in(desktop, number)
+        if is_locked && number != LOCK_WINDOW { continue }
         if has_form(t) { add_form(mut frame.pieces, desktop, t, look); continue }
         add_window(mut frame.pieces, t, number, place + 1 == count, look)
         if number == program {
@@ -220,7 +226,7 @@ fn describe_desktop(desktop: u64, program: u64) -> Frame needs { Cpu, Place } {
             frame.height = Cpu.load64(t + T_HEIGHT)
         }
     }
-    add_panel(mut frame.pieces, desktop, count == 0, is_login, look)
+    add_panel(mut frame.pieces, desktop, count == 0, is_login, is_locked, look)
     if Cpu.load64(desktop + POINTER_SHOWN) == 1 {
         let x = Cpu.load64(desktop + POINTER_X)
         let y = Cpu.load64(desktop + POINTER_Y)
@@ -232,21 +238,29 @@ fn describe_desktop(desktop: u64, program: u64) -> Frame needs { Cpu, Place } {
     frame
 }
 
+/// The screensaver without the graphics card: only the time, at another place each minute. It costs nothing in between.
+fn add_quiet_screen(mut pieces: Vec<Piece>, desktop: u64, look: Look) needs { Cpu, Place } {
+    add_shape(mut pieces, SOLID, 0, 0, machine(SCREEN_WIDTH), machine(SCREEN_HEIGHT), 0)
+    let minute = Cpu.load64(desktop + MINUTE_SHOWN)
+    add_date(mut pieces, 230 + minute * 617 % less(machine(SCREEN_WIDTH), 230), 20 + minute * 389 % less(machine(SCREEN_HEIGHT), 60), minute, if look.only == 0 { 0x8a8378 } else { look.only })
+}
+
 /// Whether the program in front wants a hand for the pointer, and that's over its picture.
 fn is_over_link(desktop: u64, x: u64, y: u64) -> bool needs { Cpu } {
     let count = Cpu.load64(desktop + WINDOW_COUNT)
-    if count == 0 || Cpu.load64(desktop + MENU_OPEN) != NO_MENU { return false }
+    if count == 0 || Cpu.load64(desktop + MENU_OPEN) != NO_MENU || Cpu.load64(desktop + LOCKED) == 1 { return false }
     let t = terminal_in(desktop, window_at_place(desktop, count - 1))
     Cpu.load64(t + T_PICTURE) != 0 && Cpu.load64(t + T_HAND) == 1 &&
         is_inside(x, y, Cpu.load64(t + T_X) + 1, Cpu.load64(t + T_Y) + TITLE_HEIGHT, picture_width(t), picture_height(t))
 }
 
-/// While somebody has to log in, no window opens, so the drop isn't there.
-fn add_panel(mut pieces: Vec<Piece>, desktop: u64, is_empty: bool, is_login: bool, look: Look) needs { Cpu, Place } {
+/// While somebody has to log in, no window opens, so the drop isn't there. While the screen is locked, there's only the time.
+fn add_panel(mut pieces: Vec<Piece>, desktop: u64, is_empty: bool, is_login: bool, is_locked: bool, look: Look) needs { Cpu, Place } {
     let width = machine(SCREEN_WIDTH)
     let y = (PANEL_HEIGHT - LABEL_HEIGHT) / 2
     add_shape(mut pieces, SOLID, 0, 0, width, PANEL_HEIGHT - 1, look.paper)
     add_shape(mut pieces, SOLID, 0, PANEL_HEIGHT - 1, width, 1, look.line)
+    if is_locked { add_date(mut pieces, width, y, Cpu.load64(desktop + MINUTE_SHOWN), look.ink); return }
     if !is_login {
         let is_open = Cpu.load64(desktop + MENU_OPEN) == DROP_MENU
         if is_open { add_shape(mut pieces, SOLID, 0, 0, DROP_WIDTH, PANEL_HEIGHT, look.ink) }

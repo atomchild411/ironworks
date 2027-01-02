@@ -25,7 +25,7 @@ struct Admin { activity: Activity, chosen: str, spots: Vec<Spot>, said: str, fac
 pub fn admin_program(terminal: u64, _folder: u64, _words: u64, _words_size: u64) needs { System } {
     let s = Sheet { pixels: 0, width: 0, height: 0, paper: 0, ink: 0, dim: 0, line: 0, accent: 0, on_accent: 0, letters: allocate(LETTERS_SIZE, HEADER, false) }
     if s.letters == 0 || System.call(CALL_LETTERS, s.letters, LETTERS_SIZE, 0, 0) != 0 { print(errors_to(), "There isn't enough memory for the window.\n"); exit(1); return }
-    let a = Admin { activity: no_activity(), chosen: "", spots: [], said: "", facts: RightsFacts { problem: "", subjects: [], running: [] }, open: ["people", "programs", "running", "devices", "files"], selected: "people", tree_from: 0, page_from: 0, turned: 0 }
+    let a = Admin { activity: no_activity(), chosen: "", spots: [], said: "", facts: RightsFacts { problem: "", subjects: [], running: [], saver: FOREVER, lock: FOREVER }, open: ["people", "programs", "running", "devices", "files"], selected: "people", tree_from: 0, page_from: 0, turned: 0 }
     read_subjects(mut a.facts)
     read_running(mut a.facts)
     note_activity(mut a.activity, a.facts)
@@ -131,6 +131,7 @@ fn use_page_key(mut a: Admin, event: WindowEvent) -> bool needs { System } {
 
 /// Returns once you've answered.
 fn ask_to_change(mut a: Admin, r: Row) needs { System } {
+    if r.change.byte(0) != 47 { use_screen_row(mut a, r.change); return } // it isn't about a right
     let both: Vec<u8> = []
     let path_size: u64 = 0
     for i: u64 in 0..r.change.len() { if r.change.byte(i) == 32 && path_size == 0 { path_size = i } else { both.push(r.change.byte(i)) } }
@@ -146,6 +147,14 @@ fn ask_to_change(mut a: Admin, r: Row) needs { System } {
         else if problem == TOO_MANY { "Something else is being asked already, or there are too many windows." }
         else { "It couldn't be saved. Maybe the disk is full, or /rights.txt can't be read." }
     read_subjects(mut a.facts)
+}
+
+/// A row of the page Lock Screen: which time, and its place in SCREEN_TIMES.
+fn use_screen_row(mut a: Admin, change: str) needs { System } {
+    let which: u64 = if change.byte(0) == SAVER_ROW.byte(0) { 0 } else { 1 }
+    let problem = System.call(CALL_SCREEN_TIME, which, SCREEN_TIMES[change.byte(1).to_u64() - 48], 0, 0)
+    a.said = if problem == 0 { "" } else { "That can't be changed from here." }
+    read_screen_times(mut a.facts)
 }
 
 fn use_admin_key(mut a: Admin, s: Sheet, event: WindowEvent) needs { System } {

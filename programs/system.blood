@@ -87,6 +87,7 @@ const CALL_SHOW_FORM: u64 = 47
 const CALL_OVERVIEW: u64 = 48
 const CALL_LETTERS: u64 = 49
 const CALL_CHANGE_RIGHT: u64 = 50
+const CALL_SCREEN_TIME: u64 = 51
 const ASK_CLOCK: u64 = 0
 const ASK_TIME: u64 = 1
 const ASK_CORES: u64 = 2

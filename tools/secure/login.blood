@@ -5,6 +5,7 @@
 ///     login password [NAME]  changes your own password. At the kernel's prompt, anyone's, without the old one
 ///     login kernel           what `supervisor` in the shell runs. Asks for the supervisor's password, and opens the kernel's prompt in this window
 ///     login change ...       only the kernel can start this. Asks whether some rights may change: kernel/programs/change_rights.blood
+///     login unlock NAME      the same. Asks for the password of whoever locked the screen: kernel/windows/lock.blood
 ///
 /// What's kept about a password is `scrypt 15 8 1 SALT HASH`, or `none` if it's empty. scrypt is made to be slow and to
 /// use much memory, here 32 MiB, so that guessing many passwords is expensive. It comes from AWS-LC.
@@ -25,6 +26,7 @@ const SUPERVISOR: str = "supervisor"
 const FOR_SCREEN: u64 = 1 // for CALL_LOG_IN
 const FOR_KERNEL_PROMPT: u64 = 2
 const FOR_CHANGE: u64 = 3
+const FOR_UNLOCK: u64 = 4
 
 // What next_key gives back, besides letters. The kernel sends the first two for clicks.
 const FIRST_FIELD: u64 = 0x80
@@ -46,6 +48,8 @@ pub fn login_program(_terminal: u64, _folder: u64, words: u64, size: u64) {
             if me.facts & NOBODY_IS_HERE == 0 { print(THE_TERMINAL, "Someone has logged in already. Type logout first, or password to change yours.\n") } else { good = let_someone_in() }
         } else if same_bytes(given[0], bytes_of("change")) && given.len() > 2 {
             good = ask_about_change(given)
+        } else if same_bytes(given[0], bytes_of("unlock")) && given.len() == 2 {
+            good = unlock_screen(given[1].clone())
         } else if same_bytes(given[0], bytes_of("kernel")) && given.len() == 1 {
             good = open_kernel_prompt()
         } else if same_bytes(given[0], bytes_of("password")) && given.len() <= 2 {
@@ -117,6 +121,20 @@ fn ask_about_change(given: Vec<Vec<u8>>) -> bool needs { System, Scrambler } {
     false
 }
 
+fn unlock_screen(name: Vec<u8>) -> bool needs { System, Scrambler } {
+    let form = Form { title: text_from(name), buttons: [UNLOCK], note: ["The screen is locked."], labels: ["Password"], typed: [[]], secret: [true], at: 0, wrong: "" }
+    while fill_in(mut form) {
+        form.wrong = ""
+        if !show_form(form) { return false }
+        let problem = check_password(name, form.typed[0].clone())
+        forget(mut form, 0)
+        if problem.len() == 0 { return tell_kernel(name, FOR_UNLOCK) }
+        form.wrong = problem
+    }
+    false
+}
+const UNLOCK: str = "Unlock" // this button does what Enter does
+
 fn choose_first_passwords() -> bool needs { System, Scrambler } {
     let for_supervisor = choose_password(["Welcome! First, choose a password for", "supervisor, who may do everything."], false)
     if for_supervisor.len() == 0 { return false }
@@ -153,17 +171,18 @@ fn forget(mut form: Form, field: u64) {
 /// Takes keys until Enter in the last field. False if the window is gone, or can't show the form.
 fn fill_in(mut form: Form) -> bool needs { System } {
     let last = form.labels.len() - 1
+    let is_unlock = form.buttons.len() > 0 && form.buttons[0] == UNLOCK
     while true {
         if !show_form(form) { return false }
         let key = next_key(FOREVER)
         if key == WINDOW_CLOSED { return false }
-        if key == POWER_OFF && form.buttons.len() > 0 { return false }
+        if key == POWER_OFF && form.buttons.len() > 0 { return is_unlock }
         if key == POWER_OFF { let _ = System.call(CALL_SWITCH_OFF, THE_TERMINAL, 0, 0, 0) }
         else if key >= FIRST_FIELD && key <= FIRST_FIELD + last { form.at = key - FIRST_FIELD }
         else if key == 13 || key == 10 { if form.at == last { return true }; form.at += 1 }
         else if key == 9 { form.at = if form.at == last { 0 } else { form.at + 1 } }
         else if key == 27 { // an arrow is Escape, [ and a letter, all at once
-            if next_key(20000000) != 91 { if form.buttons.len() > 0 { return false }; continue }
+            if next_key(20000000) != 91 { if is_unlock { forget(mut form, 0) } else if form.buttons.len() > 0 { return false }; continue }
             let arrow = next_key(20000000)
             if arrow == 65 && form.at > 0 { form.at -= 1 }
             if arrow == 66 && form.at < last { form.at += 1 }

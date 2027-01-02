@@ -1,0 +1,126 @@
+/// The screensaver: drops fall into a dark pool, and make rings. The graphics card draws it, in the colour of the mode.
+///
+/// It's one rectangle as big as the screen. For each pixel, a shader follows a ray from the eye to the pool, finds how the
+/// rings slope there, and then which way the ray goes on and what it sees: the light, or the drop that's falling.
+///
+/// All that changes is where the drops are, and that follows from the time. So there's nothing to remember between frames.
+/// Without the card, draw.blood shows the time on a black screen instead.
+namespace ironworks
+
+const SAVER_SHADER: u64 = 12 // one of the numbers in gpu_screen.blood
+const RINGS: u64 = 6
+const DROP_EVERY_MS: u64 = 1900
+const RING_LASTS_MS: u64 = 9000
+const FALL_MS: u64 = 700
+const FULL_CIRCLE: f32 = 6.2831853
+const BRIGHT_AFTER_MS: u64 = 1500
+
+// The eye is 1 above the pool, and looks down at it. CONST[0] is the colour of what's in the pool, and [1] of the light in it. Their
+// fourth numbers move the small waves that are always there. [2] is the falling drop, and the square of its radius, or less than 0
+// for none. Then for each ring: where it started, how far it is from there, and how steep.
+const SAVER_START_TEXT: str = "FRAG\nDCL IN[0], GENERIC[0], PERSPECTIVE\nDCL OUT[0], COLOR\nDCL CONST[0..8]\nDCL TEMP[0..10]\nIMM[0] FLT32 { 1.35, 1.6, 0.0, 1.0 }\nIMM[1] FLT32 { -0.3, 0.55, 0.78, 0.0 }\nIMM[2] FLT32 { 5.0, 30.0, 0.0001, 0.15 }\nIMM[3] FLT32 { 2.3, 3.1, 0.012, 90.0 }\nIMM[4] FLT32 { 0.04, 0.5, 0.6, 6.0 }\nIMM[5] FLT32 { 0.25, 0.75, 0.9, 400.0 }\n"
+
+// TEMP[0] is the ray, [1].y how far the pool is, [2] where it meets it, and [3].xy the slope there.
+const SAVER_RAY_TEXT: str = "MOV TEMP[0].x, IN[0].xxxx\nADD TEMP[0].y, IN[0].yyyy, -IMM[0].xxxx\nMOV TEMP[0].z, IMM[0].yyyy\nDP3 TEMP[1].x, TEMP[0], TEMP[0]\nRSQ TEMP[1].x, TEMP[1].xxxx\nMUL TEMP[0].xyz, TEMP[0].xyzz, TEMP[1].xxxx\nRCP TEMP[1].y, -TEMP[0].yyyy\nMUL TEMP[2].xyz, TEMP[0].xyzz, TEMP[1].yyyy\nMAD TEMP[4].x, TEMP[2].xxxx, IMM[3].xxxx, CONST[0].wwww\nADD TEMP[4].x, TEMP[4].xxxx, TEMP[2].zzzz\nMAD TEMP[4].y, TEMP[2].zzzz, IMM[3].yyyy, CONST[1].wwww\nCOS TEMP[3].x, TEMP[4].xxxx\nCOS TEMP[3].y, TEMP[4].yyyy\nMUL TEMP[3].xy, TEMP[3].xyyy, IMM[3].zzzz\n"
+
+// [4] is the way from the middle of the ring, its length, and 1 divided by that. Near the ring, the surface goes up and down.
+const SAVER_RING_TEXT: str = "ADD TEMP[4].xy, TEMP[2].xzzz, -CONST[@].xyyy\nDP2 TEMP[4].z, TEMP[4].xyyy, TEMP[4].xyyy\nADD TEMP[4].z, TEMP[4].zzzz, IMM[2].zzzz\nRSQ TEMP[4].w, TEMP[4].zzzz\nMUL TEMP[4].z, TEMP[4].zzzz, TEMP[4].wwww\nADD TEMP[5].x, TEMP[4].zzzz, -CONST[@].zzzz\nMUL TEMP[5].y, TEMP[5].xxxx, IMM[2].xxxx\nMUL TEMP[5].y, TEMP[5].yyyy, -TEMP[5].yyyy\nEX2 TEMP[5].y, TEMP[5].yyyy\nMUL TEMP[5].z, TEMP[5].xxxx, IMM[2].yyyy\nCOS TEMP[5].z, TEMP[5].zzzz\nMUL TEMP[5].z, TEMP[5].zzzz, TEMP[5].yyyy\nMUL TEMP[5].z, TEMP[5].zzzz, CONST[@].wwww\nMUL TEMP[5].z, TEMP[5].zzzz, TEMP[4].wwww\nMAD TEMP[3].xy, TEMP[4].xyyy, TEMP[5].zzzz, TEMP[3].xyyy\n"
+
+// [4] becomes the direction that the surface faces, and [6] the ray after that. [8] is the colour. What's far away is darker.
+const SAVER_LIGHT_TEXT: str = "MOV TEMP[4].x, -TEMP[3].xxxx\nMOV TEMP[4].y, IMM[0].wwww\nMOV TEMP[4].z, -TEMP[3].yyyy\nDP3 TEMP[5].x, TEMP[4], TEMP[4]\nRSQ TEMP[5].x, TEMP[5].xxxx\nMUL TEMP[4].xyz, TEMP[4].xyzz, TEMP[5].xxxx\nDP3 TEMP[5].x, TEMP[0], TEMP[4]\nADD TEMP[5].y, TEMP[5].xxxx, TEMP[5].xxxx\nMAD TEMP[6].xyz, TEMP[4].xyzz, -TEMP[5].yyyy, TEMP[0].xyzz\nADD TEMP[5].x, IMM[0].wwww, TEMP[5].xxxx\nMAX TEMP[5].x, TEMP[5].xxxx, IMM[0].zzzz\nMUL TEMP[5].x, TEMP[5].xxxx, TEMP[5].xxxx\nDP3 TEMP[5].y, TEMP[6], IMM[1]\nMAX TEMP[5].y, TEMP[5].yyyy, IMM[2].zzzz\nPOW TEMP[5].z, TEMP[5].yyyy, IMM[3].wwww\nPOW TEMP[5].w, TEMP[5].yyyy, IMM[4].wwww\nMAD TEMP[7].x, TEMP[5].wwww, IMM[4].yyyy, IMM[4].xxxx\nMAD TEMP[7].x, TEMP[5].xxxx, IMM[4].zzzz, TEMP[7].xxxx\nMUL TEMP[8].xyz, CONST[0].xyzz, TEMP[7].xxxx\nMUL TEMP[7].y, TEMP[5].zzzz, IMM[5].zzzz\nMAD TEMP[8].xyz, CONST[1].xyzz, TEMP[7].yyyy, TEMP[8].xyzz\nMUL TEMP[7].x, TEMP[1].yyyy, TEMP[1].yyyy\nMAD TEMP[7].x, TEMP[7].xxxx, IMM[2].wwww, IMM[0].wwww\nRCP TEMP[7].x, TEMP[7].xxxx\nMUL TEMP[8].xyz, TEMP[8].xyzz, TEMP[7].xxxx\n"
+
+// The drop, seen from [9] away from its middle along the ray @. First in the pool, then itself.
+const SAVER_MIRROR_TEXT: str = "MOV TEMP[9].y, CONST[2].yyyy\nADD TEMP[9].x, CONST[2].xxxx, -TEMP[2].xxxx\nADD TEMP[9].z, CONST[2].zzzz, -TEMP[2].zzzz\n"
+const SAVER_DIRECT_TEXT: str = "MOV TEMP[9].xz, CONST[2].xyzz\nADD TEMP[9].y, CONST[2].yyyy, -IMM[0].wwww\n"
+const SAVER_DROP_TEXT: str = "DP3 TEMP[10].x, TEMP[9], TEMP[@]\nDP3 TEMP[10].y, TEMP[9], TEMP[9]\nMAD TEMP[10].y, TEMP[10].xxxx, -TEMP[10].xxxx, TEMP[10].yyyy\nADD TEMP[10].y, CONST[2].wwww, -TEMP[10].yyyy\nMUL TEMP[10].y, TEMP[10].yyyy, IMM[5].wwww\nMAX TEMP[10].y, TEMP[10].yyyy, IMM[0].zzzz\nMIN TEMP[10].y, TEMP[10].yyyy, IMM[0].wwww\nMUL TEMP[10].z, TEMP[10].yyyy, IMM[4].wwww\nMIN TEMP[10].z, TEMP[10].zzzz, IMM[0].wwww\nMAD TEMP[7].x, TEMP[10].yyyy, IMM[5].yyyy, IMM[5].xxxx\nMUL TEMP[9].xyz, CONST[0].xyzz, TEMP[7].xxxx\nMUL TEMP[7].y, TEMP[10].yyyy, TEMP[10].yyyy\nMUL TEMP[7].y, TEMP[7].yyyy, TEMP[7].yyyy\nMUL TEMP[7].y, TEMP[7].yyyy, IMM[4].yyyy\nMAD TEMP[9].xyz, CONST[1].xyzz, TEMP[7].yyyy, TEMP[9].xyzz\nLRP TEMP[8].xyz, TEMP[10].zzzz, TEMP[9].xyzz, TEMP[8].xyzz\n"
+const SAVER_END_TEXT: str = "MOV OUT[0].xyz, TEMP[8].xyzz\nMOV OUT[0].w, IMM[0].wwww\nEND\n"
+
+/// Adds a part of the shader, with a number in place of each @.
+fn add_shader_part(mut text: Vec<u8>, part: str, number: u64) {
+    for i: u64 in 0..part.len() { text.push(if part.byte(i) == 64 { (48 + number).to_u8() } else { part.byte(i) }) }
+}
+
+fn saver_shader() -> str {
+    let text: Vec<u8> = []
+    add_shader_part(mut text, SAVER_START_TEXT, 0)
+    add_shader_part(mut text, SAVER_RAY_TEXT, 0)
+    for i: u64 in 0..RINGS { add_shader_part(mut text, SAVER_RING_TEXT, 3 + i) }
+    add_shader_part(mut text, SAVER_LIGHT_TEXT, 0)
+    add_shader_part(mut text, SAVER_MIRROR_TEXT, 0)
+    add_shader_part(mut text, SAVER_DROP_TEXT, 6)
+    add_shader_part(mut text, SAVER_DIRECT_TEXT, 0)
+    add_shader_part(mut text, SAVER_DROP_TEXT, 0)
+    add_shader_part(mut text, SAVER_END_TEXT, 0)
+    std.text.from_utf8_lossy(text.view_of())
+}
+
+/// When drop number n hits the pool, and where. Going round by these parts of 1000 spreads them evenly.
+fn hit_time(n: u64) -> u64 { n * DROP_EVERY_MS + 800 + n * 263 % 700 }
+fn hit_place(n: u64) -> (f32, f32) {
+    let z = 0.85 + part_of_1000(n * 389 + 57) * 1.6
+    ((part_of_1000(n * 617 + 131) * 2.0 - 1.0) * 0.85 * z, z)
+}
+fn part_of_1000(n: u64) -> f32 { (n % 1000).to_f32() / 1000.0 }
+
+/// Draws it on the picture that begin_frame is making. `desktop` is a copy.
+fn draw_screensaver(desktop: u64) -> bool needs { Cpu, Place } {
+    let list: Vec<u64> = []
+    let record = record_at(machine(GPU_SCREEN))
+    if get64(record, GPU_HAS_SAVER) == 0 {
+        add_shader(mut list, SAVER_SHADER, PIXEL_SHADER, saver_shader())
+        set64(record, GPU_HAS_SAVER, 1)
+    }
+    let copy = Memory { start: desktop, size: DESKTOP_SIZE }
+    let ms = less(Cpu.clock(), get64(copy, SAVER_START)) * 1000 / Cpu.clock_speed()
+    let look = look_of(get64(copy, MODE))
+    let liquid = if look.only != 0 { look.only } else { look.accent }
+    let light = if look.only != 0 { look.only } else { 0xfff1e0 }
+    let bright = smaller(ms, BRIGHT_AFTER_MS).to_f32() / BRIGHT_AFTER_MS.to_f32()
+
+    let constants: Vec<u64> = [PIXEL_SHADER, 0]
+    add_colour(mut constants, liquid, bright)
+    constants.push(bits((ms % 9000).to_f32() / 9000.0 * FULL_CIRCLE))
+    add_colour(mut constants, light, bright)
+    constants.push(bits((ms % 13000).to_f32() / 13000.0 * FULL_CIRCLE))
+
+    let now = ms / DROP_EVERY_MS
+    let falling: Vec<u64> = [0, 0, 0, bits(-1.0)]
+    let rings: Vec<u64> = []
+    for i: u64 in 0..RINGS {
+        let hit = if now >= i { hit_time(now - i) } else { 0 }
+        if now < i || ms >= hit + RING_LASTS_MS { for _ in 0..4 { rings.push(0) }; continue }
+        let place = hit_place(now - i)
+        if ms < hit {
+            let left = (hit - ms).to_f32() / 1000.0
+            if hit - ms < FALL_MS { falling = [bits(place.0), bits(left * (2.0 + 3.0 * left)), bits(place.1), bits(0.0025)] }
+            for _ in 0..4 { rings.push(0) }
+            continue
+        }
+        let age = (ms - hit).to_f32() / 1000.0
+        let rest = 1.0 - (ms - hit).to_f32() / RING_LASTS_MS.to_f32()
+        for n in [place.0, place.1, age * 0.42, 0.5 * rest * rest / (1.0 + age * 0.9)] { rings.push(bits(n)) }
+    }
+    for n in falling { constants.push(n) }
+    for n in rings { constants.push(n) }
+
+    // The rectangle. Its second pair of numbers is the place on a screen that's 2 high, times what the point shader divides by.
+    let width = machine(SCREEN_WIDTH).to_f32()
+    let height = machine(SCREEN_HEIGHT).to_f32()
+    let side = width / height * 1024.0
+    let points: Vec<u64> = []
+    let corners: [(f32, f32); 6] = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
+    for corner in corners {
+        for n in [corner.0 * width, corner.1 * height, (corner.0 * 2.0 - 1.0) * side, (1.0 - corner.1 * 2.0) * 1024.0] { points.push(bits(n)) }
+    }
+    fill_points(mut list, FIRST_PIECE, points)
+    use_letters(mut list)
+    add_3d(mut list, BIND_SHADER, 0, [SAVER_SHADER, PIXEL_SHADER])
+    add_3d(mut list, SET_CONSTANTS, 0, constants)
+    let first = FIRST_PIECE * POINTS_PER_LETTER
+    add_3d(mut list, DRAW, 0, [first, POINTS_PER_LETTER, TRIANGLES, 0, 1, 0, 0, 0, 0, 0, first + POINTS_PER_LETTER - 1, 0])
+    run_3d(SCREEN_CONTEXT, list)
+}
+
+fn add_colour(mut to: Vec<u64>, colour: u64, bright: f32) {
+    for shift in [16u64, 8, 0] { to.push(bits((colour >> shift & 255).to_f32() / 255.0 * bright)) }
+}

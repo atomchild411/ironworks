@@ -7,7 +7,7 @@ namespace programs
 pub fn rights_program(terminal: u64, _folder: u64, words: u64, words_size: u64) needs { System } {
     let given = words_from(words, words_size)
     let me = readable(who_am_i().name)
-    let facts = RightsFacts { problem: "", subjects: [], running: [] }
+    let facts = RightsFacts { problem: "", subjects: [], running: [], saver: FOREVER, lock: FOREVER }
     read_subjects(mut facts)
     if facts.problem.len() > 0 { print(errors_to(), "${facts.problem}\n"); exit(1); return }
     let mine = Subject { kind: "person", name: me.clone(), rights: [] }

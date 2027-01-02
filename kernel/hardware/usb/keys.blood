@@ -51,6 +51,7 @@ fn release_keys(mut keyboard: Keyboard) {
 
 /// A report is a byte for Shift, Ctrl and so on, an unused byte, then up to six keys.
 fn handle_keys(mut keyboard: Keyboard, report: Memory) needs { Cpu, Place } {
+    let held = keyboard.modifiers
     keyboard.modifiers = get8(report, 0)
     note_keys_held(keyboard.modifiers)
     let down: Vec<u64> = []
@@ -59,6 +60,9 @@ fn handle_keys(mut keyboard: Keyboard, report: Memory) needs { Cpu, Place } {
         if key == 1 { return } // too many keys for it to tell
         if key >= FIRST_KEY { down.push(key) }
     }
+    let is_used = held != keyboard.modifiers || down.len() != keyboard.down.len()
+    for key in down { if !contains_key(keyboard.down, key) { is_used = true } }
+    if is_used && note_use() { keyboard.repeating = 0; keyboard.down = move down; return } // that key only brought the screen back
     for key in down {
         if contains_key(keyboard.down, key) { continue }
         if key == CAPS_LOCK { keyboard.caps_lock = !keyboard.caps_lock; continue }

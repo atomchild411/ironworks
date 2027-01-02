@@ -13,7 +13,8 @@ struct Held { what: str, path: str, changes: bool }
 /// `time` is how long cores worked for it, and `age` how long ago it started, in nanoseconds.
 struct Running { number: str, parent: str, path: str, person: str, holds: Vec<Held>, time: u64, memory: u64, age: u64 }
 
-struct RightsFacts { problem: str, subjects: Vec<Subject>, running: Vec<Running> }
+/// `saver` and `lock` are minutes until the screensaver starts and the screen locks. 0 is never, and FOREVER is that it can't.
+struct RightsFacts { problem: str, subjects: Vec<Subject>, running: Vec<Running>, saver: u64, lock: u64 }
 
 const ROOM_FOR_FACTS: u64 = 1 << 20
 const OVERVIEW_RIGHTS: u64 = 0
@@ -43,7 +44,13 @@ fn overview(what: u64) -> Vec<Vec<str>> needs { System } {
     lines
 }
 
+fn read_screen_times(mut facts: RightsFacts) needs { System } {
+    facts.saver = if System.call(CALL_SCREEN_TIME, 0, FOREVER, 0, 0) == 0 { System.result() } else { FOREVER }
+    facts.lock = if System.call(CALL_SCREEN_TIME, 1, FOREVER, 0, 0) == 0 { System.result() } else { FOREVER }
+}
+
 fn read_subjects(mut facts: RightsFacts) needs { System } {
+    read_screen_times(mut facts)
     facts.problem = ""
     facts.subjects = []
     for line in overview(OVERVIEW_RIGHTS) {

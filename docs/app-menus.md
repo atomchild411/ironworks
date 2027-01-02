@@ -4,7 +4,7 @@ As in macOS, the bar along the top shows the menus of the window in front. `kern
 
 | Window | Menus |
 |---|---|
-| Any | The drop: About Ironworks, System Settings, New Terminal, Restart, Shut Down, Log Out. It's there once you've logged in |
+| Any | The drop: About Ironworks, System Settings, New Terminal, Restart, Shut Down, Lock Screen, Log Out. It's there once you've logged in, except while the screen is locked |
 | A terminal | Terminal: New Terminal, Stop Program, Close. View: Bigger Text, Smaller Text, Usual Size, Fill Screen |
 | The browser | Browser: New Tab, Close Tab, Close. Go: Back, Forward, Reload, Open Address, Next Tab, Previous Tab. View: Bigger, Smaller, Usual Size, Fill Screen |
 | System Settings | System Settings: Close. View: Fill Screen |

@@ -7,7 +7,7 @@
 /// The console's lock covers everything here except the keys, which have their own.
 namespace ironworks
 
-const MOST_TERMINALS: u64 = 7 // the serial port, and six windows. boot/cpu.S has this number too
+const MOST_TERMINALS: u64 = 8 // the serial port, six windows, and the one of the lock: see lock.blood. boot/cpu.S has this number too
 const MOST_COLUMNS: u64 = 384
 const MOST_ROWS: u64 = 112
 const SPACE: u64 = 32

@@ -186,10 +186,10 @@ fn show_about() needs { Cpu, Place } {
     }
 }
 
-/// Shows what login wants to ask. Only for a login that the kernel started, in a window, to let somebody in or to ask about a change.
+/// Shows what login wants to ask. Only for a login that the kernel started, in a window, to let somebody in, to unlock the screen, or to ask about a change.
 fn show_form_for_program(program: u64, address: u64, size: u64) -> Answer needs { Cpu, Place } {
     let number = this_terminal()
-    if !may_log_in(program) || number == 0 || Cpu.load64(program + P_STARTED_BY) != 0 || person_at_screen().len() > 0 && !is_change_window(number) { return refuse(ANSWER_NOT_ALLOWED) }
+    if !may_log_in(program) || number == 0 || Cpu.load64(program + P_STARTED_BY) != 0 || person_at_screen().len() > 0 && !is_change_window(number) && !(number == LOCK_WINDOW && is_locked()) { return refuse(ANSWER_NOT_ALLOWED) }
     if size < 2 || size > LARGEST_FORM { return refuse(ANSWER_TOO_BIG) }
     let memory = take_memory(size)
     if memory.size == 0 { return refuse(ANSWER_FAILED) }

@@ -57,6 +57,7 @@ fn is_in_list(list: Vec<str>, text: str) -> bool { for t in list { if t == text 
 
 fn tree_of(facts: RightsFacts, open: Vec<str>) -> Vec<Branch> {
     let all: Vec<Branch> = []
+    branch(mut all, open, 0, "lock", "Lock Screen", "", false)
     branch(mut all, open, 0, "people", "People", "", true)
     if is_in_list(open, "people") { for s in facts.subjects { if s.kind == "person" { branch(mut all, open, 1, "person ${s.name}", if s.name.len() == 0 { "everyone" } else { s.name.clone() }, "", false) } } }
     branch(mut all, open, 0, "running", "Running now", "${facts.running.len()}", true)
@@ -97,6 +98,7 @@ fn places_in(facts: RightsFacts) -> Vec<str> {
 // ---- The pages ----
 
 fn page_about(facts: RightsFacts, key: str) -> Vec<Row> {
+    if key == "lock" { return lock_page(facts) }
     if facts.problem.len() > 0 { return [row(ROW_TITLE, "The rights can't be read", "", ""), row(ROW_NOTE, facts.problem, "", "")] }
     for s in facts.subjects {
         if s.kind == "person" && key == "person ${s.name}" { return person_page(s) }
@@ -111,6 +113,30 @@ fn page_about(facts: RightsFacts, key: str) -> Vec<Row> {
     if key == "devices" { return [row(ROW_TITLE, "Devices", "", ""), row(ROW_NOTE, "Who may use each part of this machine.", "", "")] }
     if key == "files" { return [row(ROW_TITLE, "Files", "", ""), row(ROW_NOTE, "The folders that somebody was given.", "", "")] }
     [row(ROW_TITLE, "It's gone", "", ""), row(ROW_NOTE, "This has ended, or was taken off the list.", "", "")]
+}
+
+const SCREEN_TIMES: [u64; 6] = [1, 5, 10, 30, 60, 0] // minutes
+const SCREEN_TIME_NAMES: [str; 6] = ["1 minute", "5 minutes", "10 minutes", "30 minutes", "1 hour", "Never"]
+const SAVER_ROW: str = "s"
+const LOCK_ROW: str = "l"
+
+fn lock_page(facts: RightsFacts) -> Vec<Row> {
+    let rows: Vec<Row> = [row(ROW_TITLE, "Lock Screen", "", ""), row(ROW_NOTE, "This is about how long nobody touches the keyboard or the mouse.", "", "")]
+    add_screen_times(mut rows, "Start the screensaver after", SAVER_ROW, facts.saver)
+    if facts.lock == FOREVER { rows.push(row(ROW_NOTE, "Nobody logs in on this machine, so there's no password to lock it with.", "", "")); return rows }
+    add_screen_times(mut rows, "Lock the screen after", LOCK_ROW, facts.lock)
+    rows.push(row(ROW_NOTE, "It takes your password to unlock it. If that's empty, anyone can. To lock it now, pick Lock Screen in the drop's menu.", "", ""))
+    rows
+}
+
+fn add_screen_times(mut rows: Vec<Row>, title: str, which: str, now: u64) {
+    rows.push(row(ROW_HEADING, title, "", ""))
+    let is_listed = false
+    for i: u64 in 0..SCREEN_TIMES.len() {
+        if SCREEN_TIMES[i] == now { is_listed = true }
+        rows.push(change_row(if SCREEN_TIMES[i] == now { ROW_YES } else { ROW_NO }, SCREEN_TIME_NAMES[i], "", "", "$which$i"))
+    }
+    if !is_listed && now != FOREVER { rows.push(row(ROW_YES, "$now minutes", "", "Set in /settings.txt")) }
 }
 
 fn person_page(s: Subject) -> Vec<Row> {

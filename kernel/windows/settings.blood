@@ -3,6 +3,8 @@
 ///     mode Amber
 ///     resolution 1920 x 1080
 ///     serial off
+///     screensaver 10
+///     lock never
 ///
 /// You can change it with the editor too, for the next start. A line that makes no sense doesn't count. To start
 /// over, delete it.
@@ -30,6 +32,7 @@ pub fn blood_settings(_unused: u64) needs { Cpu, Place, SettingsThread } {
     show_desktop_now()
     while true {
         sleep_ms(SETTINGS_CHECK_MS)
+        look_after_screen()
         if !settings_have_changed() { continue } // this only says so once, so if it can't be saved, we don't keep trying
         wait_for_thread(start_thread(SettingsThread.save(), 0))
         clean_up_files()
@@ -67,10 +70,20 @@ fn use_setting(line: Vec<u8>) needs { Cpu, Place } {
     if is_same_name(word, bytes_of("resolution")) {
         for i: u64 in 0..RESOLUTIONS.len() { if is_same_name(value, bytes_of(RESOLUTION_NAMES[i])) { pick_resolution(i) } }
     }
+    if is_same_name(word, bytes_of("screensaver")) { use_screen_time(TIME_TO_SAVER, value) }
+    if is_same_name(word, bytes_of("lock")) { use_screen_time(TIME_TO_LOCK, value) }
     if is_same_name(word, bytes_of("serial")) {
         if is_same_name(value, bytes_of("on")) { pick_serial(true) }
         if is_same_name(value, bytes_of("off")) { print("The serial port is off now. To use it again, type serial on in a window.\n"); pick_serial(false) }
     }
+}
+
+/// A number of minutes, or never.
+fn use_screen_time(which: u64, value: Vec<u8>) needs { Cpu, Place } {
+    if is_same_name(value, bytes_of("never")) { pick_screen_time(which, NO_MINUTES); return }
+    let minutes: u64 = 0
+    for b in value { if b < 48 || b > 57 || minutes > LONGEST_MINUTES { return }; minutes = minutes * 10 + b.to_u64() - 48 }
+    if minutes > 0 { pick_screen_time(which, minutes) }
 }
 
 @export("blood_save_settings")
@@ -84,7 +97,7 @@ fn save_settings() needs { Cpu, Place } {
     let picked = picked_settings()
     let mode = picked % 256
     let resolution = picked / 256 % 256
-    let serial = picked / 65536
+    let serial = picked / 65536 % 256
     let text: Vec<u8> = []
     if mode != NOTHING_PICKED {
         push_text(mut text, "mode ")
@@ -97,6 +110,12 @@ fn save_settings() needs { Cpu, Place } {
         text.push(10)
     }
     if serial != NOTHING_PICKED { push_text(mut text, if serial == SERIAL_ON { "serial on\n" } else { "serial off\n" }) }
+    for which: u64 in [TIME_TO_SAVER, TIME_TO_LOCK] {
+        let time = picked >> (if which == TIME_TO_LOCK { 36 } else { 24 }) & 0xfff
+        if time == NOTHING_PICKED { continue }
+        push_text(mut text, if which == TIME_TO_LOCK { "lock " } else { "screensaver " })
+        push_text(mut text, if time - 1 == NO_MINUTES { "never\n" } else { "${time - 1}\n" })
+    }
     if text.len() == 0 { return }
     let path = bytes_of(SETTINGS_FILE)
     let looked = look_at_file(path)

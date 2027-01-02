@@ -1,0 +1,141 @@
+/// The lock screen and the screensaver: what happens when nobody has touched the keyboard or the mouse for a while.
+///
+/// The screensaver only hides the screen. Any key or the mouse brings it back, and that key does nothing else. Once the
+/// screen is locked, it takes the password of whoever is logged in. Programs keep running either way.
+///
+/// While it's locked, front_window() in desktop.blood only ever gives the window of the lock, or none. Everything that's
+/// typed or clicked goes where that says, so nothing else has to know about the lock. And only that window is drawn.
+/// It has a place of its own among the terminals, so there's always room for it.
+///
+/// The program login asks for the password there, as it does when you log in. If it ends in any other way than by saying that the
+/// password was right, it starts again. What comes over the serial port doesn't count as somebody being there.
+///
+/// The console's lock covers all of this.
+namespace ironworks
+
+const LOCK_WINDOW: u64 = 7 // the last terminal. No other window gets it
+
+const USUAL_MINUTES: u64 = 10
+const NO_MINUTES: u64 = 0
+const LONGEST_MINUTES: u64 = 1440
+const LOCKED_MINUTES: u64 = 1 // the screensaver comes sooner when there's only the lock to see
+
+// For CALL_SCREEN_TIME.
+const TIME_TO_SAVER: u64 = 0
+const TIME_TO_LOCK: u64 = 1
+
+fn desktop_record() -> Memory needs { Place } { Memory { start: Place.screen().raw(), size: DESKTOP_SIZE } }
+
+fn is_locked() -> bool needs { Cpu, Place } { get64(desktop_record(), LOCKED) == 1 }
+fn saver_is_on() -> bool needs { Cpu, Place } { get64(desktop_record(), SAVER_ON) == 1 }
+
+/// After how many minutes, or NO_MINUTES.
+fn screen_time(which: u64) -> u64 needs { Cpu, Place } {
+    let picked = get64(desktop_record(), if which == TIME_TO_LOCK { LOCK_PICKED } else { SAVER_PICKED })
+    if picked == 0 { USUAL_MINUTES } else { picked - 1 }
+}
+
+fn pick_screen_time(which: u64, minutes: u64) needs { Cpu, Place } {
+    let saved = begin_print()
+    set64(desktop_record(), if which == TIME_TO_LOCK { LOCK_PICKED } else { SAVER_PICKED }, smaller(minutes, LONGEST_MINUTES) + 1)
+    end_print(saved)
+}
+
+fn is_time_for(minutes: u64) -> bool needs { Cpu, Place } {
+    minutes != NO_MINUTES && less(Cpu.clock(), get64(desktop_record(), LAST_USED)) / Cpu.clock_speed() >= minutes * 60
+}
+
+/// Somebody used the keyboard or the mouse. Returns true if that only brought the screen back.
+fn note_use() -> bool needs { Cpu, Place } {
+    if machine(SCREEN) == 0 || !desktop_is_ready() { return false }
+    let desktop = desktop_record()
+    let saved = begin_print()
+    lock_if_due() // or whoever comes at the right moment gets in
+    let was_on = get64(desktop, SAVER_ON) == 1
+    set64(desktop, LAST_USED, Cpu.clock())
+    set64(desktop, SAVER_ON, 0)
+    if was_on { changed() }
+    end_print(saved)
+    was_on
+}
+
+/// The thread of settings.blood asks this a few times a second.
+fn look_after_screen() needs { Cpu, Place } {
+    if machine(SCREEN) == 0 { return }
+    let desktop = desktop_record()
+    let saved = begin_print()
+    lock_if_due()
+    if is_locked() { open_lock_window() } // the last one may still have been closing
+    let minutes = screen_time(TIME_TO_SAVER)
+    if get64(desktop, SAVER_ON) == 0 && is_time_for(if is_locked() { smaller(minutes, LOCKED_MINUTES) } else { minutes }) {
+        set64(desktop, MENU_OPEN, NO_MENU)
+        set64(desktop, DRAGGING, DRAG_NOTHING)
+        set64(desktop, SAVER_START, Cpu.clock())
+        set64(desktop, SAVER_ON, 1)
+        changed()
+    }
+    end_print(saved)
+}
+
+// ---- The lock ----
+
+/// The caller holds the console, for these.
+fn lock_if_due() needs { Cpu, Place } { if is_time_for(screen_time(TIME_TO_LOCK)) { lock_screen() } }
+
+/// Only if somebody has logged in, because otherwise there's no password to ask for.
+fn lock_screen() needs { Cpu, Place } {
+    let desktop = desktop_record()
+    if is_locked() || login_state() != LOGIN_ON || has_to_log_in() || get64(desktop, OFF_WANTED) != 0 { return }
+    set64(desktop, MENU_OPEN, NO_MENU)
+    set64(desktop, DRAGGING, DRAG_NOTHING)
+    set64(desktop, LOCKED, 1)
+    open_lock_window()
+    changed()
+}
+
+fn open_lock_window() needs { Cpu, Place } {
+    let t = terminal_at(LOCK_WINDOW)
+    let record = Memory { start: t, size: TERMINAL_SIZE }
+    if get64(record, T_STATE) != T_FREE { return }
+    place_window(t)
+    start_terminal(t)
+    bring_to_front(LOCK_WINDOW)
+    set64(record, T_FORM, FORM_NOT_READY)
+}
+
+/// What runs in the window of the lock.
+fn ask_to_unlock() needs { Cpu, Place, ProgramThread } {
+    let t = terminal_at(LOCK_WINDOW)
+    set_person_of(t, []) // login needs no rights but its own
+    while !is_closing() && is_locked() {
+        let line = line_of_text(LOGIN_PROGRAM)
+        for b in bytes_of(" unlock ") { line.push(b.to_u64()) }
+        for b in person_at_screen() { line.push(b.to_u64()) }
+        run_program_command(RUN_PROGRAM, line, 0)
+        if is_closing() || !is_locked() { break }
+        sleep_ms(3000) // it may have said why it ended
+        let saved = begin_print()
+        clear_terminal(t)
+        set64(Memory { start: t, size: TERMINAL_SIZE }, T_FORM, FORM_NOT_READY)
+        changed()
+        end_print(saved)
+    }
+    let saved = begin_print()
+    if !is_closing() { close_window(LOCK_WINDOW) }
+    end_print(saved)
+}
+
+/// Login says that this person gave the right password. It has to be the one who's logged in.
+fn unlock_screen(name: Vec<u8>) -> bool needs { Cpu, Place } {
+    let record = login_record()
+    let saved = begin_print()
+    let who = list_from(part_of(record, LOGIN_NAME, smaller(get64(record, LOGIN_NAME_SIZE), LONGEST_PERSON)))
+    let is_right = is_locked() && who.len() > 0 && is_same_name(who, name)
+    if is_right {
+        set64(desktop_record(), LOCKED, 0)
+        set64(desktop_record(), LAST_USED, Cpu.clock())
+        close_window(LOCK_WINDOW)
+    }
+    end_print(saved)
+    is_right
+}

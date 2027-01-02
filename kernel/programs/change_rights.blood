@@ -41,6 +41,20 @@ fn change_right_for_program(program: u64, address: u64, path_size: u64, word_siz
     if problem.len() > 0 { refuse(ANSWER_FAILED) } else { fine(1) }
 }
 
+/// After how many minutes the screensaver starts, or the screen locks. It belongs to the settings, so it takes the right `rights` too, but
+/// nobody has to agree. `minutes` can be FOREVER, to change nothing. The result is what it is now.
+fn screen_time_for_program(program: u64, which: u64, minutes: u64) -> Answer needs { Cpu, Place } {
+    if Cpu.load64(program + P_GRANTS) & GRANT_RIGHTS == 0 { return refuse(ANSWER_NOT_ALLOWED) }
+    if which > TIME_TO_LOCK { return refuse(ANSWER_NO_SUCH_CALL) }
+    if which == TIME_TO_LOCK && login_state() != LOGIN_ON { return refuse(ANSWER_WRONG_KIND) }
+    if minutes != FOREVER {
+        if is_locked() { return refuse(ANSWER_NOT_ALLOWED) }
+        if minutes > LONGEST_MINUTES { return refuse(ANSWER_TOO_BIG) }
+        pick_screen_time(which, minutes)
+    }
+    fine(screen_time(which))
+}
+
 /// Once ask_for_change has opened the box. True if somebody agreed who may.
 fn is_agreed() -> bool needs { Cpu, Place } {
     let record = login_record()
@@ -115,7 +129,7 @@ fn ask_for_change(text: Vec<u8>, kind: str) -> u64 needs { Cpu, Place } {
     for b in text { line.push(b) }
     if line.len() > LOGIN_RECORD_SIZE - CHANGE_TEXT { return ANSWER_TOO_BIG }
     let saved = begin_print()
-    let window = if get64(record, CHANGE_STATE) == NOTHING_ASKED && !is_form_in_front() { open_new_window() } else { NO_WINDOW }
+    let window = if get64(record, CHANGE_STATE) == NOTHING_ASKED && !is_form_in_front() && !is_locked() { open_new_window() } else { NO_WINDOW }
     if window != NO_WINDOW {
         for i: u64 in 0..line.len() { set8(record, CHANGE_TEXT + i, line[i].to_u64()) }
         set64(record, CHANGE_TEXT_SIZE, line.len())
