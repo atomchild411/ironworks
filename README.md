@@ -63,6 +63,8 @@ the commands, `demo` for a tour, and `off` or Ctrl-C to quit. Backspace works, C
 | `network/network_card.blood` | The virtio network card, in its old and new styles |
 | `sound/controller.blood` | The sound controller: plays what we put in its memory |
 | `sound/codec.blood` | Finds the speaker, and opens the way to it |
+| `sound/volume.blood` | How loud it is: the slider, Mute and the volume keys |
+| `sound/notes.blood` | Makes the notes that Ironworks plays itself |
 | `pci.blood` | Finds devices that are plugged into the machine |
 | `usb/controller.blood` | The USB controller: queues of commands and events |
 | `usb/devices.blood` | Notices USB devices being plugged in and out, and sets them up |
@@ -165,6 +167,7 @@ the menus of the window in front: a terminal, the browser or System Settings. `d
 | Switch windows | Click one, or Ctrl-Tab |
 | Switch to dark, or another mode | Click Light at the top right, and pick one. Night is all red, so your eyes stay used to the dark. Amber, Green, Cyan and Blue are one colour too |
 | Change the screen's resolution | Click Displays at the top right, and pick one |
+| Change the volume | Click the speaker at the top right, and drag the slider or pick Mute. A keyboard's volume keys work too |
 | Change the wallpaper | Right-click the desktop, beside the windows, and pick Display Properties |
 | See older text | Two fingers on a trackpad, or the mouse wheel. Each terminal keeps its last 1000 lines. Typing goes back to the end |
 | Make the text bigger or smaller | Ctrl-plus or Ctrl-minus. Ctrl-0 goes back to the usual size |
@@ -175,7 +178,7 @@ blood, and a plain one. They're faint, and take their colour from the mode. The 
 The screen can be from 1024 by 768 up to 3840 by 2160. Windows that no longer fit move back onto it.
 Without a virtio graphics card, Ironworks can't change the resolution.
 
-Ironworks keeps the mode, resolution and wallpaper you pick, and when the screen locks, in `settings.txt`, in the main folder of the disk with your files. If you
+Ironworks keeps the mode, resolution, wallpaper and volume you pick, and when the screen locks, in `settings.txt`, in the main folder of the disk with your files. If you
 ever pick a resolution that you can't use, type `rm /settings.txt` in the Mac terminal that you started Ironworks in, then
 restart it. If the serial port is off too, switch Ironworks off, run `./parallels.sh files` on the Mac, and delete it there.
 
@@ -393,8 +396,10 @@ programs, and a list of commands for each frame.
 "High Definition Audio" controller that Parallels and most PCs have. It starts with the line out plug, then tries a speaker, then
 headphones. `kernel/shell/sound_command.blood` is the example to copy: `begin_sound`, `play_sound`, `finish_sound`, `done_with_sound`.
 
-Only one thing plays at a time, and the next one waits. Programs in `/bin` can't play anything yet, there's no volume control, and
-Ironworks can't record.
+The speaker at the top right sets the volume for everything. When you let go of its slider, a short note plays so that you hear how
+loud it is. It starts at the loudest, because your Mac has a volume of its own. The speaker only shows if there's sound.
+
+Only one thing plays at a time, and the next one waits. Programs in `/bin` can't play anything yet, and Ironworks can't record.
 
 ## Threads
 
@@ -622,7 +627,7 @@ programs, which use handles instead. `docs/userland.md` has the plan for what co
 
 ## Limits
 
-- Programs can't play sound yet, and there's no volume control. They're planned.
+- Programs can't play sound yet. It's planned.
 - Wait for every thread you start, once. Until then its memory can't be used again.
 - The functions marked `signal_safe` have no crash recovery: a failed check in one stops the machine with a CPU fault.
 - A thread that crashes loses about 2 MB of memory until Ironworks restarts, because Blood's runtime doesn't give it back.

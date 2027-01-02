@@ -59,7 +59,10 @@ const DESK_MENU_LEFT: u64 = 368 // where the desktop's own menu is
 const DESK_MENU_TOP: u64 = 376
 const WALLPAPER_PICKED: u64 = 384 // which pattern the desktop has, plus 1: see WALLPAPER_NAMES. 0 if nobody picked one
 const DISPLAY_PAGE_WANTED: u64 = 392 // 1 if System Settings should start with the page Display
-const DESKTOP_SIZE: u64 = 400 // boot/cpu.S has this number too
+const VOLUME_PICKED: u64 = 400 // from 0 to 100, plus 1. 0 if nobody picked one: see volume.blood
+const MUTED: u64 = 408 // 1 if there should be no sound
+const VOLUME_NOTE: u64 = 416 // 1 to hear how loud it is now
+const DESKTOP_SIZE: u64 = 424 // boot/cpu.S has this number too
 
 const SERIAL_ON: u64 = 1
 const SERIAL_FOR_CRASH: u64 = 3 // the kernel has crashed, and says so there
@@ -72,8 +75,11 @@ const DISPLAY_MENU: u64 = 1
 const MODE_MENU: u64 = 2
 const DROP_MENU: u64 = 3
 const DESK_MENU: u64 = 4 // where the mouse is, after a right click beside the windows
-const POPUP_MENU: u64 = 5 // where the mouse is, for a program: see menus.blood
-const FIRST_APP_MENU: u64 = 6 // the ones of the window in front
+const VOLUME_MENU: u64 = 5 // the slider, then Mute
+const POPUP_MENU: u64 = 6 // where the mouse is, for a program: see menus.blood
+const FIRST_APP_MENU: u64 = 7 // the ones of the window in front
+const SPEAKER_FROM_RIGHT: u64 = 215
+const SPEAKER_WIDTH: u64 = 36 // the next two are this much further to the left if there's sound
 const DISPLAYS_FROM_RIGHT: u64 = 262
 const DISPLAY_WORD_WIDTH: u64 = 83
 const MODES_FROM_RIGHT: u64 = 346
@@ -112,6 +118,9 @@ const RESOLUTIONS: [Resolution; 9] = [
 const DRAG_NOTHING: u64 = 0
 const DRAG_WINDOW: u64 = 1
 const DRAG_CORNER: u64 = 2
+const DRAG_VOLUME: u64 = 4
+const SLIDER_LEFT: u64 = 38 // in its menu: from the middle of the knob at 0...
+const SLIDER_WIDTH: u64 = 136 // ...to where it is at 100
 const DRAG_BUTTON: u64 = 3 // it went down on a round button, so what is under the mouse after that has nothing to do with it
 
 const NO_WINDOW: u64 = 0xffffffff
@@ -268,6 +277,7 @@ fn menu_at(x: u64) -> u64 needs { Cpu, Place } {
     if x < DROP_WIDTH { return if can_open() { DROP_MENU } else { NO_MENU } }
     if is_inside(x, 0, menu_left(desktop, MODE_MENU), 0, MODE_WORD_WIDTH, 1) { return MODE_MENU }
     if machine(CARD) != 0 && is_inside(x, 0, menu_left(desktop, DISPLAY_MENU), 0, DISPLAY_WORD_WIDTH, 1) { return DISPLAY_MENU }
+    if machine(SOUND) != 0 && is_inside(x, 0, menu_left(desktop, VOLUME_MENU), 0, SPEAKER_WIDTH, 1) { return VOLUME_MENU }
     let menus = menus_in_front(desktop)
     for i: u64 in 0..menus.len() { if is_inside(x, 0, menus[i].left, 0, menus[i].width, 1) { return FIRST_APP_MENU + i } }
     NO_MENU
@@ -277,6 +287,7 @@ fn menu_at(x: u64) -> u64 needs { Cpu, Place } {
 fn choose(menu: u64, row: u64) -> u64 needs { Cpu, Place } {
     if menu == MODE_MENU { use_mode(row) }
     if menu == DISPLAY_MENU { use_resolution(row) }
+    if menu == VOLUME_MENU { use_mute(!is_mute(Place.screen().raw())) }
     if menu == DROP_MENU {
         if row == 0 { open_only_one(OPENS_ABOUT) } else if row == 1 { open_only_one(OPENS_SETTINGS) } else if row == 2 { open_window() }
         else if row == LOCK_ROW { lock_screen() } else { leave(if row == 3 { RESTART } else if row == 4 { SHUT_DOWN } else { LOG_OUT }) }
@@ -294,7 +305,10 @@ fn menu_left(desktop: u64, menu: u64) -> u64 needs { Cpu, Place } {
         let menus = menus_in_front(desktop)
         return if menu - FIRST_APP_MENU < menus.len() { menus[menu - FIRST_APP_MENU].left } else { 0 }
     }
-    less(machine(SCREEN_WIDTH), if menu == MODE_MENU { MODES_FROM_RIGHT } else { DISPLAYS_FROM_RIGHT })
+    let from_right = if menu == VOLUME_MENU { SPEAKER_FROM_RIGHT } else {
+        (if menu == MODE_MENU { MODES_FROM_RIGHT } else { DISPLAYS_FROM_RIGHT }) + if machine(SOUND) != 0 { SPEAKER_WIDTH } else { 0 }
+    }
+    less(machine(SCREEN_WIDTH), from_right)
 }
 
 /// The terminal of the window in front, or of the first one if there's none.
@@ -349,6 +363,7 @@ fn wallpaper_of(desktop: u64) -> u64 needs { Cpu } { less(Cpu.load64(desktop + W
 fn menu_rows(desktop: u64, menu: u64) -> u64 needs { Cpu, Place } {
     if menu >= POPUP_MENU { return app_rows(desktop, menu).len() }
     if menu == DESK_MENU { return if login_state() == LOGIN_OFF { DESK_ROWS.len() - 1 } else { DESK_ROWS.len() } }
+    if menu == VOLUME_MENU { return 2 }
     if menu == DROP_MENU { if login_state() == LOGIN_OFF { LOCK_ROW } else { DROP_ROWS.len() } } else if menu == MODE_MENU { MODE_COUNT } else { RESOLUTIONS.len() }
 }
 
@@ -412,6 +427,11 @@ fn press(x: u64, y: u64) -> u64 needs { Cpu, Place } {
     let menu = Cpu.load64(desktop + MENU_OPEN)
     if menu != NO_MENU { // a click outside just closes it
         let row = menu_row_at(desktop, menu, x, y)
+        if menu == VOLUME_MENU && row == 0 { // the menu stays while you drag the knob, and after that
+            Cpu.store64(desktop + DRAGGING, DRAG_VOLUME)
+            drag(x, y)
+            return 0
+        }
         Cpu.store64(desktop + MENU_OPEN, NO_MENU)
         if row < menu_rows(desktop, menu) { return choose(menu, row) }
         if y < PANEL_HEIGHT && menu_at(x) != menu { Cpu.store64(desktop + MENU_OPEN, menu_at(x)) }
@@ -459,6 +479,7 @@ fn press(x: u64, y: u64) -> u64 needs { Cpu, Place } {
 fn drag(x: u64, y: u64) needs { Cpu, Place } {
     let desktop = Place.screen().raw()
     let what = Cpu.load64(desktop + DRAGGING)
+    if what == DRAG_VOLUME { use_volume((less(x, menu_left(desktop, VOLUME_MENU) + SLIDER_LEFT) * LOUDEST + SLIDER_WIDTH / 2) / SLIDER_WIDTH); return }
     let front = front_window()
     if what == DRAG_NOTHING || what == DRAG_BUTTON || front == NO_WINDOW { return }
     let t = terminal_at(front)
@@ -521,7 +542,10 @@ fn move_pointer(x: u64, y: u64, buttons: u64, wheel: Wheel) needs { Cpu, Place }
     Cpu.store64(desktop + POINTER_PRESSED, buttons)
     if only_wakes { changed(); end_print(saved); return }
     let key: u64 = 0
-    if pressed && !was_pressed { key = press(x, y) } else if pressed { drag(x, y) } else { Cpu.store64(desktop + DRAGGING, DRAG_NOTHING) }
+    if pressed && !was_pressed { key = press(x, y) } else if pressed { drag(x, y) } else {
+        if Cpu.load64(desktop + DRAGGING) == DRAG_VOLUME { Cpu.store64(desktop + VOLUME_NOTE, 1) }
+        Cpu.store64(desktop + DRAGGING, DRAG_NOTHING)
+    }
     if had_menu && !pressed && y < PANEL_HEIGHT && menu_at(x) != NO_MENU { Cpu.store64(desktop + MENU_OPEN, menu_at(x)) }
     if had_menu && y >= PANEL_HEIGHT && buttons & (7 - was) & 6 != 0 { Cpu.store64(desktop + MENU_OPEN, NO_MENU) } // the other buttons close it anywhere
     let free = !had_menu && !is_locked() && Cpu.load64(desktop + MENU_OPEN) == NO_MENU && Cpu.load64(desktop + DRAGGING) == DRAG_NOTHING && y >= PANEL_HEIGHT
@@ -657,12 +681,14 @@ fn pick_serial(is_on: bool) needs { Cpu, Place } {
     receive_more_keys() // it stops when too many are waiting
 }
 
-/// What you picked, in one number: the mode, plus 256 times the resolution, plus 65536 times whether the serial port is on. From bit 24 and bit 36, when the screensaver and the lock start. From bit 48, the wallpaper.
+/// What you picked, in one number: the mode, plus 256 times the resolution, plus 65536 times whether the serial port is on. From bit 24 and bit 36, when the screensaver and the lock start. Then the wallpaper from
+/// bit 48, the volume from bit 56, and whether the sound is off in the last one.From bit 48, the wallpaper.
 fn picked_settings() -> u64 needs { Cpu, Place } {
     let desktop = Place.screen().raw()
     let saved = begin_print()
     let picked = Cpu.load64(desktop + MODE_PICKED) + Cpu.load64(desktop + RESOLUTION_PICKED) * 256 + Cpu.load64(desktop + SERIAL_PICKED) * 65536 +
-        (Cpu.load64(desktop + SAVER_PICKED) << 24) + (Cpu.load64(desktop + LOCK_PICKED) << 36) + (Cpu.load64(desktop + WALLPAPER_PICKED) << 48)
+        (Cpu.load64(desktop + SAVER_PICKED) << 24) + (Cpu.load64(desktop + LOCK_PICKED) << 36) + (Cpu.load64(desktop + WALLPAPER_PICKED) << 48) +
+        (Cpu.load64(desktop + VOLUME_PICKED) << 56) + (Cpu.load64(desktop + MUTED) << 63)
     end_print(saved)
     picked
 }

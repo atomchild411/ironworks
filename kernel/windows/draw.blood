@@ -87,7 +87,11 @@ const SPECK: u64 = 19 // this and the next three are for wallpapers, like the la
 const SMALL_DROP: u64 = 20
 const DRIP_END: u64 = 21 // the lower half of a circle
 const DRIP_END_THIN: u64 = 22
-const FIRST_LETTER: u64 = 23 // then the letters of the smallest size, and so on
+const LOUDSPEAKER: u64 = 23 // opens the slider for the volume. The next ones go right of it
+const ONE_WAVE: u64 = 24
+const TWO_WAVES: u64 = 25
+const NO_SOUND: u64 = 26
+const FIRST_LETTER: u64 = 27 // then the letters of the smallest size, and so on
 const FIRST_LABEL: u64 = FIRST_LETTER + TEXT_SIZES * LETTER_COUNT // the letters for titles, then for menus
 const SHADOW_TOP_RIGHT: u64 = FIRST_LABEL + 2 * LETTER_COUNT
 const SHADOW_LOW_LEFT: u64 = SHADOW_TOP_RIGHT + 1
@@ -401,7 +405,31 @@ fn add_panel(mut pieces: Vec<Piece>, desktop: u64, is_empty: bool, is_login: boo
         if open == DISPLAY_MENU { add_shape(mut pieces, SOLID, displays, 0, DISPLAY_WORD_WIDTH, PANEL_HEIGHT, look.ink) }
         let _ = add_label(mut pieces, TITLES, displays + 13, y, "Displays", 8, if open == DISPLAY_MENU { look.paper } else { look.ink })
     }
+    if machine(SOUND) != 0 {
+        let speaker = menu_left(desktop, VOLUME_MENU)
+        if open == VOLUME_MENU { add_shape(mut pieces, SOLID, speaker, 0, SPEAKER_WIDTH, PANEL_HEIGHT, look.ink) }
+        add_speaker(mut pieces, desktop, speaker + 9, 10, if open == VOLUME_MENU { look.paper } else { look.ink })
+    }
     if open != NO_MENU && menu_rows(desktop, open) > 0 { add_menu(mut pieces, desktop, open, look) }
+}
+
+/// A speaker that shows how loud it is.
+fn add_speaker(mut pieces: Vec<Piece>, desktop: u64, x: u64, y: u64, colour: u64) needs { Cpu, Place } {
+    let volume = volume_of(desktop)
+    add_shape(mut pieces, LOUDSPEAKER, x, y, BUTTON_SIZE, BUTTON_SIZE, colour)
+    if is_mute(desktop) { add_shape(mut pieces, NO_SOUND, x + 8, y, BUTTON_SIZE, BUTTON_SIZE, colour) }
+    else if volume > 0 { add_shape(mut pieces, if volume > 50 { TWO_WAVES } else { ONE_WAVE }, x + 8, y, BUTTON_SIZE, BUTTON_SIZE, colour) }
+}
+
+/// The slider, in the first row of its menu. After Mute, all of it is faint.
+fn add_slider(mut pieces: Vec<Piece>, desktop: u64, left: u64, y: u64, look: Look) needs { Cpu, Place } {
+    let strong = if is_mute(desktop) { look.dim } else { look.ink }
+    add_speaker(mut pieces, desktop, left + WORD_MARGIN - 1, y + (MENU_ROW - BUTTON_SIZE) / 2, strong)
+    let middle = y + MENU_ROW / 2
+    let at = volume_of(desktop) * SLIDER_WIDTH / LOUDEST
+    add_shape(mut pieces, SOLID, left + SLIDER_LEFT, middle - 1, SLIDER_WIDTH, 3, look.soft_line)
+    if at > 0 { add_shape(mut pieces, SOLID, left + SLIDER_LEFT, middle - 1, at, 3, strong) }
+    add_shape(mut pieces, CIRCLE, left + SLIDER_LEFT + at - BUTTON_SIZE / 2, middle - BUTTON_SIZE / 2, BUTTON_SIZE, BUTTON_SIZE, strong)
 }
 
 /// The list under a word in the panel, or where the mouse is. For modes and resolutions, a dot marks the one in use.
@@ -418,6 +446,7 @@ fn add_menu(mut pieces: Vec<Piece>, desktop: u64, menu: u64, look: Look) needs {
     let under_pointer = menu_row_at(desktop, menu, Cpu.load64(desktop + POINTER_X), Cpu.load64(desktop + POINTER_Y))
     for row: u64 in 0..rows {
         let y = top + MENU_MARGIN + row * MENU_ROW
+        if menu == VOLUME_MENU && row == 0 { add_slider(mut pieces, desktop, left, y, look); continue }
         if menu == DROP_MENU && DROP_LINES[row] { add_shape(mut pieces, SOLID, left + WORD_MARGIN, y, MENU_WIDTH - 2 * WORD_MARGIN, 1, look.soft_line) }
         if menu >= POPUP_MENU {
             add_app_row(mut pieces, left, y, app[row].clone(), row == under_pointer, look)
@@ -425,12 +454,12 @@ fn add_menu(mut pieces: Vec<Piece>, desktop: u64, menu: u64, look: Look) needs {
         }
         if row == under_pointer { add_shape(mut pieces, SOLID, left + 1, y, MENU_WIDTH - 2, MENU_ROW, look.ink) }
         let text = if row == under_pointer { look.paper } else { look.ink }
-        let has_dots = menu == MODE_MENU || menu == DISPLAY_MENU
-        let in_use = if !has_dots { false } else if menu == MODE_MENU { row == Cpu.load64(desktop + MODE) } else {
+        let has_dots = menu == MODE_MENU || menu == DISPLAY_MENU || menu == VOLUME_MENU
+        let in_use = if !has_dots { false } else if menu == VOLUME_MENU { is_mute(desktop) } else if menu == MODE_MENU { row == Cpu.load64(desktop + MODE) } else {
             RESOLUTIONS[row].width == machine(SCREEN_WIDTH) && RESOLUTIONS[row].height == machine(SCREEN_HEIGHT)
         }
         if in_use { add_shape(mut pieces, MARK, left + 15, y + (MENU_ROW - 8) / 2, 8, 8, if row == under_pointer { look.paper } else { look.accent }) }
-        let name = if menu == DROP_MENU { DROP_ROWS[row] } else if menu == DESK_MENU { DESK_ROWS[row] } else if menu == MODE_MENU { MODE_NAMES[row] } else { RESOLUTION_NAMES[row] }
+        let name = if menu == VOLUME_MENU { "Mute" } else if menu == DROP_MENU { DROP_ROWS[row] } else if menu == DESK_MENU { DESK_ROWS[row] } else if menu == MODE_MENU { MODE_NAMES[row] } else { RESOLUTION_NAMES[row] }
         let end = add_label(mut pieces, MENUS, left + if has_dots { 36 } else { WORD_MARGIN }, y + (MENU_ROW - LABEL_HEIGHT) / 2, name, name.len(), text)
         if menu == DROP_MENU && row == LOG_OUT_ROW {
             let record = login_record()
@@ -571,6 +600,7 @@ fn coverage(shape: u64, x: u64, y: u64) -> u64 needs { Cpu, Place } {
     if shape == BIG_DROP { return drop_coverage(x, y, 8, 44, 83, 516) }
 
     if x >= BUTTON_SIZE || y >= BUTTON_SIZE { return 0 }
+    if shape >= LOUDSPEAKER && shape <= NO_SOUND { return speaker_coverage(shape, x, y) }
     if shape == CIRCLE { return disc_coverage(x, y, 48, 48) }
     if shape == CIRCLE_INSIDE { return disc_coverage(x, y, 48, 38) }
     if shape == SPECK { return disc_coverage(x, y, 48, 12) }
@@ -585,6 +615,29 @@ fn coverage(shape: u64, x: u64, y: u64) -> u64 needs { Cpu, Place } {
     let radius = if is_inner { ROUND - 1 } else { ROUND }
     if x >= radius || y >= radius { return 0 }
     disc_coverage(if which % 2 == 1 { radius - 1 - x } else { x }, if which >= 2 { radius - 1 - y } else { y }, radius * 8, radius * 8)
+}
+
+/// The parts of the speaker in the panel. This counts points too: see disc_coverage.
+fn speaker_coverage(shape: u64, x: u64, y: u64) -> u64 {
+    let inside: u64 = 0
+    for i: u64 in 0..4 {
+        for j: u64 in 0..4 {
+            let across = x * 8 + i * 2 + 1
+            let down = y * 8 + j * 2 + 1
+            let from_middle = if down > 48 { down - 48 } else { 48 - down }
+            let squares = across * across + from_middle * from_middle
+            let is_in = if shape == LOUDSPEAKER {
+                across >= 8 && across < 32 && from_middle <= 16 || across >= 32 && across < 62 && from_middle <= 16 + (across - 32) * 4 / 5
+            } else if shape == NO_SOUND { // a cross
+                let to_side = if across > 36 { across - 36 } else { 36 - across }
+                to_side <= 20 && from_middle <= 20 && (if to_side > from_middle { to_side - from_middle } else { from_middle - to_side }) <= 6
+            } else {
+                from_middle <= across && (squares >= 26 * 26 && squares <= 35 * 35 || shape == TWO_WAVES && squares >= 50 * 50 && squares <= 59 * 59)
+            }
+            if is_in { inside += 1 }
+        }
+    }
+    inside * 255 / 16
 }
 
 /// How much of a pixel a circle covers. Its middle is as far from the left as from the top, and that and its

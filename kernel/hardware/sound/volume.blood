@@ -1,0 +1,84 @@
+/// How loud everything is: the slider and Mute, under the speaker in the panel, and a keyboard's volume keys.
+///
+/// play_sound makes what it plays quieter before it puts it in the ring. So it works the same with every codec,
+/// and you hear a change within a fifth of a second.
+///
+/// The desktop's record has what you picked, and the console's lock covers that. Whoever plays only reads two
+/// numbers from it, which are always whole, so it doesn't need the lock.
+namespace ironworks
+
+const LOUDEST: u64 = 100
+const VOLUME_STEP: u64 = 5 // for a key
+const FULL_GAIN: u64 = 65536
+
+const KEY_MUTE: u64 = 127 // as USB keyboards number them
+const KEY_LOUDER: u64 = 128
+const KEY_QUIETER: u64 = 129
+
+/// The desktop's record, or a copy of it.
+fn desktop_at(start: u64) -> Memory { Memory { start: start, size: DESKTOP_SIZE } }
+
+fn volume_of(desktop: u64) -> u64 needs { Cpu } {
+    let picked = get64(desktop_at(desktop), VOLUME_PICKED)
+    if picked == 0 { LOUDEST } else { smaller(picked - 1, LOUDEST) }
+}
+fn is_mute(desktop: u64) -> bool needs { Cpu } { get64(desktop_at(desktop), MUTED) == 1 }
+
+/// What to multiply sound with. Ears hear the same step at every volume if it's squared.
+fn gain_now() -> u64 needs { Cpu, Place } {
+    let desktop = Place.screen().raw()
+    let volume = volume_of(desktop)
+    if is_mute(desktop) { 0 } else { volume * volume * FULL_GAIN / (LOUDEST * LOUDEST) }
+}
+
+// The caller holds the lock, for these two.
+
+fn use_volume(volume: u64) needs { Cpu, Place } {
+    set64(desktop_record(), VOLUME_PICKED, smaller(volume, LOUDEST) + 1)
+    set64(desktop_record(), MUTED, 0)
+}
+
+/// This counts as picking the volume too, so that settings.txt always has a line to say about it.
+fn use_mute(is_on: bool) needs { Cpu, Place } {
+    let desktop = Place.screen().raw()
+    set64(desktop_record(), VOLUME_PICKED, volume_of(desktop) + 1)
+    set64(desktop_record(), MUTED, if is_on { 1 } else { 0 })
+}
+
+/// For settings.blood.
+fn pick_volume(volume: u64) needs { Cpu, Place } { let saved = begin_print(); use_volume(volume); changed(); end_print(saved) }
+fn pick_mute() needs { Cpu, Place } { let saved = begin_print(); use_mute(true); changed(); end_print(saved) }
+
+/// Returns whether the key was for the volume. Without sound, it isn't for anything.
+fn use_volume_key(key: u64) -> bool needs { Cpu, Place } {
+    if key < KEY_MUTE || key > KEY_QUIETER { return false }
+    if machine(SOUND) == 0 { return true }
+    let desktop = Place.screen().raw()
+    let saved = begin_print()
+    let volume = volume_of(desktop)
+    if key == KEY_MUTE { use_mute(!is_mute(desktop)) } else { use_volume(if key == KEY_LOUDER { volume + VOLUME_STEP } else { less(volume, VOLUME_STEP) }) }
+    set64(desktop_record(), VOLUME_NOTE, 1)
+    changed()
+    end_print(saved)
+    true
+}
+
+/// Plays a short note after you change the volume, so that you hear how loud it is. Not if something plays already.
+/// This is the rest of the life of the thread that found the controller.
+fn look_after_volume() needs { Cpu, Place } {
+    set_owner(OWNER_SOUND)
+    let note = shared_memory(VOLUME_NOTE_PAIRS * 4)
+    if note.size == 0 { return }
+    while true {
+        sleep_ms(50)
+        let saved = begin_print()
+        let wanted = get64(desktop_record(), VOLUME_NOTE) == 1
+        set64(desktop_record(), VOLUME_NOTE, 0)
+        end_print(saved)
+        if !wanted || gain_now() == 0 || get64(sound_record(), SOUND_TURN) != 0 { continue }
+        make_note(note, 2, true, true)
+        let sound = begin_sound()
+        let _ = play_sound(sound, note) && finish_sound(sound)
+        done_with_sound()
+    }
+}

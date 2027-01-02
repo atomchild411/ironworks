@@ -74,6 +74,7 @@ const SOUND_LAST_POSITION: u64 = 136
 const SOUND_RUNNING: u64 = 144
 const SOUND_GAPS: u64 = 152 // how many times we wrote too late
 const SOUND_MAKER: u64 = 160
+const SOUND_GAIN: u64 = 168 // how loud the last of what we wrote was
 
 const PIECES_AT: u64 = 0x400
 const ANSWERS_AT: u64 = 0x800
@@ -88,7 +89,7 @@ fn sound_queues(sound: Memory) -> Memory needs { Cpu } { Memory { start: get64(s
 fn sound_ring(sound: Memory) -> Memory needs { Cpu } { Memory { start: get64(sound, SOUND_RING), size: SOUND_RING_SIZE } }
 fn sound_stream(sound: Memory) -> Memory needs { Cpu } { part_of(sound_registers(sound), get64(sound, SOUND_STREAM), STREAM_SIZE) }
 
-/// This runs once, as a thread, so that a problem here doesn't stop Ironworks.
+/// This is a thread, so that a problem here doesn't stop Ironworks.
 @export("blood_find_sound")
 pub fn blood_find_sound(_unused: u64) needs { Cpu, Place } {
     let device = find_pci_device(SOUND_CLASS)
@@ -125,6 +126,10 @@ pub fn blood_find_sound(_unused: u64) needs { Cpu, Place } {
             set_up_stream(sound)
             Cpu.finish_writes()
             set_machine(SOUND, sound.start)
+            let saved = begin_print()
+            changed() // the speaker appears in the panel
+            end_print(saved)
+            look_after_volume()
             return
         }
     }
@@ -215,6 +220,7 @@ fn begin_sound() -> Memory needs { Cpu, Place } {
     set_up_stream(sound) // from the start of the ring
     clear(sound_ring(sound))
     for what in [SOUND_WRITTEN, SOUND_PLAYED, SOUND_LAST_POSITION, SOUND_RUNNING, SOUND_GAPS] { set64(sound, what, 0) }
+    set64(sound, SOUND_GAIN, gain_now())
     sound
 }
 
@@ -265,19 +271,37 @@ fn wait_for_sound(sound: Memory, most: u64) -> bool needs { Cpu } {
 
 /// Plays what's in `from`, whole pairs, after what came before. Returns once it's in the ring, which is
 /// before you hear it. Returns false if the controller has stopped.
-fn play_sound(sound: Memory, from: Memory) -> bool needs { Cpu } {
+fn play_sound(sound: Memory, from: Memory) -> bool needs { Cpu, Place } {
     let done: u64 = 0
     while done < from.size {
         let size = if from.size - done < SOUND_RING_PIECE { from.size - done } else { SOUND_RING_PIECE }
         if !wait_for_sound(sound, SOUND_RING_SIZE - SOUND_RING_MARGIN - size) { return false }
         let at = get64(sound, SOUND_WRITTEN) % SOUND_RING_SIZE
         if size > SOUND_RING_SIZE - at { size = SOUND_RING_SIZE - at }
-        copy_into(sound_ring(sound), at, part_of(from, done, size))
+        copy_as_loud(sound, part_of(sound_ring(sound), at, size), part_of(from, done, size))
         Cpu.finish_writes()
         set64(sound, SOUND_WRITTEN, get64(sound, SOUND_WRITTEN) + size)
         done += size
     }
     true
+}
+
+/// Copies sound into the ring, as loud as the volume says. A change of volume goes smoothly over the whole piece, because a
+/// sudden one clicks.
+fn copy_as_loud(sound: Memory, to: Memory, from: Memory) needs { Cpu, Place } {
+    let before = get64(sound, SOUND_GAIN)
+    let after = gain_now()
+    set64(sound, SOUND_GAIN, after)
+    if before == FULL_GAIN && after == FULL_GAIN { copy_into(to, 0, from); return }
+    let pairs = from.size / 4
+    for i: u64 in 0..pairs {
+        let gain = ((before * (pairs - i) + after * i) / pairs).to_i64()
+        for side in [0u64, 2] {
+            let point = get16(from, i * 4 + side).to_i64()
+            if point >= 32768 { point -= 65536 }
+            set16(to, i * 4 + side, ((point * gain / 65536) & 0xffff).to_u64())
+        }
+    }
 }
 
 /// Waits until everything has been heard. Silence follows it, or the ring would start to repeat.

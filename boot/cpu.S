@@ -392,7 +392,7 @@ cpu_activity:       .skip 128
 
 // The desktop, then the terminals. See desktop.blood and terminal.blood in kernel/windows.
 .global cpu_screen
-cpu_screen:         .skip 400 + 8 * 47104
+cpu_screen:         .skip 424 + 8 * 47104
 .balign 64
 mmu_settings:       .skip 64
 

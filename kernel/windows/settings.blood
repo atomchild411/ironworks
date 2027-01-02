@@ -6,6 +6,8 @@
 ///     serial off
 ///     screensaver 10
 ///     lock never
+///     volume 60
+///     sound off
 ///
 /// You can change it with the editor too, for the next start. A line that makes no sense doesn't count. To start
 /// over, delete it.
@@ -76,18 +78,27 @@ fn use_setting(line: Vec<u8>) needs { Cpu, Place } {
     }
     if is_same_name(word, bytes_of("screensaver")) { use_screen_time(TIME_TO_SAVER, value) }
     if is_same_name(word, bytes_of("lock")) { use_screen_time(TIME_TO_LOCK, value) }
+    if is_same_name(word, bytes_of("volume")) { let volume = number_in(value); if volume <= LOUDEST { pick_volume(volume) } }
+    if is_same_name(word, bytes_of("sound")) && is_same_name(value, bytes_of("off")) { pick_mute() }
     if is_same_name(word, bytes_of("serial")) {
         if is_same_name(value, bytes_of("on")) { pick_serial(true) }
         if is_same_name(value, bytes_of("off")) { print("The serial port is off now. To use it again, type serial on in a window.\n"); pick_serial(false) }
     }
 }
 
+const NO_NUMBER_THERE: u64 = 1000000
+
+fn number_in(value: Vec<u8>) -> u64 {
+    let n: u64 = 0
+    for b in value { if b < 48 || b > 57 || n > 10000 { return NO_NUMBER_THERE }; n = n * 10 + b.to_u64() - 48 }
+    if value.len() == 0 { NO_NUMBER_THERE } else { n }
+}
+
 /// A number of minutes, or never.
 fn use_screen_time(which: u64, value: Vec<u8>) needs { Cpu, Place } {
     if is_same_name(value, bytes_of("never")) { pick_screen_time(which, NO_MINUTES); return }
-    let minutes: u64 = 0
-    for b in value { if b < 48 || b > 57 || minutes > LONGEST_MINUTES { return }; minutes = minutes * 10 + b.to_u64() - 48 }
-    if minutes > 0 { pick_screen_time(which, minutes) }
+    let minutes = number_in(value)
+    if minutes > 0 && minutes != NO_NUMBER_THERE { pick_screen_time(which, minutes) }
 }
 
 @export("blood_save_settings")
@@ -113,12 +124,15 @@ fn save_settings() needs { Cpu, Place } {
         push_text(mut text, RESOLUTION_NAMES[resolution - 1])
         text.push(10)
     }
-    let wallpaper = picked >> 48
+    let wallpaper = picked >> 48 & 0xff
     if wallpaper != NOTHING_PICKED {
         push_text(mut text, "wallpaper ")
         push_text(mut text, WALLPAPER_NAMES[wallpaper - 1])
         text.push(10)
     }
+    let volume = picked >> 56 & 0x7f
+    if volume != NOTHING_PICKED { push_text(mut text, "volume ${volume - 1}\n") }
+    if picked >> 63 == 1 { push_text(mut text, "sound off\n") } // after the volume, because picking that turns it on
     if serial != NOTHING_PICKED { push_text(mut text, if serial == SERIAL_ON { "serial on\n" } else { "serial off\n" }) }
     for which: u64 in [TIME_TO_SAVER, TIME_TO_LOCK] {
         let time = picked >> (if which == TIME_TO_LOCK { 36 } else { 24 }) & 0xfff

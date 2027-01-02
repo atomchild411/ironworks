@@ -67,6 +67,7 @@ fn handle_keys(mut keyboard: Keyboard, report: Memory) needs { Cpu, Place } {
         if contains_key(keyboard.down, key) { continue }
         if key == CAPS_LOCK { keyboard.caps_lock = !keyboard.caps_lock; continue }
         if use_shortcut(keyboard, key) { continue }
+        if key == KEY_MUTE { let _ = use_volume_key(key); continue } // holding it down shouldn't turn it on and off
         send_key(keyboard, key)
         keyboard.repeating = key
         keyboard.repeat_at = Cpu.clock() + Cpu.clock_speed() * REPEAT_AFTER_MS / 1000
@@ -113,6 +114,7 @@ fn letter_on(keyboard: Keyboard, key: u64) -> u64 {
 /// Passes on what a key means, in the form a terminal would send over the serial port. A program with a window of its own
 /// gets the key itself.
 fn send_key(keyboard: Keyboard, key: u64) needs { Cpu, Place } {
+    if use_volume_key(key) { return }
     if give_key_to_picture(key, keyboard.modifiers, letter_on(keyboard, key)) { return }
     if keyboard.modifiers & COMMAND != 0 { return }
     if key >= ARROW_RIGHT && key <= ARROW_UP {
